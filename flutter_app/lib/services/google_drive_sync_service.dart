@@ -109,11 +109,20 @@ class GoogleDriveSyncService extends ChangeNotifier {
     LocalScoutEngine.onDataMutatedForCloudSave = scheduleAutoSave;
 
     if (kIsWeb) {
+      await ApiService.ensureWebBackendChecked();
       final savedWeb = readSavedGoogleWebSession();
       if (savedWeb != null && savedWeb['signedIn'] == true) {
         _applySessionMap(savedWeb);
       }
-      await _refreshWebBackendDriveStatus();
+      if (ApiService.isUsingLocalEngine) {
+        final localCfg = await LocalScoutEngine.getLocalAuthConfig();
+        _customOAuthClientId =
+            localCfg['googleOAuthClientId']?.toString() ?? '';
+        final savedFid = localCfg['driveSyncFileId']?.toString() ?? '';
+        if (savedFid.isNotEmpty) _driveFileId = savedFid;
+      } else {
+        await _refreshWebBackendDriveStatus();
+      }
       registerWebAppReopenListener(() {
         queryDriveOnAppOpen();
       });
@@ -598,6 +607,19 @@ class GoogleDriveSyncService extends ChangeNotifier {
 
     try {
       if (kIsWeb) {
+        await ApiService.ensureWebBackendChecked();
+        if (ApiService.isUsingLocalEngine) {
+          if (!_isSignedIn || _accessToken.isEmpty) {
+            completer.complete(false);
+            return false;
+          }
+          final ok = await _syncDirectWithDriveRestApi(
+            pushAfterMerge: pushAfterMerge,
+            allowTokenRetry: false,
+          );
+          completer.complete(ok);
+          return ok;
+        }
         final ok = await _syncViaWebBackend(pushAfterMerge: pushAfterMerge);
         completer.complete(ok);
         return ok;

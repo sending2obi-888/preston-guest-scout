@@ -10,10 +10,11 @@ import 'document_picker_service.dart';
 import 'match_notification_service.dart';
 import 'natural_language_parser.dart';
 import 'nhtsa_recall_service.dart';
+import 'web_local_store.dart';
 import 'widget_sync_service.dart';
 import 'window_sticker_service.dart';
 
-/// Self-contained on-device engine for the Android / Googlebook APK.
+/// Self-contained on-device & public-web engine for the Android/Googlebook APK and Web App.
 /// Persists unlimited guests & matches locally, queries ALL pages of live prestonmotor.com
 /// inventory, invokes the Google Gemini API directly, and enforces twice-daily (7:30 AM & 2:00 PM) scans.
 class LocalScoutEngine {
@@ -21,6 +22,9 @@ class LocalScoutEngine {
       MethodChannel('com.prestonmotor.scout/launcher_widget');
   static const String _prestonHost = 'www.prestonmotor.com';
   static const String _prestonBase = 'https://www.prestonmotor.com';
+  static const String _webStoreKey = 'preston_scout_web_store_v1';
+  static const String _publicWebFeedBase =
+      'https://sending2obi-888.github.io/preston-guest-scout/data';
 
   static bool _initialized = false;
   static bool _isRunningBatch = false;
@@ -75,11 +79,13 @@ class LocalScoutEngine {
   }
 
   static Future<void> ensureInitialized() async {
-    if (_initialized || kIsWeb) return;
+    if (_initialized) return;
     _initialized = true;
 
     try {
-      final raw = await _channel.invokeMethod<String>('readLocalStore');
+      final raw = kIsWeb
+          ? readBrowserLocalStore(_webStoreKey)
+          : await _channel.invokeMethod<String>('readLocalStore');
       if (raw != null && raw.trim().isNotEmpty) {
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
         final hadSchedKey = (decoded['guests'] as List<dynamic>? ?? []).any(
@@ -218,12 +224,22 @@ class LocalScoutEngine {
   /// Automatically re-runs initial search for any active guest whose previous scan
   /// recorded "Scanned 0 live prestonmotor.com vehicles" due to string-typed Length fields.
   static Future<void> _repairZeroScannedGuestsIfNeeded() async {
-    if (kIsWeb || _isRunningBatch || _isRepairingZeroScannedGuests) return;
+    if (_isRunningBatch || _isRepairingZeroScannedGuests) return;
     final affectedIds = _guests
-        .where((g) =>
-            g['active'] != false &&
-            (g['lastSearchSummary']?.toString() ?? '')
-                .startsWith('Scanned 0 live prestonmotor.com vehicles'))
+        .where((g) {
+          if (g['active'] == false) return false;
+          final summary = g['lastSearchSummary']?.toString() ?? '';
+          if (summary.startsWith('Scanned 0 live prestonmotor.com vehicles')) {
+            return true;
+          }
+          if (kIsWeb &&
+              _matches.isEmpty &&
+              (g['lastSearchedAt'] == null ||
+                  g['lastSearchedAt'].toString().trim().isEmpty)) {
+            return true;
+          }
+          return false;
+        })
         .map((g) => g['id']?.toString() ?? '')
         .where((id) => id.isNotEmpty)
         .toList();
@@ -476,7 +492,6 @@ class LocalScoutEngine {
   }
 
   static Future<void> _persist() async {
-    if (kIsWeb) return;
     try {
       final payload = jsonEncode({
         'guests': _guests,
@@ -492,6 +507,10 @@ class LocalScoutEngine {
         'delistedWebsiteVins': _delistedWebsiteVins,
         'settings': _settings,
       });
+      if (kIsWeb) {
+        writeBrowserLocalStore(_webStoreKey, payload);
+        return;
+      }
       await _channel.invokeMethod('writeLocalStore', {'storeJson': payload});
     } catch (_) {}
     await _syncWidget();
@@ -1927,7 +1946,23 @@ class LocalScoutEngine {
     }
 
     if (kIsWeb) {
-      return (verified: false, liveByVin: <String, Map<String, dynamic>>{});
+      try {
+        final catalog = await fetchEntirePrestonCatalog(forceRefresh: true);
+        if (catalog.isEmpty) {
+          return (verified: false, liveByVin: <String, Map<String, dynamic>>{});
+        }
+        final wanted = uniqueVins.toSet();
+        final byVin = <String, Map<String, dynamic>>{};
+        for (final v in catalog) {
+          final clean = (v['vin']?.toString() ?? '').trim().toUpperCase();
+          if (wanted.contains(clean)) {
+            byVin[clean] = v;
+          }
+        }
+        return (verified: true, liveByVin: byVin);
+      } catch (_) {
+        return (verified: false, liveByVin: <String, Map<String, dynamic>>{});
+      }
     }
 
     final liveByVin = <String, Map<String, dynamic>>{};
@@ -2727,6 +2762,36 @@ class LocalScoutEngine {
 
     final cond =
         (normalizedSpec['condition']?.toString() ?? 'Any').toLowerCase();
+
+    if (kIsWeb) {
+      final catalog = await fetchEntirePrestonCatalog();
+      if (catalog.isEmpty) {
+        return (vehicles: const <Map<String, dynamic>>[], fetchSucceeded: false);
+      }
+      if (cond == 'new') {
+        return (
+          vehicles: catalog
+              .where((v) =>
+                  (v['condition']?.toString() ?? '').toLowerCase() == 'new')
+              .toList(),
+          fetchSucceeded: true,
+        );
+      }
+      if (cond == 'pre-owned' ||
+          cond == 'used' ||
+          cond == 'cpo' ||
+          cond == 'certified pre-owned') {
+        return (
+          vehicles: catalog
+              .where((v) =>
+                  (v['condition']?.toString() ?? '').toLowerCase() != 'new')
+              .toList(),
+          fetchSucceeded: true,
+        );
+      }
+      return (vehicles: catalog, fetchSucceeded: true);
+    }
+
     final byVin = <String, Map<String, dynamic>>{};
     bool fetchSucceeded = false;
     void markSuccess() {
@@ -5101,6 +5166,30 @@ class LocalScoutEngine {
   static NautilusHybridRecallScanResult? _cachedNautilusHybridScan;
   static DateTime? _cachedNautilusHybridScanAt;
 
+  static Future<Map<String, dynamic>?> _fetchWebJsonFeed(
+    String fileName,
+  ) async {
+    final bucket = DateTime.now().millisecondsSinceEpoch ~/ 180000;
+    final candidates = <Uri>[
+      Uri.base.resolve('data/$fileName?b=$bucket'),
+      Uri.parse('$_publicWebFeedBase/$fileName?b=$bucket'),
+    ];
+    for (final uri in candidates) {
+      try {
+        final res = await http
+            .get(uri, headers: const {'Accept': 'application/json'})
+            .timeout(const Duration(seconds: 20));
+        if (res.statusCode == 200) {
+          final parsed = jsonDecode(res.body);
+          if (parsed is Map) {
+            return Map<String, dynamic>.from(parsed);
+          }
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   static Future<List<Map<String, dynamic>>> fetchEntirePrestonCatalog({
     bool forceRefresh = false,
   }) async {
@@ -5110,6 +5199,21 @@ class LocalScoutEngine {
         _cachedFullCatalogAt != null &&
         now.difference(_cachedFullCatalogAt!) < const Duration(minutes: 5)) {
       return _cachedFullCatalog;
+    }
+
+    if (kIsWeb) {
+      final feed = await _fetchWebJsonFeed('preston_inventory.json');
+      final rawVehicles = feed?['vehicles'] as List<dynamic>? ?? const [];
+      final merged = rawVehicles
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((v) => (v['vin']?.toString() ?? '').trim().isNotEmpty)
+          .toList();
+      if (merged.isNotEmpty) {
+        _cachedFullCatalog = merged;
+        _cachedFullCatalogAt = now;
+      }
+      return merged;
     }
 
     final client = http.Client();
@@ -5174,6 +5278,16 @@ class LocalScoutEngine {
         now.difference(_cachedNautilusHybridScanAt!) <
             const Duration(minutes: 3)) {
       return _cachedNautilusHybridScan!;
+    }
+
+    if (kIsWeb && mockInventoryOverride == null) {
+      final feed = await _fetchWebJsonFeed('nautilus_hybrids_2026.json');
+      if (feed != null && feed.containsKey('recallFreeVehicles')) {
+        final parsed = NautilusHybridRecallScanResult.fromJson(feed);
+        _cachedNautilusHybridScan = parsed;
+        _cachedNautilusHybridScanAt = now;
+        return parsed;
+      }
     }
 
     List<Map<String, dynamic>> nautilusInv;

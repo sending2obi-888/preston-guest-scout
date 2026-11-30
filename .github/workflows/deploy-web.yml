@@ -1,0 +1,53 @@
+name: Deploy Public Web App & Live Inventory Feed
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # Refresh live prestonmotor.com inventory & 2026 Nautilus Hybrid recall scan at 7:30 AM ET, 2:00 PM ET, and every 3 hours
+    - cron: '30 11,12,15,18,19,21,0,3 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: 'pages-deploy'
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Assemble Web App & Export Live prestonmotor.com Inventory Feeds
+        run: |
+          mkdir -p _site/data
+          cp -R web_app/* _site/
+          cp _site/index.html _site/404.html
+          touch _site/.nojekyll
+          node scripts/export_public_web_feeds.mjs _site/data
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

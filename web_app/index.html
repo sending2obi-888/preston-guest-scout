@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="/preston-guest-scout/">
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Material Design 3 Guest & Vehicle Inventory Scout powered by a twice-daily (7:30 AM & 2:00 PM) Gemini Agent searching prestonmotor.com with Google SSO & Google Drive multi-device sync.">
+  <meta name="theme-color" content="#141A28">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Preston Scout">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Preston Motor Guest Scout • Gemini Inventory & Window Sticker Web App">
+  <meta property="og:description" content="Search live prestonmotor.com inventory, monitor guest vehicle specs twice daily, check NHTSA VIN recalls, and pull official OEM Window Stickers in any browser.">
+  <meta property="og:image" content="icons/Icon-512.png">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+  <title>Preston Motor Guest Scout • Gemini Inventory Web App</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: #141A28;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #pgs-boot-loader {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 38%, #223047 0%, #141A28 72%);
+      color: #F1F5F9;
+      transition: opacity 0.28s ease-out;
+    }
+    #pgs-boot-loader.pgs-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #pgs-boot-loader img {
+      width: 92px;
+      height: 92px;
+      border-radius: 22px;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+      margin-bottom: 18px;
+    }
+    #pgs-boot-loader h1 {
+      margin: 0 0 6px;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    #pgs-boot-loader p {
+      margin: 0 0 20px;
+      font-size: 13px;
+      color: #94A3B8;
+    }
+    .pgs-spinner {
+      width: 26px;
+      height: 26px;
+      border: 2.5px solid rgba(148, 163, 184, 0.25);
+      border-top-color: #38BDF8;
+      border-radius: 50%;
+      animation: pgs-spin 0.75s linear infinite;
+    }
+    @keyframes pgs-spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script>
+    (function () {
+      const STORAGE_KEY = 'preston_google_web_session_v1';
+
+      window.prestonReadSavedWebSession = function () {
+        try {
+          return window.localStorage.getItem(STORAGE_KEY) || '';
+        } catch (_) {
+          return '';
+        }
+      };
+
+      window.prestonClearSavedWebSession = function () {
+        try {
+          window.localStorage.removeItem(STORAGE_KEY);
+        } catch (_) {}
+      };
+
+      window.prestonGoogleWebSignIn = function (clientId, driveScope) {
+        return new Promise(function (resolve) {
+          if (!clientId || !clientId.trim()) {
+            resolve(JSON.stringify({
+              signedIn: false,
+              error: 'Enter a Web Google OAuth Client ID to launch browser popup SSO, or use the connected Google Drive account.'
+            }));
+            return;
+          }
+          if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+            resolve(JSON.stringify({
+              signedIn: false,
+              error: 'Google Identity Services script is still loading. Please try again in a moment.'
+            }));
+            return;
+          }
+
+          const scope = (driveScope || 'https://www.googleapis.com/auth/drive.file') +
+            ' https://www.googleapis.com/auth/calendar.events openid email profile';
+
+          try {
+            const tokenClient = window.google.accounts.oauth2.initTokenClient({
+              client_id: clientId.trim(),
+              scope: scope,
+              callback: async function (resp) {
+                if (!resp || resp.error || !resp.access_token) {
+                  resolve(JSON.stringify({
+                    signedIn: false,
+                    error: (resp && (resp.error_description || resp.error)) || 'Google authorization was closed before completing.'
+                  }));
+                  return;
+                }
+                let email = '';
+                let displayName = 'Google Account';
+                let photoUrl = '';
+                try {
+                  const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+                    headers: { Authorization: 'Bearer ' + resp.access_token }
+                  });
+                  if (uRes.ok) {
+                    const info = await uRes.json();
+                    email = info.email || '';
+                    displayName = info.name || info.email || 'Google Account';
+                    photoUrl = info.picture || '';
+                  }
+                } catch (_) {}
+
+                const expiresInSec = Number(resp.expires_in || 3500);
+                const sessionPayload = {
+                  signedIn: true,
+                  email: email,
+                  displayName: displayName,
+                  photoUrl: photoUrl,
+                  accessToken: resp.access_token,
+                  expiresAtMs: Date.now() + expiresInSec * 1000,
+                  authMethod: 'web_gis_sso'
+                };
+                try {
+                  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionPayload));
+                } catch (_) {}
+                resolve(JSON.stringify(sessionPayload));
+              },
+              error_callback: function (err) {
+                const errType = (err && err.type) ? String(err.type) : '';
+                let friendly = (err && err.message) ? String(err.message) : '';
+                if (errType === 'popup_failed_to_open') {
+                  friendly = 'Browser blocked the Google Sign-In popup. Allow popups for this site and try again.';
+                } else if (errType === 'popup_closed') {
+                  friendly = 'Google Sign-In popup was closed (or this page origin is not listed under Authorized JavaScript origins for your Web OAuth Client ID).';
+                }
+                resolve(JSON.stringify({
+                  signedIn: false,
+                  error: friendly || 'Google Sign-In popup closed.'
+                }));
+              }
+            });
+            tokenClient.requestAccessToken({ prompt: 'select_account' });
+          } catch (e) {
+            resolve(JSON.stringify({
+              signedIn: false,
+              error: (e && e.message) || 'Failed to initialize Google Identity Services.'
+            }));
+          }
+        });
+      };
+
+      window.prestonOnPageVisibleCallbacks = [];
+      window.prestonRegisterVisibilityListener = function (cb) {
+        window.prestonOnPageVisibleCallbacks.push(cb);
+      };
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') {
+          for (const fn of window.prestonOnPageVisibleCallbacks) {
+            try { fn(); } catch (_) {}
+          }
+        }
+      });
+      window.addEventListener('focus', function () {
+        for (const fn of window.prestonOnPageVisibleCallbacks) {
+          try { fn(); } catch (_) {}
+        }
+      });
+
+      // Browser / OS Notification helpers for New Match Alerts ("Client Name - Match Found - Model")
+      window.prestonNotificationClickCallbacks = [];
+      window.prestonRegisterNotificationClickListener = function (cb) {
+        window.prestonNotificationClickCallbacks.push(cb);
+      };
+
+      window.prestonRequestNotificationPermission = function () {
+        return new Promise(function (resolve) {
+          if (!('Notification' in window)) {
+            resolve('unsupported');
+            return;
+          }
+          if (window.Notification.permission === 'granted' || window.Notification.permission === 'denied') {
+            resolve(window.Notification.permission);
+            return;
+          }
+          try {
+            window.Notification.requestPermission().then(function (perm) {
+              resolve(perm || 'default');
+            }).catch(function () {
+              resolve('default');
+            });
+          } catch (_) {
+            resolve('default');
+          }
+        });
+      };
+
+      window.prestonShowBrowserNotification = function (title, body, tag, guestId) {
+        try {
+          if (!('Notification' in window)) return false;
+          if (window.Notification.permission !== 'granted') return false;
+          const n = new window.Notification(title, {
+            body: body || title,
+            tag: tag || undefined,
+            icon: 'icons/Icon-192.png'
+          });
+          n.onclick = function () {
+            try { window.focus(); } catch (_) {}
+            try { n.close(); } catch (_) {}
+            if (guestId) {
+              for (const fn of window.prestonNotificationClickCallbacks) {
+                try { fn(guestId); } catch (_) {}
+              }
+            }
+          };
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
+
+      // Cross-browser document file picker for HomeIntakeScreen Equivalent-Vehicle upload
+      window.prestonPickDocumentFile = function () {
+        return new Promise(function (resolve) {
+          try {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.txt,.csv,.tsv,.md,.json,.html,.htm,.xml,.docx,.doc,application/pdf,image/*,text/*';
+            input.style.display = 'none';
+            document.body.appendChild(input);
+
+            let settled = false;
+            const finish = function (payload) {
+              if (settled) return;
+              settled = true;
+              try { document.body.removeChild(input); } catch (_) {}
+              resolve(JSON.stringify(payload));
+            };
+
+            input.addEventListener('cancel', function () {
+              finish({ picked: false });
+            });
+
+            input.addEventListener('change', function () {
+              const file = input.files && input.files[0];
+              if (!file) {
+                finish({ picked: false });
+                return;
+              }
+              if (file.size > 18 * 1024 * 1024) {
+                finish({
+                  picked: false,
+                  error: 'Document exceeds 18 MB limit. Please upload a smaller PDF, image, or text document.'
+                });
+                return;
+              }
+              const reader = new FileReader();
+              reader.onload = function () {
+                const rawResult = String(reader.result || '');
+                const commaIdx = rawResult.indexOf(',');
+                const b64 = commaIdx >= 0 ? rawResult.slice(commaIdx + 1) : rawResult;
+                finish({
+                  picked: true,
+                  fileName: file.name || 'uploaded-document',
+                  mimeType: file.type || 'application/octet-stream',
+                  sizeBytes: file.size || 0,
+                  base64Data: b64
+                });
+              };
+              reader.onerror = function () {
+                finish({
+                  picked: false,
+                  error: 'Unable to read the selected file in browser.'
+                });
+              };
+              reader.readAsDataURL(file);
+            });
+
+            input.click();
+          } catch (e) {
+            resolve(JSON.stringify({
+              picked: false,
+              error: (e && e.message) || 'Unable to open browser file picker.'
+            }));
+          }
+        });
+      };
+    })();
+  </script>
+</head>
+<body>
+  <div id="pgs-boot-loader" role="status" aria-live="polite">
+    <img src="icons/Icon-192.png" alt="Preston Motor Guest Scout PGS Icon">
+    <h1>Preston Motor Guest Scout</h1>
+    <p>Loading live inventory &amp; Gemini scout engine...</p>
+    <div class="pgs-spinner"></div>
+  </div>
+  <script>
+    (function () {
+      function hideBootLoader() {
+        var el = document.getElementById('pgs-boot-loader');
+        if (!el) return;
+        el.classList.add('pgs-hidden');
+        setTimeout(function () {
+          if (el && el.parentNode) el.parentNode.removeChild(el);
+        }, 320);
+      }
+      window.addEventListener('flutter-first-frame', hideBootLoader, { once: true });
+      setTimeout(hideBootLoader, 9000);
+    })();
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

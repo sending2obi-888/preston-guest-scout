@@ -10,6 +10,7 @@ import 'package:preston_guest_scout/screens/home_intake_screen.dart';
 import 'package:preston_guest_scout/screens/match_detail_screen.dart';
 import 'package:preston_guest_scout/screens/vin_recall_screen.dart';
 import 'package:preston_guest_scout/screens/window_sticker_screen.dart';
+import 'package:preston_guest_scout/services/api_service.dart';
 import 'package:preston_guest_scout/services/calendar_service.dart';
 import 'package:preston_guest_scout/services/document_equivalent_service.dart';
 import 'package:preston_guest_scout/services/document_picker_service.dart';
@@ -5230,7 +5231,22 @@ void main() {
         .setMockMethodCallHandler(calChannel, null);
     LocalScoutEngine.resetForTest();
   });
+
+  test(
+      'ApiService standalone engine flag and vehicle photo URL resolution handle empty and prestonmotor URLs cleanly',
+      () async {
+    await ApiService.ensureWebBackendChecked();
+    expect(ApiService.isUsingLocalEngine, isTrue);
+    expect(ApiService.resolveVehiclePhotoUrl(''), '');
+    expect(
+      ApiService.resolveVehiclePhotoUrl(
+        'https://www.prestonmotor.com/inventoryphotos/1234/1FTFW3L87RKF38272/ip/1.jpg',
+      ),
+      isNotEmpty,
+    );
+  });
 }
+
 
 
 

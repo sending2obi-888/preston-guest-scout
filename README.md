@@ -1,6 +1,10 @@
 # Preston Motor Guest Scout
 
-A **Material Design 3** multi-platform **Flutter (Android + Web)** application and **Gemini Agent** backend service that ingests guest target vehicle specifications and automatically searches **[prestonmotor.com](https://www.prestonmotor.com)** twice daily (**7:30 AM** and **2:00 PM**) for matching vehicles across all Preston Automotive Group dealerships.
+A **Material Design 3** multi-platform **Flutter (Public Web App + Android + Googlebook)** application and **Gemini Agent** service that ingests guest target vehicle specifications and automatically searches **[prestonmotor.com](https://www.prestonmotor.com)** twice daily (**7:30 AM** and **2:00 PM**) for matching vehicles across all Preston Automotive Group dealerships.
+
+### Live Public Web App (Open in Any Browser — Desktop, iOS, Android, Chromebook)
+- **Public Web App URL**: **[https://sending2obi-888.github.io/preston-guest-scout/](https://sending2obi-888.github.io/preston-guest-scout/)**
+- Anyone can open the link above directly in Chrome, Safari, Edge, or Firefox (and install it via **Add to Home Screen / Install App**) with per-browser local persistence, optional Google Drive multi-device sync, live `prestonmotor.com` inventory (~3,360+ New & Pre-Owned vehicles refreshed automatically via GitHub Actions), NHTSA VIN Recall checks, and live OEM Window Sticker pulls.
 
 ---
 

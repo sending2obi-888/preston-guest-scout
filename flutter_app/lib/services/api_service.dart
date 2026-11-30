@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -14,10 +15,48 @@ class ApiService {
     defaultValue: '',
   );
   static String _authBearerToken = '';
+  static bool _webStandaloneMode = false;
+  static Future<void>? _webBackendProbe;
 
-  /// When running as a standalone Android / Googlebook APK with no external API_BASE_URL,
-  /// use the built-in LocalScoutEngine so the APK works 100% self-contained on-device.
-  static bool get _useLocalOnDeviceEngine => !kIsWeb && _customBaseUrl.isEmpty;
+  /// Uses the built-in LocalScoutEngine when running as a standalone Android/Googlebook APK
+  /// OR when running as a public serverless Web App (e.g. GitHub Pages) with no Node `/api` server.
+  static bool get _useLocalOnDeviceEngine =>
+      (!kIsWeb && _customBaseUrl.isEmpty) ||
+      (kIsWeb && _customBaseUrl.isEmpty && _webStandaloneMode);
+
+  static bool get isUsingLocalEngine => _useLocalOnDeviceEngine;
+
+  static Future<void> ensureWebBackendChecked() {
+    if (!kIsWeb || _customBaseUrl.isNotEmpty) {
+      return Future<void>.value();
+    }
+    return _webBackendProbe ??= _probeWebBackend();
+  }
+
+  static Future<void> _probeWebBackend() async {
+    final host = Uri.base.host.toLowerCase();
+    if (host.endsWith('.github.io') ||
+        host.endsWith('.pages.dev') ||
+        host.endsWith('.netlify.app') ||
+        host.endsWith('.vercel.app') ||
+        Uri.base.scheme == 'file') {
+      _webStandaloneMode = true;
+      return;
+    }
+    try {
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/status'), headers: _headers())
+          .timeout(const Duration(milliseconds: 1800));
+      final ct = (res.headers['content-type'] ?? '').toLowerCase();
+      if (res.statusCode == 200 && ct.contains('json')) {
+        _webStandaloneMode = false;
+      } else {
+        _webStandaloneMode = true;
+      }
+    } catch (_) {
+      _webStandaloneMode = true;
+    }
+  }
 
   static String get baseUrl {
     if (_customBaseUrl.isNotEmpty) return _customBaseUrl;
@@ -45,12 +84,16 @@ class ApiService {
   static String resolveVehiclePhotoUrl(String rawUrl) {
     if (rawUrl.isEmpty) return '';
     if (kIsWeb && rawUrl.contains('prestonmotor.com')) {
+      if (_useLocalOnDeviceEngine) {
+        return 'https://wsrv.nl/?url=${Uri.encodeComponent(rawUrl)}&w=800&output=webp';
+      }
       return '$baseUrl/api/image-proxy?url=${Uri.encodeComponent(rawUrl)}';
     }
     return rawUrl;
   }
 
   static Future<SystemStatus> fetchStatus() async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.getStatus();
     }
@@ -65,6 +108,7 @@ class ApiService {
   }
 
   static Future<List<GuestProfile>> fetchAllGuests() async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.getAllGuests();
     }
@@ -134,6 +178,7 @@ class ApiService {
     List<String> features = const [],
     String notes = '',
   }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.createGuest(
         name: name,
@@ -205,6 +250,7 @@ class ApiService {
 
   static Future<({GuestProfile guest, List<VehicleMatch> matches})>
       fetchGuestWithMatches(String guestId) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.getGuestWithMatches(guestId);
     }
@@ -308,6 +354,7 @@ class ApiService {
         int removedCount,
         List<String> removedVins,
       })> verifyWebsiteInventory({bool force = false}) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.verifyStoredMatchesOnWebsite(force: force);
     }
@@ -717,6 +764,7 @@ class ApiService {
   }
 
   static Future<List<MatchAlertNotification>> fetchNotifications() async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.getNotifications();
     }
@@ -770,6 +818,7 @@ class ApiService {
   }
 
   static Future<List<CalendarCallEvent>> fetchCalendarStatus() async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.getCalendarEvents();
     }
@@ -925,6 +974,7 @@ class ApiService {
   }
 
   static Future<List<RecentVinRecallEntry>> fetchRecentVinRecallChecks() async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.getRecentVinRecallChecks();
     }
@@ -947,6 +997,7 @@ class ApiService {
 
   static Future<({VinRecallCheckResult result, List<RecentVinRecallEntry> recent})>
       checkVinRecalls(String vin) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.checkVinRecalls(vin);
     }
@@ -978,6 +1029,7 @@ class ApiService {
     required String campaignNumber,
     required String status,
   }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.updateVinRecallStatus(
         vin: vin,
@@ -1015,6 +1067,7 @@ class ApiService {
       fetchRecallFree2026NautilusHybrids({
     bool forceRefresh = false,
   }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.scan2026NautilusHybridsRecallFree(
         forceRefresh: forceRefresh,
@@ -1039,6 +1092,7 @@ class ApiService {
     required PickedDocumentFile document,
     String extraNotes = '',
   }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.findEquivalentVehiclesFromDocument(
         document: document,
@@ -1073,6 +1127,7 @@ class ApiService {
         String accountEmail,
         List<RecentWindowStickerEntry> recent,
       })> fetchRecentWindowStickers() async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.getRecentWindowStickers();
     }
@@ -1110,6 +1165,7 @@ class ApiService {
         WindowStickerResult result,
         List<RecentWindowStickerEntry> recent,
       })> pullWindowSticker(String vin) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.pullWindowSticker(vin);
     }
