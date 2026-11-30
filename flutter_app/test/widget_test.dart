@@ -5251,6 +5251,12 @@ void main() {
   testWidgets(
       'Global Web OAuth Client ID parses raw IDs and Google Cloud JSON so end users never have to input OAuth settings',
       (WidgetTester tester) async {
+    // 0. Built-in Web OAuth Client ID is active out of the box for all users
+    expect(
+      OAuthDefaults.builtInWebClientId,
+      '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com',
+    );
+
     // 1. Plain Client ID string
     final plain = OAuthDefaults.extractGoogleOAuthCredentials(
       '  9876543210-prestonweb123.apps.googleusercontent.com  ',
@@ -5281,11 +5287,11 @@ void main() {
 
     // 3. Global pre-configured Web OAuth Client ID makes effectiveOAuthClientId active for all users with zero user input
     final sync = GoogleDriveSyncService.instance;
-    sync.setGlobalWebOAuthClientIdForTest(googleWebJson);
+    sync.setGlobalWebOAuthClientIdForTest(OAuthDefaults.builtInWebClientId);
     expect(sync.hasGlobalWebOAuthClientId, isTrue);
     expect(
       sync.effectiveOAuthClientId,
-      '1122334455-abcxyz999.apps.googleusercontent.com',
+      '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com',
     );
 
     await tester.pumpWidget(
@@ -5312,7 +5318,7 @@ void main() {
       findsOneWidget,
     );
 
-    sync.setGlobalWebOAuthClientIdForTest('');
+    sync.setGlobalWebOAuthClientIdForTest(OAuthDefaults.builtInWebClientId);
   });
 }
 

@@ -8,7 +8,8 @@ class OAuthDefaults {
   /// Built-in public Web Google OAuth Client ID (`...apps.googleusercontent.com`).
   /// Can be set directly here, via `--dart-define=GOOGLE_WEB_OAUTH_CLIENT_ID=...`,
   /// or dynamically via `config/web_oauth.json` (`oauth_config.json` at runtime).
-  static const String kConfiguredGoogleWebClientId = '';
+  static const String kConfiguredGoogleWebClientId =
+      '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com';
 
   static const String _envGoogleWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_OAUTH_CLIENT_ID',
