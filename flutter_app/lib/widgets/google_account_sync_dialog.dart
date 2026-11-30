@@ -303,7 +303,7 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                 ),
                                 if (kIsWeb &&
                                     _sync.authMethod == 'connected_drive' &&
-                                    _clientIdCtrl.text.trim().isNotEmpty) ...[
+                                    _sync.effectiveOAuthClientId.isNotEmpty) ...[
                                   const SizedBox(height: 12),
                                   OutlinedButton.icon(
                                     onPressed:
@@ -333,6 +333,44 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                     color: scheme.onSurfaceVariant,
                                   ),
                                 ),
+                                if (_sync.hasGlobalWebOAuthClientId) ...[
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    key: const ValueKey(
+                                      'global_web_oauth_ready_badge',
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: scheme.primaryContainer
+                                          .withValues(alpha: 0.7),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.verified_rounded,
+                                          size: 16,
+                                          color: scheme.onPrimaryContainer,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Flexible(
+                                          child: Text(
+                                            'Pre-configured for all users — no OAuth setup required',
+                                            style:
+                                                textTheme.labelMedium?.copyWith(
+                                              color: scheme.onPrimaryContainer,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 if (!kIsWeb &&
                                     _sync.pendingSelectedEmail.isNotEmpty) ...[
                                   const SizedBox(height: 8),
@@ -635,21 +673,28 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
 
                     const SizedBox(height: 12),
 
-                    // 3. One-Time Google Cloud OAuth / Sync Setup Helper
+                    // 3. Admin / Advanced Google Cloud OAuth Override (Collapsed when pre-configured)
                     ExpansionTile(
-                      key: ValueKey<bool>(_sync.needsOAuthSetup),
-                      initiallyExpanded: _sync.needsOAuthSetup,
+                      key: ValueKey<String>(
+                        '${_sync.needsOAuthSetup}_${_sync.hasGlobalWebOAuthClientId}',
+                      ),
+                      initiallyExpanded:
+                          _sync.needsOAuthSetup && !_sync.hasGlobalWebOAuthClientId,
                       tilePadding: const EdgeInsets.symmetric(horizontal: 4),
                       title: Text(
-                        '1-Time Google Cloud OAuth Setup (Multi-Device APK)',
+                        _sync.hasGlobalWebOAuthClientId
+                            ? 'Advanced OAuth Override (Optional — Pre-Configured for All Users)'
+                            : '1-Time Google Cloud OAuth Setup (Multi-Device APK)',
                         style: textTheme.labelLarge?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       subtitle: Text(
-                        kIsWeb
-                            ? 'Configure a Web OAuth Client ID for browser Google SSO popup'
-                            : 'Register Android Package & SHA-1 for 1-tap OS SSO, or paste a TV/Desktop Client ID',
+                        _sync.hasGlobalWebOAuthClientId
+                            ? 'Built-in Web OAuth Client ID is active automatically for every visitor'
+                            : (kIsWeb
+                                ? 'Authorized JS Origin: https://sending2obi-888.github.io'
+                                : 'Register Android Package & SHA-1 for 1-tap OS SSO, or paste a TV/Desktop Client ID'),
                         style: textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -660,6 +705,18 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              if (kIsWeb) ...[
+                                _CopyableFieldTile(
+                                  label:
+                                      'Authorized JavaScript Origin (Google Cloud Console)',
+                                  value: 'https://sending2obi-888.github.io',
+                                  onCopy: () => _copyValue(
+                                    'Authorized JavaScript Origin',
+                                    'https://sending2obi-888.github.io',
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                              ],
                               if (!kIsWeb) ...[
                                 Container(
                                   width: double.infinity,
@@ -710,10 +767,13 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                 controller: _clientIdCtrl,
                                 decoration: InputDecoration(
                                   labelText: kIsWeb
-                                      ? 'Web Google OAuth Client ID (.apps.googleusercontent.com)'
+                                      ? (_sync.hasGlobalWebOAuthClientId
+                                          ? 'Custom Override Web Client ID (Leave blank to use built-in)'
+                                          : 'Web Google OAuth Client ID or JSON (.apps.googleusercontent.com)')
                                       : 'Google OAuth Client ID (TV/Device or Desktop .apps.googleusercontent.com)',
-                                  hintText:
-                                      '1234567890-abcdef.apps.googleusercontent.com',
+                                  hintText: _sync.hasGlobalWebOAuthClientId
+                                      ? 'Using app-wide Web OAuth Client ID'
+                                      : '1234567890-abcdef.apps.googleusercontent.com',
                                   border: const OutlineInputBorder(),
                                   isDense: true,
                                 ),

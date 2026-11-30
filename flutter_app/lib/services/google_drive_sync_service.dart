@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import '../config/oauth_defaults.dart';
 import 'api_service.dart';
 import 'google_pkce_loopback.dart';
 import 'google_web_auth.dart';
@@ -38,6 +39,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
 
   bool _connectedDriveAvailable = false;
   String _driveFileId = '';
+  String _globalWebOAuthClientId = OAuthDefaults.builtInWebClientId;
   String _customOAuthClientId = '';
   String _customOAuthClientSecret = '';
   String _syncServerUrl = '';
@@ -68,8 +70,14 @@ class GoogleDriveSyncService extends ChangeNotifier {
   String get authMethod => _authMethod;
   bool get connectedDriveAvailable => _connectedDriveAvailable;
   String get driveFileId => _driveFileId;
+  String get globalWebOAuthClientId => _globalWebOAuthClientId;
+  bool get hasGlobalWebOAuthClientId =>
+      _globalWebOAuthClientId.trim().isNotEmpty;
   String get customOAuthClientId => _customOAuthClientId;
   String get customOAuthClientSecret => _customOAuthClientSecret;
+  String get effectiveOAuthClientId => _customOAuthClientId.trim().isNotEmpty
+      ? _customOAuthClientId.trim()
+      : _globalWebOAuthClientId.trim();
   String get syncServerUrl => _syncServerUrl;
   String get pendingSelectedEmail => _pendingSelectedEmail;
   bool get needsOAuthSetup => _needsOAuthSetup;
@@ -80,6 +88,15 @@ class GoogleDriveSyncService extends ChangeNotifier {
   DateTime? get lastQueriedAt => _lastQueriedAt;
   DateTime? get lastSavedAt => _lastSavedAt;
   String? get lastError => _lastError;
+
+  void setGlobalWebOAuthClientIdForTest(String value) {
+    _globalWebOAuthClientId =
+        OAuthDefaults.extractGoogleOAuthCredentials(value).clientId;
+    if (_globalWebOAuthClientId.isNotEmpty) {
+      _needsOAuthSetup = false;
+    }
+    notifyListeners();
+  }
 
   void addCloudMergeListener(VoidCallback cb) =>
       _onCloudMergedCallbacks.add(cb);
@@ -102,6 +119,32 @@ class GoogleDriveSyncService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _loadRemoteWebOAuthConfig() async {
+    if (!kIsWeb) return;
+    final candidates = <Uri>[
+      Uri.base.resolve('oauth_config.json'),
+      Uri.parse(
+        'https://sending2obi-888.github.io/preston-guest-scout/oauth_config.json',
+      ),
+    ];
+    for (final uri in candidates) {
+      try {
+        final res =
+            await http.get(uri).timeout(const Duration(milliseconds: 2500));
+        if (res.statusCode == 200 && res.body.trim().isNotEmpty) {
+          final extracted =
+              OAuthDefaults.extractGoogleOAuthCredentials(res.body);
+          if (extracted.clientId.isNotEmpty) {
+            _globalWebOAuthClientId = extracted.clientId;
+            _needsOAuthSetup = false;
+            notifyListeners();
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
   Future<void> initialize() async {
     if (_initialized) return;
     _initialized = true;
@@ -110,14 +153,16 @@ class GoogleDriveSyncService extends ChangeNotifier {
 
     if (kIsWeb) {
       await ApiService.ensureWebBackendChecked();
+      await _loadRemoteWebOAuthConfig();
       final savedWeb = readSavedGoogleWebSession();
       if (savedWeb != null && savedWeb['signedIn'] == true) {
         _applySessionMap(savedWeb);
       }
       if (ApiService.isUsingLocalEngine) {
         final localCfg = await LocalScoutEngine.getLocalAuthConfig();
-        _customOAuthClientId =
-            localCfg['googleOAuthClientId']?.toString() ?? '';
+        _customOAuthClientId = OAuthDefaults.extractGoogleOAuthCredentials(
+          localCfg['googleOAuthClientId'],
+        ).clientId;
         final savedFid = localCfg['driveSyncFileId']?.toString() ?? '';
         if (savedFid.isNotEmpty) _driveFileId = savedFid;
       } else {
@@ -144,7 +189,9 @@ class GoogleDriveSyncService extends ChangeNotifier {
     } catch (_) {}
 
     final localCfg = await LocalScoutEngine.getLocalAuthConfig();
-    _customOAuthClientId = localCfg['googleOAuthClientId']?.toString() ?? '';
+    _customOAuthClientId = OAuthDefaults.extractGoogleOAuthCredentials(
+      localCfg['googleOAuthClientId'],
+    ).clientId;
     _customOAuthClientSecret =
         localCfg['googleOAuthClientSecret']?.toString() ?? '';
     _syncServerUrl = localCfg['syncServerUrl']?.toString() ?? '';
@@ -169,9 +216,11 @@ class GoogleDriveSyncService extends ChangeNotifier {
         _connectedDriveAvailable = data['connectedDriveAvailable'] == true;
         final fid = data['fileId']?.toString() ?? '';
         if (fid.isNotEmpty) _driveFileId = fid;
-        final cid = data['googleWebClientId']?.toString() ?? '';
-        if (_customOAuthClientId.isEmpty && cid.isNotEmpty) {
-          _customOAuthClientId = cid;
+        final cid = OAuthDefaults.extractGoogleOAuthCredentials(
+          data['googleWebClientId'],
+        ).clientId;
+        if (cid.isNotEmpty && _globalWebOAuthClientId.isEmpty) {
+          _globalWebOAuthClientId = cid;
         }
         final ls = data['lastSyncedAt']?.toString() ?? '';
         if (ls.isNotEmpty) _lastQueriedAt = DateTime.tryParse(ls);
@@ -218,8 +267,11 @@ class GoogleDriveSyncService extends ChangeNotifier {
     String clientSecret = '',
     String? syncServerUrl,
   }) async {
-    _customOAuthClientId = clientId.trim();
-    _customOAuthClientSecret = clientSecret.trim();
+    final parsed = OAuthDefaults.extractGoogleOAuthCredentials(clientId);
+    _customOAuthClientId = parsed.clientId;
+    _customOAuthClientSecret = clientSecret.trim().isNotEmpty
+        ? clientSecret.trim()
+        : parsed.clientSecret;
     if (syncServerUrl != null) {
       _syncServerUrl = _normalizeServerUrl(syncServerUrl);
     }
@@ -285,7 +337,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
   ///   mints Google Drive token via `GoogleAuthUtil`, and if `(packageName, SHA-1)` is
   ///   not yet registered in Google Cloud Console, automatically chains into Googlebook-safe
   ///   OAuth 2.0 Device Flow / Loopback PKCE (or Sync Server relay) without falsely reporting cancellation.
-  /// - Web: Uses Google Identity Services popup or connected workspace Google Drive.
+  /// - Web: Uses the pre-configured global Web OAuth Client ID (or custom override) via Google Identity Services popup.
   Future<bool> signInWithGoogle({
     bool preferBrowserPkce = false,
     bool preferDeviceFlow = false,
@@ -303,9 +355,13 @@ class GoogleDriveSyncService extends ChangeNotifier {
 
     try {
       if (kIsWeb) {
-        if (!useConnectedWebDrive && _customOAuthClientId.trim().isNotEmpty) {
+        if (effectiveOAuthClientId.isEmpty) {
+          await _loadRemoteWebOAuthConfig();
+        }
+        final webClientId = effectiveOAuthClientId;
+        if (!useConnectedWebDrive && webClientId.isNotEmpty) {
           final webRes = await signInWithGoogleWebGis(
-            clientId: _customOAuthClientId.trim(),
+            clientId: webClientId,
             driveScope: defaultDriveScope,
           );
           if (webRes['signedIn'] == true) {
@@ -318,18 +374,20 @@ class GoogleDriveSyncService extends ChangeNotifier {
           return false;
         }
 
-        await _refreshWebBackendDriveStatus();
-        if (_connectedDriveAvailable) {
-          _isSignedIn = true;
-          _authMethod = 'connected_drive';
-          _needsOAuthSetup = false;
-          await queryAndSyncDrive(pushAfterMerge: true);
-          return true;
+        if (!ApiService.isUsingLocalEngine) {
+          await _refreshWebBackendDriveStatus();
+          if (_connectedDriveAvailable) {
+            _isSignedIn = true;
+            _authMethod = 'connected_drive';
+            _needsOAuthSetup = false;
+            await queryAndSyncDrive(pushAfterMerge: true);
+            return true;
+          }
         }
 
         _needsOAuthSetup = true;
         _lastError =
-            'Enter a Web Google OAuth Client ID below to launch Google SSO in this browser.';
+            'App-wide Web Google OAuth Client ID has not been configured yet.';
         return false;
       }
 

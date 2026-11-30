@@ -4,12 +4,62 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { db, getSetting, setSetting, mapGuestRow, mapMatchRow } from './db.mjs';
 import { resolveMatchingTargetForStoredMatch } from './gemini_agent.mjs';
 import {
   exportServerBackupsForDrive,
   mergeRemoteBackupsIntoLocal,
 } from './backups.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_OAUTH_CONFIG_PATH = path.resolve(__dirname, '..', 'config', 'web_oauth.json');
+
+export function extractWebClientIdFromAny(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('{')) {
+      try {
+        return extractWebClientIdFromAny(JSON.parse(trimmed));
+      } catch {}
+    }
+    const m = trimmed.match(/([0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com)/);
+    if (m) return m[1];
+    return trimmed.includes('.apps.googleusercontent.com') ? trimmed : '';
+  }
+  if (typeof raw === 'object') {
+    const direct =
+      raw.webClientId ||
+      raw.googleWebClientId ||
+      raw.googleOAuthClientId ||
+      raw.clientId ||
+      raw.client_id ||
+      raw?.web?.client_id ||
+      raw?.installed?.client_id ||
+      '';
+    if (typeof direct === 'string' && direct.trim()) {
+      return extractWebClientIdFromAny(direct);
+    }
+  }
+  return '';
+}
+
+export function getEffectiveWebOAuthClientId() {
+  const fromDb = extractWebClientIdFromAny(getSetting('google_oauth_client_id') || '');
+  if (fromDb) return fromDb;
+  const fromEnv = extractWebClientIdFromAny(process.env.GOOGLE_WEB_OAUTH_CLIENT_ID || '');
+  if (fromEnv) return fromEnv;
+  try {
+    if (fs.existsSync(WEB_OAUTH_CONFIG_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(WEB_OAUTH_CONFIG_PATH, 'utf8'));
+      const fromFile = extractWebClientIdFromAny(parsed);
+      if (fromFile) return fromFile;
+    }
+  } catch {}
+  return '';
+}
 
 const execFileAsync = promisify(execFile);
 export const DRIVE_SYNC_FILENAME = 'preston_guest_scout_cloud_sync.json';
@@ -946,7 +996,7 @@ export async function getDriveSyncStatus() {
     connectedAccountPhotoUrl: cli.photoUrl || '',
     fileName: DRIVE_SYNC_FILENAME,
     fileId: cachedGdriveFileId || getSetting('drive_sync_file_id') || '',
-    googleWebClientId: getSetting('google_oauth_client_id') || '',
+    googleWebClientId: getEffectiveWebOAuthClientId(),
     lastSyncedAt,
     lastPushedAt,
     lastSyncError,

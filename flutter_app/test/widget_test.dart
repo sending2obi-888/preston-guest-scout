@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:preston_guest_scout/config/oauth_defaults.dart';
 import 'package:preston_guest_scout/main.dart';
 import 'package:preston_guest_scout/models/models.dart';
 import 'package:preston_guest_scout/screens/guest_list_screen.dart';
@@ -21,6 +22,7 @@ import 'package:preston_guest_scout/services/natural_language_parser.dart';
 import 'package:preston_guest_scout/services/nhtsa_recall_service.dart';
 import 'package:preston_guest_scout/services/window_sticker_service.dart';
 import 'package:preston_guest_scout/widgets/calendar_events_dialog.dart';
+import 'package:preston_guest_scout/widgets/google_account_sync_dialog.dart';
 import 'package:preston_guest_scout/widgets/match_notifications_dialog.dart';
 import 'package:preston_guest_scout/widgets/settings_and_chromebook_dialog.dart';
 
@@ -5245,7 +5247,75 @@ void main() {
       isNotEmpty,
     );
   });
+
+  testWidgets(
+      'Global Web OAuth Client ID parses raw IDs and Google Cloud JSON so end users never have to input OAuth settings',
+      (WidgetTester tester) async {
+    // 1. Plain Client ID string
+    final plain = OAuthDefaults.extractGoogleOAuthCredentials(
+      '  9876543210-prestonweb123.apps.googleusercontent.com  ',
+    );
+    expect(
+      plain.clientId,
+      '9876543210-prestonweb123.apps.googleusercontent.com',
+    );
+
+    // 2. Google Cloud Console downloaded Web OAuth JSON
+    const googleWebJson = '''
+    {
+      "web": {
+        "client_id": "1122334455-abcxyz999.apps.googleusercontent.com",
+        "project_id": "preston-guest-scout",
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "javascript_origins": ["https://sending2obi-888.github.io"]
+      }
+    }
+    ''';
+    final fromWebJson =
+        OAuthDefaults.extractGoogleOAuthCredentials(googleWebJson);
+    expect(
+      fromWebJson.clientId,
+      '1122334455-abcxyz999.apps.googleusercontent.com',
+    );
+
+    // 3. Global pre-configured Web OAuth Client ID makes effectiveOAuthClientId active for all users with zero user input
+    final sync = GoogleDriveSyncService.instance;
+    sync.setGlobalWebOAuthClientIdForTest(googleWebJson);
+    expect(sync.hasGlobalWebOAuthClientId, isTrue);
+    expect(
+      sync.effectiveOAuthClientId,
+      '1122334455-abcxyz999.apps.googleusercontent.com',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GoogleAccountSyncDialog(onSynced: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('global_web_oauth_ready_badge')),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Pre-configured for all users — no OAuth setup required'),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Advanced OAuth Override (Optional — Pre-Configured for All Users)',
+      ),
+      findsOneWidget,
+    );
+
+    sync.setGlobalWebOAuthClientIdForTest('');
+  });
 }
+
 
 
 

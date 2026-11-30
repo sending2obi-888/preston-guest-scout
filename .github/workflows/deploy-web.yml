@@ -32,12 +32,15 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Assemble Web App & Export Live prestonmotor.com Inventory Feeds
+      - name: Assemble Web App, Global Web OAuth Config & Live Inventory Feeds
+        env:
+          GOOGLE_WEB_OAUTH_CLIENT_ID: ${{ vars.GOOGLE_WEB_OAUTH_CLIENT_ID }}
         run: |
           mkdir -p _site/data
           cp -R web_app/* _site/
           cp _site/index.html _site/404.html
           touch _site/.nojekyll
+          node scripts/apply_web_oauth.mjs _site/oauth_config.json
           node scripts/export_public_web_feeds.mjs _site/data
 
       - name: Configure GitHub Pages

@@ -19,6 +19,8 @@ import {
   getDriveSyncStatus,
   mergeRemoteSnapshotIntoLocal,
   exportLocalSnapshot,
+  getEffectiveWebOAuthClientId,
+  extractWebClientIdFromAny,
 } from './drive_sync.mjs';
 import {
   getScheduleStatus,
@@ -286,6 +288,17 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (pathname === '/oauth_config.json' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        webClientId: getEffectiveWebOAuthClientId(),
+        authorizedJavaScriptOrigins: [
+          'https://sending2obi-888.github.io',
+          'http://localhost:8080',
+        ],
+        publicWebAppUrl: 'https://sending2obi-888.github.io/preston-guest-scout/',
+      });
+    }
+
     // Google Drive Cloud Sync endpoints (queried every time app is opened + manual sync)
     if (pathname === '/api/drive-sync/status' && req.method === 'GET') {
       const status = await getDriveSyncStatus();
@@ -324,7 +337,7 @@ const server = http.createServer(async (req, res) => {
           : '',
         geminiModel: getSetting('gemini_model') || 'gemini-2.5-flash',
         timezone: getSetting('timezone') || 'America/New_York',
-        googleOAuthClientId: getSetting('google_oauth_client_id') || '',
+        googleOAuthClientId: getEffectiveWebOAuthClientId(),
         morningSlot: '07:30',
         afternoonSlot: '14:00',
       });
@@ -342,13 +355,16 @@ const server = http.createServer(async (req, res) => {
         setSetting('timezone', body.timezone.trim());
       }
       if (typeof body.googleOAuthClientId === 'string') {
-        setSetting('google_oauth_client_id', body.googleOAuthClientId.trim());
+        setSetting(
+          'google_oauth_client_id',
+          extractWebClientIdFromAny(body.googleOAuthClientId)
+        );
       }
       scheduleAutoSaveToGoogleDrive(bearerToken);
       return sendJson(res, 200, {
         ok: true,
         geminiConfigured: Boolean(getSetting('gemini_api_key')),
-        googleOAuthClientId: getSetting('google_oauth_client_id') || '',
+        googleOAuthClientId: getEffectiveWebOAuthClientId(),
       });
     }
 

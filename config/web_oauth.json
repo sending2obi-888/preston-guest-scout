@@ -1,0 +1,8 @@
+{
+  "webClientId": "",
+  "authorizedJavaScriptOrigins": [
+    "https://sending2obi-888.github.io",
+    "http://localhost:8080"
+  ],
+  "publicWebAppUrl": "https://sending2obi-888.github.io/preston-guest-scout/"
+}
