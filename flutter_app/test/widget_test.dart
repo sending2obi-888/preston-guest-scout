@@ -20,6 +20,7 @@ import 'package:preston_guest_scout/services/local_engine.dart';
 import 'package:preston_guest_scout/services/match_notification_service.dart';
 import 'package:preston_guest_scout/services/natural_language_parser.dart';
 import 'package:preston_guest_scout/services/nhtsa_recall_service.dart';
+import 'package:preston_guest_scout/services/third_party_dealer_service.dart';
 import 'package:preston_guest_scout/services/window_sticker_service.dart';
 import 'package:preston_guest_scout/widgets/calendar_events_dialog.dart';
 import 'package:preston_guest_scout/widgets/google_account_sync_dialog.dart';
@@ -5320,7 +5321,304 @@ void main() {
 
     sync.setGlobalWebOAuthClientIdForTest(OAuthDefaults.builtInWebClientId);
   });
+
+  testWidgets(
+      'GuestMatchesScreen renders third-party dealership search field under Marked Vehicles, opens overlay without adding unselected matches to Found Matches, supports Cancel Extra Search rollback, and keeps only Selected Candidates',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const calChannel = MethodChannel('com.prestonmotor.scout/calendar');
+
+    String persistedStore =
+        '{"guests":[],"matches":[],"notifications":[],"calendarEvents":[]}';
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      calChannel,
+      (call) async => false,
+    );
+
+    final prestonInventory = <Map<String, dynamic>>[
+      {
+        'vin': '1FTFW1E50SFA00001',
+        'stockNumber': 'P1001',
+        'title': '2025 Ford F-150 XLT SuperCrew 4WD',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 52490.0,
+        'location': 'Preston Ford of Hurlock',
+        'mileage': 8,
+        'drivetrain': '4WD',
+        'doors': '4-Door',
+        'bedLength': '5.5',
+        'highlights': ['4WD', '360 Camera'],
+      },
+    ];
+
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest(
+      (vins) async => <String, Map<String, dynamic>>{
+        '1FTFW1E50SFA00001': prestonInventory.first,
+      },
+    );
+
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Taylor Morgan',
+      phone: '(410) 555-0188',
+      make: 'Ford',
+      model: 'F-150',
+      trim: 'XLT',
+      maxPrice: 58000,
+      mockCandidatesOverride: prestonInventory,
+    );
+    expect(created.matchesFound, 1);
+
+    // Mock external dealership inventory (2 matching F-150 XLTs + 1 non-matching Explorer)
+    String? searchedUrl;
+    ThirdPartyDealerService.mockInventoryFetcher = (url, guest) async {
+      searchedUrl = url;
+      return (
+        dealershipName: 'Koons Ford of Annapolis',
+        vehicles: <Map<String, dynamic>>[
+          {
+            'vin': '1FTFW1E50SFA11111',
+            'stockNumber': 'KF111',
+            'title': '2025 Ford F-150 XLT 4WD',
+            'year': 2025,
+            'make': 'Ford',
+            'model': 'F-150',
+            'trim': 'XLT',
+            'condition': 'New',
+            'price': 50995.0,
+            'location': 'Koons Ford of Annapolis',
+            'mileage': 11,
+            'drivetrain': '4WD',
+            'doors': '4-Door',
+            'bedLength': '5.5',
+            'listingUrl': 'https://www.koonsford.com/new/1FTFW1E50SFA11111',
+            'highlights': ['4WD', 'Heated Seats'],
+          },
+          {
+            'vin': '1FTFW1E50SFA22222',
+            'stockNumber': 'KF222',
+            'title': '2025 Ford F-150 XLT FX4 4WD',
+            'year': 2025,
+            'make': 'Ford',
+            'model': 'F-150',
+            'trim': 'XLT',
+            'condition': 'New',
+            'price': 54990.0,
+            'location': 'Koons Ford of Annapolis',
+            'mileage': 14,
+            'drivetrain': '4WD',
+            'doors': '4-Door',
+            'bedLength': '5.5',
+            'listingUrl': 'https://www.koonsford.com/new/1FTFW1E50SFA22222',
+            'highlights': ['FX4 Off-Road'],
+          },
+          {
+            'vin': '1FMSK8DH0SGA99999',
+            'stockNumber': 'KF999',
+            'title': '2025 Ford Explorer XLT',
+            'year': 2025,
+            'make': 'Ford',
+            'model': 'Explorer',
+            'trim': 'XLT',
+            'condition': 'New',
+            'price': 43990.0,
+            'location': 'Koons Ford of Annapolis',
+            'mileage': 6,
+            'drivetrain': 'AWD',
+          },
+        ],
+      );
+    };
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1100, 1000);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          guestId: created.guest.id,
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Verify field is positioned directly UNDER Marked Vehicles and ABOVE Found Matches
+    final markedToggleFinder =
+        find.byKey(const ValueKey('marked_vehicles_dropdown_toggle'));
+    final thirdPartyCardFinder =
+        find.byKey(const ValueKey('third_party_dealership_search_card'));
+    final foundHeaderFinder = find.text('Found Matches (1)');
+    expect(markedToggleFinder, findsOneWidget);
+    expect(thirdPartyCardFinder, findsOneWidget);
+    expect(foundHeaderFinder, findsOneWidget);
+
+    final markedDy = tester.getTopLeft(markedToggleFinder).dy;
+    final thirdPartyDy = tester.getTopLeft(thirdPartyCardFinder).dy;
+    final foundDy = tester.getTopLeft(foundHeaderFinder).dy;
+    expect(thirdPartyDy, greaterThan(markedDy));
+    expect(foundDy, greaterThan(thirdPartyDy));
+
+    // 2. Enter third-party website & search -> Overlay opens; Found Matches stays at (1)!
+    await tester.enterText(
+      find.byKey(const ValueKey('third_party_website_input')),
+      'www.koonsford.com',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('search_third_party_website_button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(searchedUrl, 'https://www.koonsford.com');
+    expect(
+      find.byKey(const ValueKey('third_party_matches_overlay')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('overlay_match_card_1FTFW1E50SFA11111')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('overlay_match_card_1FTFW1E50SFA22222')),
+      findsOneWidget,
+    );
+    // Non-matching Explorer is NOT shown
+    expect(
+      find.byKey(const ValueKey('overlay_match_card_1FMSK8DH0SGA99999')),
+      findsNothing,
+    );
+    // Stored Found Matches still has ONLY the 1 Preston vehicle prior to candidate selection!
+    final beforeSelectStored =
+        await LocalScoutEngine.getGuestWithMatches(created.guest.id);
+    expect(beforeSelectStored.matches.length, 1);
+
+    // 3. Select a candidate inside overlay, then tap "Cancel Extra Search" -> rolls back & cancels entirely!
+    await tester.tap(
+      find.byKey(const ValueKey('overlay_select_candidate_1FTFW1E50SFA11111')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      (await LocalScoutEngine.getGuestWithMatches(created.guest.id))
+          .matches
+          .length,
+      2,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('cancel_third_party_search_button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('third_party_matches_overlay')),
+      findsNothing,
+    );
+    expect(find.text('Found Matches (1)'), findsOneWidget);
+    expect(find.text('0 Marked'), findsOneWidget);
+
+    // 4. Search again -> select 1 candidate (`1FTFW1E50SFA11111`) -> tap Done -> ONLY selected candidate is added!
+    await tester.enterText(
+      find.byKey(const ValueKey('third_party_website_input')),
+      'koonsford.com',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('search_third_party_website_button')),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byKey(const ValueKey('overlay_select_candidate_1FTFW1E50SFA11111')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('done_third_party_search_button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Found Matches (2)'), findsOneWidget);
+    expect(find.text('1 Marked'), findsOneWidget);
+    expect(find.text('External • koonsford.com'), findsOneWidget);
+
+    final afterDoneStored =
+        await LocalScoutEngine.getGuestWithMatches(created.guest.id);
+    expect(afterDoneStored.matches.length, 2);
+    expect(
+      afterDoneStored.matches.any((m) => m.vin == '1FTFW1E50SFA11111'),
+      isTrue,
+    );
+    // Unselected second third-party match (`1FTFW1E50SFA22222`) was NEVER added to Found Matches!
+    expect(
+      afterDoneStored.matches.any((m) => m.vin == '1FTFW1E50SFA22222'),
+      isFalse,
+    );
+
+    // 5. Re-scanning prestonmotor.com & verifying website inventory preserves the selected third-party candidate!
+    await LocalScoutEngine.verifyStoredMatchesOnWebsite(
+      guestId: created.guest.id,
+      force: true,
+    );
+    await LocalScoutEngine.runSearchForSingleGuest(
+      created.guest.id,
+      mockCandidatesOverride: prestonInventory,
+    );
+    final afterRescan =
+        await LocalScoutEngine.getGuestWithMatches(created.guest.id);
+    expect(afterRescan.matches.length, 2);
+    expect(
+      afterRescan.matches.any(
+        (m) => m.vin == '1FTFW1E50SFA11111' && m.isSelectedCandidate,
+      ),
+      isTrue,
+    );
+
+    // 6. Unmarking the third-party candidate removes it from BOTH Marked Vehicles AND Found Matches!
+    await LocalScoutEngine.setMatchSelectedCandidate(
+      guestId: created.guest.id,
+      vin: '1FTFW1E50SFA11111',
+      selected: false,
+    );
+    final afterUnmark =
+        await LocalScoutEngine.getGuestWithMatches(created.guest.id);
+    expect(afterUnmark.matches.length, 1);
+    expect(afterUnmark.matches.single.vin, '1FTFW1E50SFA00001');
+
+    // Drain auto-save timer
+    await tester.pump(const Duration(seconds: 1));
+
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(calChannel, null);
+    LocalScoutEngine.resetForTest();
+  });
 }
+
 
 
 

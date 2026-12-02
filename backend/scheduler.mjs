@@ -150,6 +150,11 @@ export function pruneNonMatchingMatchesForGuest(guestId) {
 
   for (const row of rows) {
     const mapped = mapMatchRow(row);
+    if (mapped.isThirdPartyCandidate && !mapped.isSelectedCandidate) {
+      delStmt.run(row.id);
+      removed++;
+      continue;
+    }
     const matchedTarget = resolveMatchingTargetForStoredMatch(mapped, guest);
     if (!matchedTarget) {
       delStmt.run(row.id);
@@ -207,8 +212,16 @@ export async function reconcileWebsiteMatches({ guestId = null, force = false } 
   }
 
   const rows = guestId
-    ? db.prepare('SELECT id, guest_id, vin FROM matches WHERE guest_id = ?').all(guestId)
-    : db.prepare('SELECT id, guest_id, vin FROM matches').all();
+    ? db
+        .prepare(
+          'SELECT id, guest_id, vin FROM matches WHERE guest_id = ? AND COALESCE(is_third_party_candidate, 0) = 0'
+        )
+        .all(guestId)
+    : db
+        .prepare(
+          'SELECT id, guest_id, vin FROM matches WHERE COALESCE(is_third_party_candidate, 0) = 0'
+        )
+        .all();
 
   if (rows.length === 0) {
     if (!guestId) lastGlobalWebsiteReconcileMs = nowMs;
@@ -238,7 +251,7 @@ export async function reconcileWebsiteMatches({ guestId = null, force = false } 
   let removedCount = 0;
 
   const delAcrossAllByVinStmt = db.prepare(
-    'DELETE FROM matches WHERE UPPER(TRIM(vin)) = ?'
+    'DELETE FROM matches WHERE UPPER(TRIM(vin)) = ? AND COALESCE(is_third_party_candidate, 0) = 0'
   );
   const refreshLiveMatchStmt = db.prepare(`
     UPDATE matches
@@ -452,7 +465,7 @@ function persistEvaluatedMatchesAndNotifications({
     Boolean(onlyTargetId) && allTargets.length > 0 && allTargets[0].id === onlyTargetId;
   const existingRows = db
     .prepare(
-      'SELECT id, vin, target_id, found_at, is_selected_candidate, selected_at, selected_updated_at FROM matches WHERE guest_id = ?'
+      'SELECT id, vin, target_id, found_at, is_selected_candidate, selected_at, selected_updated_at, is_third_party_candidate FROM matches WHERE guest_id = ?'
     )
     .all(guest.id);
   const existingByVin = new Map(
@@ -480,7 +493,8 @@ function persistEvaluatedMatchesAndNotifications({
   );
 
   if (preservedMatchesByVin instanceof Map && canPruneLive) {
-    for (const prevVin of preservedMatchesByVin.keys()) {
+    for (const [prevVin, prevRow] of preservedMatchesByVin.entries()) {
+      if (prevRow?.is_third_party_candidate) continue;
       const upper = String(prevVin || '').trim().toUpperCase();
       if (upper && !foundVinsUpper.has(upper)) {
         removedVins.add(upper);
@@ -494,6 +508,12 @@ function persistEvaluatedMatchesAndNotifications({
       const foundVins = new Set(evalRes.matches.map((m) => m.vehicle.vin));
       const delStmt = db.prepare('DELETE FROM matches WHERE id = ?');
       for (const r of existingRows) {
+        if (r.is_third_party_candidate) {
+          if (!r.is_selected_candidate || foundVins.has(r.vin)) {
+            delStmt.run(r.id);
+          }
+          continue;
+        }
         if (
           (r.target_id && !validTargetIds.has(r.target_id)) ||
           !foundVins.has(r.vin)
@@ -506,6 +526,12 @@ function persistEvaluatedMatchesAndNotifications({
       const foundVins = new Set(evalRes.matches.map((m) => m.vehicle.vin));
       const delStmt = db.prepare('DELETE FROM matches WHERE id = ?');
       for (const r of existingRows) {
+        if (r.is_third_party_candidate) {
+          if (!r.is_selected_candidate || foundVins.has(r.vin)) {
+            delStmt.run(r.id);
+          }
+          continue;
+        }
         const belongsToEdited =
           allTargets.length <= 1 ||
           r.target_id === onlyTargetId ||

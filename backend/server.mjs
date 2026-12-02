@@ -52,6 +52,7 @@ import {
   getStickerPullCredentials,
   updateStickerPullCredentials,
 } from './window_sticker_service.mjs';
+import { searchThirdPartyDealershipForGuest } from './third_party_scraper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_BUILD_DIR = path.resolve(__dirname, '../flutter_app/build/web');
@@ -803,18 +804,37 @@ const server = http.createServer(async (req, res) => {
               : !Boolean(targetMatch.is_selected_candidate);
         const nowIso = new Date().toISOString();
 
-        db.prepare(
-          `UPDATE matches
-              SET is_selected_candidate = ?,
-                  selected_at = ?,
-                  selected_updated_at = ?
-            WHERE id = ?`
-        ).run(
-          nextSelected ? 1 : 0,
-          nextSelected ? nowIso : null,
-          nowIso,
-          targetMatch.id
-        );
+        const isThirdParty =
+          Boolean(targetMatch.is_third_party_candidate) ||
+          Boolean(String(targetMatch.source_website || '').trim());
+
+        let returnedMatch;
+        if (!nextSelected && isThirdParty) {
+          db.prepare('DELETE FROM matches WHERE id = ?').run(targetMatch.id);
+          returnedMatch = {
+            ...mapMatchRow(targetMatch),
+            isSelectedCandidate: false,
+            selectedAt: null,
+            selectedUpdatedAt: nowIso,
+          };
+        } else {
+          db.prepare(
+            `UPDATE matches
+                SET is_selected_candidate = ?,
+                    selected_at = ?,
+                    selected_updated_at = ?
+              WHERE id = ?`
+          ).run(
+            nextSelected ? 1 : 0,
+            nextSelected ? nowIso : null,
+            nowIso,
+            targetMatch.id
+          );
+          const updatedMatchRow = db
+            .prepare('SELECT * FROM matches WHERE id = ?')
+            .get(targetMatch.id);
+          returnedMatch = mapMatchRow(updatedMatchRow);
+        }
 
         db.prepare('UPDATE guests SET updated_at = ? WHERE id = ?').run(nowIso, guestId);
 
@@ -831,15 +851,181 @@ const server = http.createServer(async (req, res) => {
             'SELECT * FROM matches WHERE guest_id = ? ORDER BY match_score DESC, found_at DESC'
           )
           .all(guestId);
-        const updatedMatchRow = db
-          .prepare('SELECT * FROM matches WHERE id = ?')
-          .get(targetMatch.id);
 
         return sendJson(res, 200, {
           ok: true,
           guest: mapGuestRow(updatedGuestRow),
           matches: matchRows.map(mapMatchRow),
-          match: mapMatchRow(updatedMatchRow),
+          match: returnedMatch,
+        });
+      }
+
+      if (subResource === 'third-party-search' && !subId && req.method === 'POST') {
+        const guestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+        if (!guestRow) return sendJson(res, 404, { error: 'Guest not found' });
+        const body = await readJsonBody(req);
+        const guest = mapGuestRow(guestRow);
+        const selRows = db
+          .prepare(
+            'SELECT vin FROM matches WHERE guest_id = ? AND is_selected_candidate = 1'
+          )
+          .all(guestId);
+        const existingSelectedVins = new Set(
+          selRows.map((r) => String(r.vin || '').trim().toUpperCase()).filter(Boolean)
+        );
+        try {
+          const result = await searchThirdPartyDealershipForGuest({
+            guest,
+            rawWebsiteUrl: body.websiteUrl || '',
+            existingSelectedVins,
+          });
+          return sendJson(res, 200, { ok: true, result });
+        } catch (err) {
+          return sendJson(res, Number(err.statusCode) || 502, {
+            error: err.message || 'Unable to search dealership website.',
+          });
+        }
+      }
+
+      if (subResource === 'third-party-candidates' && !subId && req.method === 'POST') {
+        const guestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+        if (!guestRow) return sendJson(res, 404, { error: 'Guest not found' });
+        const body = await readJsonBody(req);
+        const c = body.candidate && typeof body.candidate === 'object' ? body.candidate : body;
+        const vin = String(c.vin || '').trim();
+        if (!vin) {
+          return sendJson(res, 400, { error: 'Candidate VIN is required.' });
+        }
+        const nowIso = new Date().toISOString();
+        const existing = db
+          .prepare('SELECT id, found_at FROM matches WHERE guest_id = ? AND vin = ?')
+          .get(guestId, vin);
+        const matchId = existing?.id || String(c.id || crypto.randomUUID());
+
+        db.prepare(
+          `INSERT INTO matches (
+             id, guest_id, vin, stock_number, title, year, make, model, trim, condition,
+             price, msrp, dealer_fee, location, mileage, drivetrain, engine,
+             doors, bed_length, body_style, comments_summary,
+             exterior_color, interior_color, photo_url, listing_url,
+             matched_features_json, all_highlights_json, agent_summary, match_score,
+             found_at, search_slot, last_seen_at, target_id, target_label,
+             is_selected_candidate, selected_at, selected_updated_at,
+             is_third_party_candidate, source_website
+           ) VALUES (
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?, ?,
+             1, ?, ?,
+             1, ?
+           )
+           ON CONFLICT(guest_id, vin) DO UPDATE SET
+             price = excluded.price,
+             location = excluded.location,
+             photo_url = CASE WHEN excluded.photo_url != '' THEN excluded.photo_url ELSE matches.photo_url END,
+             listing_url = CASE WHEN excluded.listing_url != '' THEN excluded.listing_url ELSE matches.listing_url END,
+             last_seen_at = excluded.last_seen_at,
+             is_selected_candidate = 1,
+             selected_at = excluded.selected_at,
+             selected_updated_at = excluded.selected_updated_at,
+             is_third_party_candidate = 1,
+             source_website = excluded.source_website`
+        ).run(
+          matchId,
+          guestId,
+          vin,
+          String(c.stockNumber || ''),
+          String(c.title || vin),
+          c.year != null ? Number(c.year) : null,
+          String(c.make || ''),
+          String(c.model || ''),
+          String(c.trim || ''),
+          String(c.condition || ''),
+          c.price != null ? Number(c.price) : null,
+          c.msrp != null ? Number(c.msrp) : null,
+          c.dealerFee != null ? Number(c.dealerFee) : null,
+          String(c.location || 'External Dealership'),
+          Number(c.mileage || 0),
+          String(c.drivetrain || ''),
+          String(c.engine || ''),
+          String(c.doors || ''),
+          String(c.bedLength || ''),
+          String(c.bodyStyle || ''),
+          String(c.commentsSummary || ''),
+          String(c.exteriorColor || ''),
+          String(c.interiorColor || ''),
+          String(c.photoUrl || ''),
+          String(c.listingUrl || c.sourceWebsite || ''),
+          JSON.stringify(Array.isArray(c.matchedFeatures) ? c.matchedFeatures : []),
+          JSON.stringify(Array.isArray(c.allHighlights) ? c.allHighlights : []),
+          String(c.agentSummary || ''),
+          Number(c.matchScore || 85),
+          existing?.found_at || String(c.foundAt || nowIso),
+          String(c.searchSlot || 'Third-Party Search'),
+          nowIso,
+          String(c.targetId || ''),
+          String(c.targetLabel || ''),
+          nowIso,
+          nowIso,
+          String(c.sourceWebsite || c.listingUrl || '')
+        );
+
+        db.prepare('UPDATE guests SET updated_at = ? WHERE id = ?').run(nowIso, guestId);
+        recordServerBackup({
+          label: `Auto-Backup • Selected Third-Party Candidate (${c.title || vin})`,
+        });
+        scheduleAutoSaveToGoogleDrive(bearerToken);
+
+        const updatedGuestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+        const matchRows = db
+          .prepare(
+            'SELECT * FROM matches WHERE guest_id = ? ORDER BY match_score DESC, found_at DESC'
+          )
+          .all(guestId);
+        const savedRow = db
+          .prepare('SELECT * FROM matches WHERE guest_id = ? AND vin = ?')
+          .get(guestId, vin);
+
+        return sendJson(res, 200, {
+          ok: true,
+          guest: mapGuestRow(updatedGuestRow),
+          matches: matchRows.map(mapMatchRow),
+          match: mapMatchRow(savedRow),
+        });
+      }
+
+      if (subResource === 'third-party-cancel' && !subId && req.method === 'POST') {
+        const guestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+        if (!guestRow) return sendJson(res, 404, { error: 'Guest not found' });
+        const body = await readJsonBody(req);
+        const addedVins = Array.isArray(body.addedVins) ? body.addedVins : [];
+        if (addedVins.length > 0) {
+          const delStmt = db.prepare(
+            'DELETE FROM matches WHERE guest_id = ? AND COALESCE(is_third_party_candidate, 0) = 1 AND (UPPER(TRIM(vin)) = ? OR UPPER(TRIM(id)) = ?)'
+          );
+          for (const rawV of addedVins) {
+            const clean = String(rawV || '').trim().toUpperCase();
+            if (clean) delStmt.run(guestId, clean, clean);
+          }
+          db.prepare('UPDATE guests SET updated_at = ? WHERE id = ?').run(
+            new Date().toISOString(),
+            guestId
+          );
+          scheduleAutoSaveToGoogleDrive(bearerToken);
+        }
+        const updatedGuestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+        const matchRows = db
+          .prepare(
+            'SELECT * FROM matches WHERE guest_id = ? ORDER BY match_score DESC, found_at DESC'
+          )
+          .all(guestId);
+        return sendJson(res, 200, {
+          ok: true,
+          guest: mapGuestRow(updatedGuestRow),
+          matches: matchRows.map(mapMatchRow),
         });
       }
 
@@ -1067,12 +1253,15 @@ const server = http.createServer(async (req, res) => {
         );
 
         if (body.runImmediateSearch !== false) {
-          // Clear all matches belonging to the edited target (or all matches when single-target, plus any orphaned target_id)
+          // Clear Preston matches belonging to the edited target; keep selected third-party candidates so pruneNonMatchingMatchesForGuest evaluates them against updated criteria
           if (currentTargets.length <= 1) {
-            db.prepare('DELETE FROM matches WHERE guest_id = ?').run(guestId);
+            db.prepare(
+              'DELETE FROM matches WHERE guest_id = ? AND NOT (COALESCE(is_third_party_candidate, 0) = 1 AND is_selected_candidate = 1)'
+            ).run(guestId);
           } else {
             const delStmt = db.prepare('DELETE FROM matches WHERE id = ?');
             for (const r of prevRows) {
+              if (r.is_third_party_candidate && r.is_selected_candidate) continue;
               const rTid = String(r.target_id || '').trim();
               if (
                 rTid === existingTarget.id ||
@@ -1479,7 +1668,15 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(400);
         return res.end('Invalid URL');
       }
-      if (!parsedTarget.hostname.endsWith('prestonmotor.com')) {
+      const targetHost = parsedTarget.hostname.toLowerCase();
+      const blockedHost =
+        !['http:', 'https:'].includes(parsedTarget.protocol) ||
+        !targetHost.includes('.') ||
+        targetHost === 'localhost' ||
+        targetHost.endsWith('.local') ||
+        targetHost.endsWith('.internal') ||
+        /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)/.test(targetHost);
+      if (blockedHost) {
         res.writeHead(403);
         return res.end('Forbidden host');
       }

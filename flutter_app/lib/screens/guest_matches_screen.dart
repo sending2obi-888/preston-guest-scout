@@ -9,6 +9,7 @@ import '../services/natural_language_parser.dart';
 import '../widgets/add_vehicle_criteria_dialog.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/edit_client_contact_dialog.dart';
+import '../widgets/third_party_matches_overlay.dart';
 
 class GuestMatchesScreen extends StatefulWidget {
   final String guestId;
@@ -36,6 +37,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
   List<VehicleMatch> _matches = [];
   bool _loading = true;
   bool _searchingNow = false;
+  bool _searchingThirdParty = false;
   String? _error;
 
   String _selectedTargetId = _allVehiclesFilter;
@@ -46,6 +48,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
   String _searchQuery = '';
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _newNoteCtrl = TextEditingController();
+  final TextEditingController _thirdPartyWebsiteCtrl = TextEditingController();
   bool _notesDropdownOpen = false;
   bool _markedDropdownOpen = false;
   bool _savingNote = false;
@@ -62,6 +65,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     GoogleDriveSyncService.instance.removeCloudMergeListener(_reloadSilently);
     _searchCtrl.dispose();
     _newNoteCtrl.dispose();
+    _thirdPartyWebsiteCtrl.dispose();
     super.dispose();
   }
 
@@ -490,16 +494,24 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
 
     setState(() {
       _togglingCandidateVins.add(key);
-      _matches = _matches.map((m) {
-        final mKey = m.vin.isNotEmpty ? m.vin : m.id;
-        if (mKey != key) return m;
-        return m.copyWith(
-          isSelectedCandidate: nextSelected,
-          selectedAt: nextSelected ? nowIso : null,
-          clearSelectedAt: !nextSelected,
-          selectedUpdatedAt: nowIso,
-        );
-      }).toList();
+      if (!nextSelected && match.isThirdPartyCandidate) {
+        _matches = _matches.where((m) {
+          final mKey = m.vin.isNotEmpty ? m.vin : m.id;
+          return mKey != key;
+        }).toList();
+        _reconcileActiveFilters(g, _matches);
+      } else {
+        _matches = _matches.map((m) {
+          final mKey = m.vin.isNotEmpty ? m.vin : m.id;
+          if (mKey != key) return m;
+          return m.copyWith(
+            isSelectedCandidate: nextSelected,
+            selectedAt: nextSelected ? nowIso : null,
+            clearSelectedAt: !nextSelected,
+            selectedUpdatedAt: nowIso,
+          );
+        }).toList();
+      }
     });
 
     try {
@@ -510,9 +522,12 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
       );
       widget.onDataChanged();
       if (!mounted) return;
+      final qualified =
+          LocalScoutEngine.filterMatchesForGuest(res.guest, res.matches);
       setState(() {
         _guest = res.guest;
-        _matches = res.matches;
+        _matches = qualified;
+        _reconcileActiveFilters(res.guest, qualified);
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -520,7 +535,9 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
           content: Text(
             nextSelected
                 ? 'Marked ${match.title} as a Selected Candidate for ${g.name}.'
-                : 'Removed ${match.title} from Selected Candidates.',
+                : (match.isThirdPartyCandidate
+                    ? 'Removed ${match.title} from Selected Candidates & Found Matches.'
+                    : 'Removed ${match.title} from Selected Candidates.'),
           ),
         ),
       );
@@ -536,6 +553,93 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
       if (mounted) {
         setState(() => _togglingCandidateVins.remove(key));
       }
+    }
+  }
+
+  Future<void> _runThirdPartyWebsiteSearch() async {
+    final g = _guest;
+    if (g == null || _searchingThirdParty) return;
+
+    final rawUrl = _thirdPartyWebsiteCtrl.text.trim();
+    if (rawUrl.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Enter another dealership\'s website URL to search its inventory.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _searchingThirdParty = true);
+    ThirdPartySearchResult? searchRes;
+    try {
+      searchRes = await ApiService.searchThirdPartyDealershipWebsite(
+        guestId: g.id,
+        websiteUrl: rawUrl,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _searchingThirdParty = false);
+      }
+    }
+
+    if (searchRes == null || !mounted) return;
+    final currentGuest = _guest ?? g;
+
+    final overlayResult =
+        await showDialog<({bool canceled, int selectedCount})>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ThirdPartyMatchesOverlayDialog(
+        guest: currentGuest,
+        searchResult: searchRes!,
+        onCandidatesUpdated: (updatedGuest, updatedMatches) {
+          widget.onDataChanged();
+          if (!mounted) return;
+          final qualified = LocalScoutEngine.filterMatchesForGuest(
+            updatedGuest,
+            updatedMatches,
+          );
+          setState(() {
+            _guest = updatedGuest;
+            _matches = qualified;
+            _reconcileActiveFilters(updatedGuest, qualified);
+          });
+        },
+      ),
+    );
+
+    if (!mounted || overlayResult == null) return;
+    if (overlayResult.canceled) {
+      _thirdPartyWebsiteCtrl.clear();
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Canceled extra search on ${searchRes.dealershipName}.',
+          ),
+        ),
+      );
+    } else if (overlayResult.selectedCount > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Saved ${overlayResult.selectedCount} selected candidate${overlayResult.selectedCount == 1 ? '' : 's'} from ${searchRes.dealershipName}.',
+          ),
+        ),
+      );
     }
   }
 
@@ -706,7 +810,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                         physics: const AlwaysScrollableScrollPhysics(),
                         slivers: [
                           SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+                            padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
                             sliver: SliverToBoxAdapter(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -714,14 +818,14 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                                   if (_guest != null) ...[
                                     _buildClientNotesDropdownCard(
                                         scheme, textTheme),
-                                    const SizedBox(height: 14),
+                                    const SizedBox(height: 8),
                                     _buildRequirementsCard(
                                         scheme, textTheme, currencyFmt),
-                                    const SizedBox(height: 14),
+                                    const SizedBox(height: 8),
                                     _buildMarkedVehiclesDropdownCard(
                                         scheme, textTheme, currencyFmt),
                                   ],
-                                  const SizedBox(height: 20),
+                                  const SizedBox(height: 12),
                                   Wrap(
                                     spacing: 12,
                                     runSpacing: 6,
@@ -748,7 +852,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                                   if (_matches.isNotEmpty ||
                                       (_guest?.effectiveTargets.length ?? 0) >
                                           1) ...[
-                                    const SizedBox(height: 12),
+                                    const SizedBox(height: 8),
                                     _buildFilterAndSortBar(
                                       scheme,
                                       textTheme,
@@ -1077,7 +1181,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     return Card(
       color: scheme.surfaceContainerLow,
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1343,8 +1447,105 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                       ),
               ),
             ],
+            const SizedBox(height: 8),
+            _buildThirdPartyWebsiteSearchField(scheme),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildThirdPartyWebsiteSearchField(ColorScheme scheme) {
+    return Container(
+      key: const ValueKey('third_party_dealership_search_card'),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 460;
+          final inputField = SizedBox(
+            height: 38,
+            child: TextField(
+              key: const ValueKey('third_party_website_input'),
+              controller: _thirdPartyWebsiteCtrl,
+              enabled: !_searchingThirdParty,
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.search,
+              style: const TextStyle(fontSize: 13),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _runThirdPartyWebsiteSearch(),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: scheme.surface,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                hintText:
+                    'Search another dealership website (e.g. koonsford.com)...',
+                prefixIcon: const Icon(Icons.travel_explore_rounded, size: 18),
+                prefixIconConstraints: const BoxConstraints(
+                  minWidth: 34,
+                  minHeight: 34,
+                ),
+                suffixIcon: _thirdPartyWebsiteCtrl.text.isNotEmpty
+                    ? IconButton(
+                        tooltip: 'Clear website',
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.clear_rounded, size: 16),
+                        onPressed: _searchingThirdParty
+                            ? null
+                            : () {
+                                _thirdPartyWebsiteCtrl.clear();
+                                setState(() {});
+                              },
+                      )
+                    : null,
+              ),
+            ),
+          );
+
+          final actionButton = SizedBox(
+            height: 38,
+            child: FilledButton.tonalIcon(
+              key: const ValueKey('search_third_party_website_button'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              onPressed:
+                  _searchingThirdParty ? null : _runThirdPartyWebsiteSearch,
+              icon: _searchingThirdParty
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.manage_search_rounded, size: 17),
+              label: Text(
+                _searchingThirdParty ? 'Searching...' : 'Search Location',
+              ),
+            ),
+          );
+
+          if (narrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                inputField,
+                const SizedBox(height: 8),
+                actionButton,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: inputField),
+              const SizedBox(width: 10),
+              actionButton,
+            ],
+          );
+        },
       ),
     );
   }
@@ -1360,7 +1561,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     return Card(
       color: scheme.surfaceContainerLow,
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -2092,6 +2293,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (match.isSelectedCandidate ||
+                      match.isThirdPartyCandidate ||
                       (showTargetBadge && resolvedTargetLabel.isNotEmpty)) ...[
                     Wrap(
                       spacing: 8,
@@ -2124,6 +2326,35 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                                   style: textTheme.labelSmall?.copyWith(
                                     color: const Color(0xFF7A5200),
                                     fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (match.isThirdPartyCandidate)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.tertiaryContainer,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.public_rounded,
+                                  size: 13,
+                                  color: scheme.onTertiaryContainer,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'External • ${match.sourceHostLabel}',
+                                  style: textTheme.labelSmall?.copyWith(
+                                    color: scheme.onTertiaryContainer,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ],

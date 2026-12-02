@@ -519,6 +519,11 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         continue;
       }
       const mappedLocal = mapMatchRow(mRow);
+      if (mappedLocal.isThirdPartyCandidate && !mappedLocal.isSelectedCandidate) {
+        delMatchByIdStmt.run(mRow.id);
+        localChanged = true;
+        continue;
+      }
       const matchedTarget = resolveMatchingTargetForStoredMatch(mappedLocal, mergedGuest);
       if (!matchedTarget) {
         delMatchByIdStmt.run(mRow.id);
@@ -526,7 +531,10 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         continue;
       }
       const localSeen = mRow.last_seen_at || mRow.found_at || '';
-      if (isMatchDelistedOrStale(mRow.vin, localSeen, mergedGuest, matchedTarget)) {
+      if (
+        !mappedLocal.isThirdPartyCandidate &&
+        isMatchDelistedOrStale(mRow.vin, localSeen, mergedGuest, matchedTarget)
+      ) {
         delMatchByIdStmt.run(mRow.id);
         localChanged = true;
         continue;
@@ -542,7 +550,8 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         exterior_color, interior_color, photo_url, listing_url,
         matched_features_json, all_highlights_json, agent_summary, match_score,
         found_at, search_slot, last_seen_at, target_id, target_label,
-        is_selected_candidate, selected_at, selected_updated_at
+        is_selected_candidate, selected_at, selected_updated_at,
+        is_third_party_candidate, source_website
       ) VALUES (
         @id, @guest_id, @vin, @stock_number, @title, @year, @make, @model, @trim, @condition,
         @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @engine,
@@ -550,7 +559,8 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         @exterior_color, @interior_color, @photo_url, @listing_url,
         @matched_features_json, @all_highlights_json, @agent_summary, @match_score,
         @found_at, @search_slot, @last_seen_at, @target_id, @target_label,
-        @is_selected_candidate, @selected_at, @selected_updated_at
+        @is_selected_candidate, @selected_at, @selected_updated_at,
+        @is_third_party_candidate, @source_website
       )
       ON CONFLICT(guest_id, vin) DO UPDATE SET
         price = excluded.price,
@@ -583,7 +593,9 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         END,
         is_selected_candidate = excluded.is_selected_candidate,
         selected_at = excluded.selected_at,
-        selected_updated_at = excluded.selected_updated_at
+        selected_updated_at = excluded.selected_updated_at,
+        is_third_party_candidate = MAX(matches.is_third_party_candidate, excluded.is_third_party_candidate),
+        source_website = CASE WHEN excluded.source_website != '' THEN excluded.source_website ELSE matches.source_website END
     `);
 
     const updateSelectionOnlyStmt = db.prepare(`
@@ -598,6 +610,14 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       const mergedGuest = activeGuestsById.get(rm.guestId);
       if (!mergedGuest) continue;
 
+      const rmIsThirdParty =
+        Boolean(rm.isThirdPartyCandidate) || Boolean(String(rm.sourceWebsite || '').trim());
+      if (rmIsThirdParty && !rm.isSelectedCandidate) {
+        // If remote unselected a third-party candidate, check if remote timestamp wins below; if not locally present, skip
+        const keyCheck = `${rm.guestId}::${rm.vin}`;
+        if (!localMatchMap.has(keyCheck)) continue;
+      }
+
       const key = `${rm.guestId}::${rm.vin}`;
       const existing = localMatchMap.get(key);
       const rmSeen = rm.lastSeenAt || rm.foundAt || '';
@@ -609,8 +629,11 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         continue;
       }
 
-      // Reject remote matches for vehicles no longer on prestonmotor.com
-      if (isMatchDelistedOrStale(rm.vin, rmSeen, mergedGuest, matchedTarget)) {
+      // Reject remote matches for Preston vehicles no longer on prestonmotor.com
+      if (
+        !rmIsThirdParty &&
+        isMatchDelistedOrStale(rm.vin, rmSeen, mergedGuest, matchedTarget)
+      ) {
         localChanged = true;
         continue;
       }
@@ -626,7 +649,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         const targetCutoff = String(
           matchedTarget.criteriaUpdatedAt || mergedGuest.criteriaUpdatedAt || ''
         );
-        if (targetCutoff && rmSeen && rmSeen < targetCutoff) {
+        if (!rmIsThirdParty && targetCutoff && rmSeen && rmSeen < targetCutoff) {
           localChanged = true;
           continue;
         }
@@ -697,6 +720,8 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           is_selected_candidate: mergedIsSelected,
           selected_at: mergedSelectedAt,
           selected_updated_at: mergedSelectedUpdatedAt,
+          is_third_party_candidate: rmIsThirdParty ? 1 : 0,
+          source_website: String(rm.sourceWebsite || ''),
         });
         localChanged = true;
       } else if (rmSelUpdated && rmSelUpdated > locSelUpdated) {
@@ -709,6 +734,16 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         );
         localChanged = true;
       }
+    }
+
+    // Sweep any unselected third-party matches so Found Matches strictly excludes unselected third-party vehicles
+    const sweepRes = db
+      .prepare(
+        'DELETE FROM matches WHERE COALESCE(is_third_party_candidate, 0) = 1 AND COALESCE(is_selected_candidate, 0) = 0'
+      )
+      .run();
+    if (Number(sweepRes.changes || 0) > 0) {
+      localChanged = true;
     }
 
     // 4. Merge settings if remote provides non-empty values

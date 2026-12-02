@@ -83,6 +83,17 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
       );
       widget.onDataChanged?.call();
       if (!mounted) return;
+      if (!nextSelected && previous.isThirdPartyCandidate) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Removed ${previous.title} from Selected Candidates & Found Matches.',
+            ),
+          ),
+        );
+        Navigator.of(context).maybePop();
+        return;
+      }
       setState(() {
         _match = res.match;
       });
@@ -143,7 +154,9 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
   Future<void> _openPrestonListing(BuildContext context) async {
     final urlStr = _match.listingUrl.isNotEmpty
         ? _match.listingUrl
-        : 'https://www.prestonmotor.com';
+        : (_match.sourceWebsite.isNotEmpty
+            ? _match.sourceWebsite
+            : 'https://www.prestonmotor.com');
     final uri = Uri.tryParse(urlStr);
     if (uri == null) return;
     final launched =
@@ -186,7 +199,11 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
             child: FilledButton.icon(
               onPressed: () => _openPrestonListing(context),
               icon: const Icon(Icons.open_in_new, size: 18),
-              label: const Text('Open on prestonmotor.com'),
+              label: Text(
+                _match.isThirdPartyCandidate
+                    ? 'Open on ${_match.sourceHostLabel}'
+                    : 'Open on prestonmotor.com',
+              ),
             ),
           ),
         ],

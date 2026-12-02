@@ -208,6 +208,8 @@ for (const ddl of [
   `ALTER TABLE matches ADD COLUMN bed_length TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN body_style TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN comments_summary TEXT DEFAULT ''`,
+  `ALTER TABLE matches ADD COLUMN is_third_party_candidate INTEGER DEFAULT 0`,
+  `ALTER TABLE matches ADD COLUMN source_website TEXT DEFAULT ''`,
   `ALTER TABLE vin_recall_checks ADD COLUMN incomplete_count INTEGER DEFAULT 0`,
   `ALTER TABLE vin_recall_checks ADD COLUMN complete_count INTEGER DEFAULT 0`,
 ]) {
@@ -605,6 +607,9 @@ export function mapMatchRow(row) {
     isSelectedCandidate: Boolean(row.is_selected_candidate),
     selectedAt: row.selected_at || null,
     selectedUpdatedAt: row.selected_updated_at || null,
+    isThirdPartyCandidate:
+      Boolean(row.is_third_party_candidate) || Boolean(String(row.source_website || '').trim()),
+    sourceWebsite: row.source_website || '',
   };
 }
 

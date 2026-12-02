@@ -513,6 +513,8 @@ class VehicleMatch {
   final bool isSelectedCandidate;
   final String? selectedAt;
   final String? selectedUpdatedAt;
+  final bool isThirdPartyCandidate;
+  final String sourceWebsite;
 
   const VehicleMatch({
     required this.id,
@@ -552,13 +554,27 @@ class VehicleMatch {
     this.isSelectedCandidate = false,
     this.selectedAt,
     this.selectedUpdatedAt,
+    this.isThirdPartyCandidate = false,
+    this.sourceWebsite = '',
   });
+
+  String get sourceHostLabel {
+    final candidateUrl =
+        sourceWebsite.trim().isNotEmpty ? sourceWebsite.trim() : listingUrl.trim();
+    if (candidateUrl.isEmpty) return 'prestonmotor.com';
+    final uri = Uri.tryParse(candidateUrl);
+    final host = (uri?.host ?? '').trim().toLowerCase();
+    if (host.isEmpty) return 'prestonmotor.com';
+    return host.startsWith('www.') ? host.substring(4) : host;
+  }
 
   VehicleMatch copyWith({
     bool? isSelectedCandidate,
     String? selectedAt,
     bool clearSelectedAt = false,
     String? selectedUpdatedAt,
+    bool? isThirdPartyCandidate,
+    String? sourceWebsite,
   }) {
     return VehicleMatch(
       id: id,
@@ -598,12 +614,16 @@ class VehicleMatch {
       isSelectedCandidate: isSelectedCandidate ?? this.isSelectedCandidate,
       selectedAt: clearSelectedAt ? null : (selectedAt ?? this.selectedAt),
       selectedUpdatedAt: selectedUpdatedAt ?? this.selectedUpdatedAt,
+      isThirdPartyCandidate:
+          isThirdPartyCandidate ?? this.isThirdPartyCandidate,
+      sourceWebsite: sourceWebsite ?? this.sourceWebsite,
     );
   }
 
   factory VehicleMatch.fromJson(Map<String, dynamic> json) {
     final rawSelAt = json['selectedAt']?.toString().trim() ?? '';
     final rawSelUpd = json['selectedUpdatedAt']?.toString().trim() ?? '';
+    final rawSourceWeb = json['sourceWebsite']?.toString().trim() ?? '';
     return VehicleMatch(
       id: json['id']?.toString() ?? '',
       guestId: json['guestId']?.toString() ?? '',
@@ -649,6 +669,10 @@ class VehicleMatch {
           json['isSelectedCandidate'] == 1,
       selectedAt: rawSelAt.isEmpty ? null : rawSelAt,
       selectedUpdatedAt: rawSelUpd.isEmpty ? null : rawSelUpd,
+      isThirdPartyCandidate: json['isThirdPartyCandidate'] == true ||
+          json['isThirdPartyCandidate'] == 1 ||
+          rawSourceWeb.isNotEmpty,
+      sourceWebsite: rawSourceWeb,
     );
   }
 
@@ -690,6 +714,8 @@ class VehicleMatch {
         'isSelectedCandidate': isSelectedCandidate,
         'selectedAt': selectedAt,
         'selectedUpdatedAt': selectedUpdatedAt,
+        if (isThirdPartyCandidate) 'isThirdPartyCandidate': true,
+        if (sourceWebsite.isNotEmpty) 'sourceWebsite': sourceWebsite,
       };
 }
 
@@ -2526,5 +2552,45 @@ class WindowStickerResult {
         'geminiToolInvoked': geminiToolInvoked,
       };
 }
+
+class ThirdPartySearchResult {
+  final String websiteUrl;
+  final String dealershipName;
+  final int totalInventoryScanned;
+  final List<VehicleMatch> matches;
+  final String summary;
+
+  const ThirdPartySearchResult({
+    required this.websiteUrl,
+    required this.dealershipName,
+    required this.totalInventoryScanned,
+    required this.matches,
+    required this.summary,
+  });
+
+  factory ThirdPartySearchResult.fromJson(Map<String, dynamic> json) {
+    final rawMatches = json['matches'] as List<dynamic>? ?? const [];
+    return ThirdPartySearchResult(
+      websiteUrl: json['websiteUrl']?.toString() ?? '',
+      dealershipName: json['dealershipName']?.toString() ?? 'External Dealership',
+      totalInventoryScanned:
+          (json['totalInventoryScanned'] as num?)?.toInt() ?? 0,
+      matches: rawMatches
+          .whereType<Map>()
+          .map((e) => VehicleMatch.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      summary: json['summary']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'websiteUrl': websiteUrl,
+        'dealershipName': dealershipName,
+        'totalInventoryScanned': totalInventoryScanned,
+        'matches': matches.map((m) => m.toJson()).toList(),
+        'summary': summary,
+      };
+}
+
 
 

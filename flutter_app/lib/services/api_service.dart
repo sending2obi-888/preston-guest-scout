@@ -83,7 +83,10 @@ class ApiService {
 
   static String resolveVehiclePhotoUrl(String rawUrl) {
     if (rawUrl.isEmpty) return '';
-    if (kIsWeb && rawUrl.contains('prestonmotor.com')) {
+    if (kIsWeb &&
+        (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) &&
+        !rawUrl.contains('wsrv.nl') &&
+        !rawUrl.contains('googleusercontent.com')) {
       if (_useLocalOnDeviceEngine) {
         return 'https://wsrv.nl/?url=${Uri.encodeComponent(rawUrl)}&w=800&output=webp';
       }
@@ -277,6 +280,7 @@ class ApiService {
     required String vin,
     required bool selected,
   }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.setMatchSelectedCandidate(
         guestId: guestId,
@@ -302,6 +306,104 @@ class ApiService {
           .map((e) => VehicleMatch.fromJson(e as Map<String, dynamic>))
           .toList(),
       match: VehicleMatch.fromJson(data['match'] as Map<String, dynamic>),
+    );
+  }
+
+  static Future<ThirdPartySearchResult> searchThirdPartyDealershipWebsite({
+    required String guestId,
+    required String websiteUrl,
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.searchThirdPartyDealershipWebsite(
+        guestId: guestId,
+        websiteUrl: websiteUrl,
+      );
+    }
+    final res = await http.post(
+      Uri.parse(
+        '$baseUrl/api/guests/${Uri.encodeComponent(guestId)}/third-party-search',
+      ),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode({'websiteUrl': websiteUrl}),
+    );
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200) {
+      throw Exception(
+        data['error']?.toString() ??
+            'Failed to search dealership website (${res.statusCode})',
+      );
+    }
+    return ThirdPartySearchResult.fromJson(
+      Map<String, dynamic>.from(data['result'] as Map? ?? data),
+    );
+  }
+
+  static Future<
+          ({GuestProfile guest, List<VehicleMatch> matches, VehicleMatch match})>
+      selectThirdPartyCandidate({
+    required String guestId,
+    required VehicleMatch candidate,
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.selectThirdPartyCandidate(
+        guestId: guestId,
+        candidate: candidate,
+      );
+    }
+    final res = await http.post(
+      Uri.parse(
+        '$baseUrl/api/guests/${Uri.encodeComponent(guestId)}/third-party-candidates',
+      ),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode({'candidate': candidate.toJson()}),
+    );
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw Exception(
+        data['error']?.toString() ?? 'Failed to save third-party candidate',
+      );
+    }
+    return (
+      guest: GuestProfile.fromJson(data['guest'] as Map<String, dynamic>),
+      matches: (data['matches'] as List<dynamic>? ?? [])
+          .map((e) => VehicleMatch.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      match: VehicleMatch.fromJson(data['match'] as Map<String, dynamic>),
+    );
+  }
+
+  static Future<({GuestProfile guest, List<VehicleMatch> matches})>
+      cancelThirdPartyCandidatesSession({
+    required String guestId,
+    required List<String> addedVins,
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.cancelThirdPartyCandidatesSession(
+        guestId: guestId,
+        addedVins: addedVins,
+      );
+    }
+    final res = await http.post(
+      Uri.parse(
+        '$baseUrl/api/guests/${Uri.encodeComponent(guestId)}/third-party-cancel',
+      ),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode({'addedVins': addedVins}),
+    );
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200) {
+      throw Exception(
+        data['error']?.toString() ?? 'Failed to cancel third-party search',
+      );
+    }
+    return (
+      guest: GuestProfile.fromJson(data['guest'] as Map<String, dynamic>),
+      matches: (data['matches'] as List<dynamic>? ?? [])
+          .map((e) => VehicleMatch.fromJson(e as Map<String, dynamic>))
+          .toList(),
     );
   }
 

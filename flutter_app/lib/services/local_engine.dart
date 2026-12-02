@@ -10,6 +10,7 @@ import 'document_picker_service.dart';
 import 'match_notification_service.dart';
 import 'natural_language_parser.dart';
 import 'nhtsa_recall_service.dart';
+import 'third_party_dealer_service.dart';
 import 'web_local_store.dart';
 import 'widget_sync_service.dart';
 import 'window_sticker_service.dart';
@@ -967,6 +968,16 @@ class LocalScoutEngine {
     return out;
   }
 
+  static bool _isThirdPartyMatchMap(Map<String, dynamic> m) {
+    return m['isThirdPartyCandidate'] == true ||
+        m['isThirdPartyCandidate'] == 1 ||
+        (m['sourceWebsite']?.toString().trim().isNotEmpty ?? false);
+  }
+
+  static bool _isSelectedCandidateMap(Map<String, dynamic> m) {
+    return m['isSelectedCandidate'] == true || m['isSelectedCandidate'] == 1;
+  }
+
   static int _pruneNonMatchingMatchesForGuestSync(String guestId) {
     final idx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
     if (idx == -1) return 0;
@@ -977,6 +988,10 @@ class LocalScoutEngine {
     for (final m in _matches) {
       if (m['guestId']?.toString() != guestId) {
         kept.add(m);
+        continue;
+      }
+      if (_isThirdPartyMatchMap(m) && !_isSelectedCandidateMap(m)) {
+        removed++;
         continue;
       }
       final matchedTarget = resolveMatchingTargetForStoredMatch(m, normGuest);
@@ -1012,11 +1027,12 @@ class LocalScoutEngine {
     double? lowest;
     for (final m in _matches) {
       if (m['guestId']?.toString() != gid) continue;
+      if (_isThirdPartyMatchMap(m) && !_isSelectedCandidateMap(m)) continue;
       if (resolveMatchingTargetForStoredMatch(m, tempProfile) == null) {
         continue;
       }
       count++;
-      if (m['isSelectedCandidate'] == true || m['isSelectedCandidate'] == 1) {
+      if (_isSelectedCandidateMap(m)) {
         selectedCount++;
       }
       final p = (m['price'] as num?)?.toDouble();
@@ -1198,7 +1214,14 @@ class LocalScoutEngine {
       'selectedAt': selected ? nowIso : null,
       'selectedUpdatedAt': nowIso,
     };
-    _matches[mIdx] = updatedMap;
+
+    // Third-party dealership vehicles ONLY belong in Found Matches while selected as a candidate!
+    if (!selected && _isThirdPartyMatchMap(prev)) {
+      _matches.removeAt(mIdx);
+    } else {
+      _matches[mIdx] = updatedMap;
+    }
+
     _guests[gIdx] = <String, dynamic>{
       ..._guests[gIdx],
       'updatedAt': nowIso,
@@ -1218,6 +1241,244 @@ class LocalScoutEngine {
       matches: refreshed.matches,
       match: VehicleMatch.fromJson(updatedMap),
     );
+  }
+
+  static Future<ThirdPartySearchResult> searchThirdPartyDealershipWebsite({
+    required String guestId,
+    required String websiteUrl,
+  }) async {
+    await ensureInitialized();
+    final idx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
+    if (idx == -1) throw Exception('Guest not found');
+
+    _guests[idx] = _normalizeGuestMap(_guests[idx]);
+    final guest = _hydrateGuest(_guests[idx]);
+    final allTargets = guest.effectiveTargets;
+
+    final fetched = await ThirdPartyDealerService.fetchDealershipInventory(
+      rawWebsiteUrl: websiteUrl,
+      guest: guest,
+      geminiApiKey: (_settings['geminiApiKey']?.toString() ?? '').trim(),
+      geminiModel:
+          (_settings['geminiModel']?.toString() ?? 'gemini-2.5-flash').trim(),
+    );
+
+    final bestByVin = <String, Map<String, dynamic>>{};
+    for (final target in allTargets) {
+      final specGuest = _buildSingleTargetGuestSpec(guest, target);
+      final eval = await _evaluateCandidates(specGuest, fetched.vehicles);
+      for (final item in eval.matches) {
+        final v = item['vehicle'] as Map<String, dynamic>;
+        final vin = (v['vin']?.toString() ?? '').trim();
+        if (vin.isEmpty) continue;
+        final prev = bestByVin[vin];
+        final score = (item['matchScore'] as num?)?.toInt() ?? 85;
+        final prevScore = (prev?['matchScore'] as num?)?.toInt() ?? 0;
+        if (prev == null || score >= prevScore) {
+          bestByVin[vin] = <String, dynamic>{
+            ...item,
+            'targetId': target.id,
+            'targetLabel': target.label,
+          };
+        }
+      }
+    }
+
+    final existingSelectedByVinUpper = <String, Map<String, dynamic>>{};
+    for (final m in _matches) {
+      if (m['guestId']?.toString() == guestId && _isSelectedCandidateMap(m)) {
+        final vUpper = (m['vin']?.toString() ?? '').trim().toUpperCase();
+        if (vUpper.isNotEmpty) existingSelectedByVinUpper[vUpper] = m;
+      }
+    }
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    int seq = 0;
+    final overlayMatches = <VehicleMatch>[];
+    for (final item in bestByVin.values) {
+      seq++;
+      final v = item['vehicle'] as Map<String, dynamic>;
+      final vin = (v['vin']?.toString() ?? '').trim();
+      final existingSel = existingSelectedByVinUpper[vin.toUpperCase()];
+      final alreadySelected = existingSel != null;
+
+      overlayMatches.add(
+        VehicleMatch(
+          id: existingSel?['id']?.toString() ??
+              'tp-${DateTime.now().microsecondsSinceEpoch}-$seq-$vin',
+          guestId: guestId,
+          vin: vin,
+          stockNumber: v['stockNumber']?.toString() ?? '',
+          title: v['title']?.toString() ?? '',
+          year: _asInt(v['year']),
+          make: v['make']?.toString() ?? '',
+          model: v['model']?.toString() ?? '',
+          trim: v['trim']?.toString() ?? '',
+          condition: v['condition']?.toString() ?? '',
+          price: _asDouble(v['price']),
+          msrp: _asDouble(v['msrp']),
+          dealerFee: _asDouble(v['dealerFee']),
+          location: (v['location']?.toString() ?? '').trim().isNotEmpty
+              ? v['location'].toString().trim()
+              : fetched.dealershipName,
+          mileage: _asInt(v['mileage']) ?? 0,
+          drivetrain: v['drivetrain']?.toString() ?? '',
+          engine: v['engine']?.toString() ?? '',
+          doors: v['doors']?.toString() ?? '',
+          bedLength: v['bedLength']?.toString() ?? '',
+          bodyStyle: v['bodyStyle']?.toString() ?? '',
+          commentsSummary: v['commentsSummary']?.toString() ?? '',
+          exteriorColor: v['exteriorColor']?.toString() ?? '',
+          interiorColor: v['interiorColor']?.toString() ?? '',
+          photoUrl: v['photoUrl']?.toString() ?? '',
+          listingUrl: (v['listingUrl']?.toString() ?? '').trim().isNotEmpty
+              ? v['listingUrl'].toString().trim()
+              : fetched.websiteUrl,
+          matchedFeatures:
+              (item['matchedFeatures'] as List<dynamic>? ?? const [])
+                  .map((e) => e.toString())
+                  .toList(),
+          allHighlights: (v['highlights'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toList(),
+          agentSummary: item['agentSummary']?.toString() ??
+              'Matched at ${fetched.dealershipName}',
+          matchScore: (item['matchScore'] as num?)?.toInt() ?? 85,
+          foundAt: existingSel?['foundAt']?.toString() ?? nowIso,
+          searchSlot: 'Third-Party Search • ${fetched.dealershipName}',
+          lastSeenAt: nowIso,
+          targetId: item['targetId']?.toString() ?? '',
+          targetLabel: item['targetLabel']?.toString() ?? '',
+          isSelectedCandidate: alreadySelected,
+          selectedAt: alreadySelected
+              ? (existingSel['selectedAt']?.toString() ?? nowIso)
+              : null,
+          selectedUpdatedAt: alreadySelected
+              ? (existingSel['selectedUpdatedAt']?.toString() ?? nowIso)
+              : null,
+          isThirdPartyCandidate: true,
+          sourceWebsite: fetched.websiteUrl,
+        ),
+      );
+    }
+
+    overlayMatches.sort((a, b) {
+      final cmp = b.matchScore.compareTo(a.matchScore);
+      if (cmp != 0) return cmp;
+      return (a.price ?? double.maxFinite).compareTo(b.price ?? double.maxFinite);
+    });
+
+    final summary = overlayMatches.isNotEmpty
+        ? 'Found ${overlayMatches.length} matching vehicle${overlayMatches.length == 1 ? '' : 's'} out of ${fetched.vehicles.length} scanned at ${fetched.dealershipName}. Select a candidate to save it.'
+        : 'Scanned ${fetched.vehicles.length} vehicle${fetched.vehicles.length == 1 ? '' : 's'} at ${fetched.dealershipName} — 0 matched ${guest.name}\'s criteria.';
+
+    // Intentionally NEVER persists unselected third-party matches into `_matches`!
+    return ThirdPartySearchResult(
+      websiteUrl: fetched.websiteUrl,
+      dealershipName: fetched.dealershipName,
+      totalInventoryScanned: fetched.vehicles.length,
+      matches: overlayMatches,
+      summary: summary,
+    );
+  }
+
+  static Future<
+          ({GuestProfile guest, List<VehicleMatch> matches, VehicleMatch match})>
+      selectThirdPartyCandidate({
+    required String guestId,
+    required VehicleMatch candidate,
+  }) async {
+    await ensureInitialized();
+    final gIdx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
+    if (gIdx == -1) throw Exception('Guest not found');
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final cleanVin = candidate.vin.trim();
+    final existingIdx = _matches.indexWhere(
+      (m) =>
+          m['guestId']?.toString() == guestId &&
+          ((cleanVin.isNotEmpty &&
+                  (m['vin']?.toString() ?? '').trim().toUpperCase() ==
+                      cleanVin.toUpperCase()) ||
+              m['id']?.toString() == candidate.id),
+    );
+
+    final savedModel = candidate.copyWith(
+      isSelectedCandidate: true,
+      selectedAt: nowIso,
+      selectedUpdatedAt: nowIso,
+      isThirdPartyCandidate: true,
+      sourceWebsite: candidate.sourceWebsite.isNotEmpty
+          ? candidate.sourceWebsite
+          : candidate.listingUrl,
+    );
+    final savedMap = <String, dynamic>{
+      ...savedModel.toJson(),
+      'guestId': guestId,
+      'lastSeenAt': nowIso,
+    };
+
+    if (existingIdx != -1) {
+      _matches[existingIdx] = <String, dynamic>{
+        ..._matches[existingIdx],
+        ...savedMap,
+      };
+    } else {
+      _matches.add(savedMap);
+    }
+
+    _guests[gIdx] = <String, dynamic>{
+      ..._guests[gIdx],
+      'updatedAt': nowIso,
+    };
+
+    _recordBackupSnapshotSync(
+      label:
+          'Auto-Backup • Selected Third-Party Candidate (${candidate.title.isNotEmpty ? candidate.title : cleanVin})',
+    );
+    await _persist();
+    onDataMutatedForCloudSave?.call();
+
+    final refreshed = await getGuestWithMatches(guestId);
+    return (
+      guest: refreshed.guest,
+      matches: refreshed.matches,
+      match: savedModel,
+    );
+  }
+
+  static Future<({GuestProfile guest, List<VehicleMatch> matches})>
+      cancelThirdPartyCandidatesSession({
+    required String guestId,
+    required List<String> addedVins,
+  }) async {
+    await ensureInitialized();
+    final gIdx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
+    if (gIdx == -1) throw Exception('Guest not found');
+
+    final upperSet = addedVins
+        .map((v) => v.trim().toUpperCase())
+        .where((v) => v.isNotEmpty)
+        .toSet();
+    if (upperSet.isNotEmpty) {
+      final before = _matches.length;
+      _matches.removeWhere((m) {
+        if (m['guestId']?.toString() != guestId) return false;
+        if (!_isThirdPartyMatchMap(m)) return false;
+        final mv = (m['vin']?.toString() ?? '').trim().toUpperCase();
+        final mid = (m['id']?.toString() ?? '').trim().toUpperCase();
+        return upperSet.contains(mv) || upperSet.contains(mid);
+      });
+      if (_matches.length != before) {
+        _guests[gIdx] = <String, dynamic>{
+          ..._guests[gIdx],
+          'updatedAt': DateTime.now().toUtc().toIso8601String(),
+        };
+        await _persist();
+        onDataMutatedForCloudSave?.call();
+      }
+    }
+    return getGuestWithMatches(guestId);
   }
 
   static Future<void> deleteGuest(String guestId) async {
@@ -1642,9 +1903,33 @@ class LocalScoutEngine {
       }
     }
 
-    // Remove all previous matches belonging to the edited target (or all guest matches when single-target)
+    final strictAddedSpec = (updatedTargetModel.doors.isNotEmpty &&
+            updatedTargetModel.doors != oldTargetModel.doors) ||
+        (updatedTargetModel.bedLength.isNotEmpty &&
+            updatedTargetModel.bedLength != oldTargetModel.bedLength) ||
+        (updatedTargetModel.cabStyle.isNotEmpty &&
+            updatedTargetModel.cabStyle != oldTargetModel.cabStyle) ||
+        (updatedTargetModel.engineSpec.isNotEmpty &&
+            updatedTargetModel.engineSpec != oldTargetModel.engineSpec);
+
+    // Remove previous Preston matches belonging to the edited target; keep selected third-party candidates ONLY if they still satisfy updated criteria
     _matches.removeWhere((m) {
       if (m['guestId']?.toString() != guestId) return false;
+      if (_isThirdPartyMatchMap(m)) {
+        if (!_isSelectedCandidateMap(m)) return true;
+        final mTid = (m['targetId']?.toString() ?? '').trim();
+        final belongsToEdited = existingTargets.length <= 1 ||
+            mTid == resolvedId ||
+            mTid == targetId ||
+            (targetIdx == 0 && mTid.isEmpty) ||
+            (mTid.isNotEmpty && !validTargetIds.contains(mTid));
+        if (!belongsToEdited) return false;
+        return !doesStoredMatchSatisfyTarget(
+          m,
+          updatedTargetModel,
+          strictMissingSpecs: strictAddedSpec,
+        );
+      }
       if (existingTargets.length <= 1) return true;
       final mTid = (m['targetId']?.toString() ?? '').trim();
       if (mTid == resolvedId || mTid == targetId) return true;
@@ -1659,15 +1944,6 @@ class LocalScoutEngine {
       'updatedAt': nowIso,
       'criteriaUpdatedAt': nowIso,
     });
-
-    final strictAddedSpec = (updatedTargetModel.doors.isNotEmpty &&
-            updatedTargetModel.doors != oldTargetModel.doors) ||
-        (updatedTargetModel.bedLength.isNotEmpty &&
-            updatedTargetModel.bedLength != oldTargetModel.bedLength) ||
-        (updatedTargetModel.cabStyle.isNotEmpty &&
-            updatedTargetModel.cabStyle != oldTargetModel.cabStyle) ||
-        (updatedTargetModel.engineSpec.isNotEmpty &&
-            updatedTargetModel.engineSpec != oldTargetModel.engineSpec);
 
     final res = await runSearchForSingleGuest(
       guestId,
@@ -2086,9 +2362,11 @@ class LocalScoutEngine {
       return (verified: true, removedCount: 0, removedVins: const <String>[]);
     }
 
-    final scopedMatches = guestId != null
-        ? _matches.where((m) => m['guestId']?.toString() == guestId).toList()
-        : List<Map<String, dynamic>>.from(_matches);
+    final scopedMatches = (guestId != null
+            ? _matches.where((m) => m['guestId']?.toString() == guestId)
+            : _matches)
+        .where((m) => !_isThirdPartyMatchMap(m))
+        .toList();
 
     if (scopedMatches.isEmpty) {
       if (guestId == null) _lastGlobalWebsiteReconcileAt = now;
@@ -2147,6 +2425,7 @@ class LocalScoutEngine {
     int removedCount = 0;
     if (delistedSet.isNotEmpty) {
       _matches.removeWhere((m) {
+        if (_isThirdPartyMatchMap(m)) return false;
         final mv = (m['vin']?.toString() ?? '').trim().toUpperCase();
         if (delistedSet.contains(mv)) {
           final gid = (m['guestId']?.toString() ?? '').trim();
@@ -2160,6 +2439,7 @@ class LocalScoutEngine {
 
     // Refresh live price/mileage/location and lastSeenAt on vehicles confirmed still on the website
     for (var i = 0; i < _matches.length; i++) {
+      if (_isThirdPartyMatchMap(_matches[i])) continue;
       final mv = (_matches[i]['vin']?.toString() ?? '').trim().toUpperCase();
       final liveCard = liveByVin[mv];
       if (liveCard == null) continue;
@@ -2349,8 +2629,9 @@ class LocalScoutEngine {
 
     if (canPruneLive) {
       if (preservedMatchesByVin != null) {
-        for (final prevVin in preservedMatchesByVin.keys) {
-          final upper = prevVin.trim().toUpperCase();
+        for (final entry in preservedMatchesByVin.entries) {
+          if (_isThirdPartyMatchMap(entry.value)) continue;
+          final upper = entry.key.trim().toUpperCase();
           if (upper.isNotEmpty && !matchedVinsUpper.contains(upper)) {
             removedGuestVinsUpper.add(upper);
           }
@@ -2361,10 +2642,14 @@ class LocalScoutEngine {
         final validTargetIds = allTargets.map((t) => t.id).toSet();
         final isPrimaryTarget =
             allTargets.isNotEmpty && allTargets.first.id == onlyTargetId;
-        // Keep matches belonging to the guest's other vehicle targets; replace onlyTargetId's matches & duplicate VINs
+        // Keep matches belonging to the guest's other vehicle targets & selected third-party candidates
         _matches.removeWhere((m) {
           if (m['guestId']?.toString() != guestId) return false;
           final mVin = (m['vin']?.toString() ?? '').trim();
+          if (_isThirdPartyMatchMap(m)) {
+            if (!_isSelectedCandidateMap(m)) return true;
+            return bestByVin.containsKey(mVin);
+          }
           if (allTargets.length <= 1) {
             if (mVin.isNotEmpty && !matchedVinsUpper.contains(mVin.toUpperCase())) {
               removedGuestVinsUpper.add(mVin.toUpperCase());
@@ -2384,12 +2669,17 @@ class LocalScoutEngine {
           return shouldRemove;
         });
       } else {
-        // Full scan across all vehicleTargets: rebuild cleanly while preserving original foundAt timestamps
+        // Full scan across all vehicleTargets: rebuild Preston matches while preserving selected third-party candidates
         _matches.removeWhere((m) {
           if (m['guestId']?.toString() != guestId) return false;
-          final mVin = (m['vin']?.toString() ?? '').trim().toUpperCase();
-          if (mVin.isNotEmpty && !matchedVinsUpper.contains(mVin)) {
-            removedGuestVinsUpper.add(mVin);
+          final mVin = (m['vin']?.toString() ?? '').trim();
+          if (_isThirdPartyMatchMap(m)) {
+            if (!_isSelectedCandidateMap(m)) return true;
+            return bestByVin.containsKey(mVin);
+          }
+          final upper = mVin.toUpperCase();
+          if (upper.isNotEmpty && !matchedVinsUpper.contains(upper)) {
+            removedGuestVinsUpper.add(upper);
           }
           return true;
         });
@@ -4271,11 +4561,15 @@ class LocalScoutEngine {
     }
 
     bool isMatchDelistedOrStale(
+      Map<String, dynamic> matchMap,
       String rawVin,
       String seenIso,
       GuestProfile mergedGuest,
       VehicleSearchTarget matchedTarget,
     ) {
+      if (_isThirdPartyMatchMap(matchMap)) {
+        return !_isSelectedCandidateMap(matchMap);
+      }
       final upperVin = rawVin.trim().toUpperCase();
       final seen = seenIso.trim();
       if (upperVin.isNotEmpty) {
@@ -4309,7 +4603,8 @@ class LocalScoutEngine {
       if (matchedTarget == null) return true;
       final localSeen = (m['lastSeenAt'] ?? m['foundAt'] ?? '').toString();
       final mVin = (m['vin']?.toString() ?? '').trim();
-      return isMatchDelistedOrStale(mVin, localSeen, mergedGuest, matchedTarget);
+      return isMatchDelistedOrStale(
+          m, mVin, localSeen, mergedGuest, matchedTarget);
     });
     if (_matches.length != beforePruneLen) {
       localChanged = true;
@@ -4347,7 +4642,8 @@ class LocalScoutEngine {
 
         final key = '$gid::$vin';
         final rmSeen = (rm['lastSeenAt'] ?? rm['foundAt'] ?? '').toString();
-        if (isMatchDelistedOrStale(vin, rmSeen, mergedGuest, matchedTarget)) {
+        if (isMatchDelistedOrStale(
+            rm, vin, rmSeen, mergedGuest, matchedTarget)) {
           localChanged = true;
           continue;
         }
@@ -4366,7 +4662,8 @@ class LocalScoutEngine {
           final targetCutoff =
               (matchedTarget.criteriaUpdatedAt ?? mergedGuest.criteriaUpdatedAt ?? '')
                   .trim();
-          if (targetCutoff.isNotEmpty &&
+          if (!_isThirdPartyMatchMap(rm) &&
+              targetCutoff.isNotEmpty &&
               rmSeen.isNotEmpty &&
               rmSeen.compareTo(targetCutoff) < 0) {
             localChanged = true;
@@ -4431,6 +4728,15 @@ class LocalScoutEngine {
           }
         }
       }
+    }
+
+    // Enforce invariant: unselected third-party matches never remain in Found Matches
+    final preThirdPartySweep = _matches.length;
+    _matches.removeWhere(
+      (m) => _isThirdPartyMatchMap(m) && !_isSelectedCandidateMap(m),
+    );
+    if (_matches.length != preThirdPartySweep) {
+      localChanged = true;
     }
 
     // Ensure all synced match VINs are recorded in each guest's seenMatchVins and scheduledCallVins
@@ -5498,6 +5804,7 @@ class LocalScoutEngine {
     _settings['calendarPermissionGranted'] = false;
     _settings['calendarPromptDismissed'] = false;
     WindowStickerService.resetMocksAndCacheForTest();
+    ThirdPartyDealerService.resetMocksForTest();
     MatchNotificationService.instance.resetForTest();
     CalendarService.instance.resetForTest();
   }
