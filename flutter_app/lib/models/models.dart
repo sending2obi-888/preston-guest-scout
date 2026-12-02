@@ -624,16 +624,36 @@ class VehicleMatch {
     final rawSelAt = json['selectedAt']?.toString().trim() ?? '';
     final rawSelUpd = json['selectedUpdatedAt']?.toString().trim() ?? '';
     final rawSourceWeb = json['sourceWebsite']?.toString().trim() ?? '';
+    final rawMake = json['make']?.toString() ?? '';
+    final rawModel = json['model']?.toString() ?? '';
+    var resolvedTrim = json['trim']?.toString() ?? '';
+    var resolvedTitle = json['title']?.toString() ?? '';
+    if (NaturalLanguageVehicleParser.isLincolnContext(
+      make: rawMake,
+      model: rawModel,
+      title: resolvedTitle,
+      trim: resolvedTrim,
+    )) {
+      final gran = NaturalLanguageVehicleParser.extractLincolnGranularTrim(json);
+      if (gran.isNotEmpty) {
+        resolvedTrim = gran;
+        resolvedTitle =
+            NaturalLanguageVehicleParser.upgradeLincolnTitleWithGranularTrim(
+          resolvedTitle,
+          gran,
+        );
+      }
+    }
     return VehicleMatch(
       id: json['id']?.toString() ?? '',
       guestId: json['guestId']?.toString() ?? '',
       vin: json['vin']?.toString() ?? '',
       stockNumber: json['stockNumber']?.toString() ?? '',
-      title: json['title']?.toString() ?? '',
+      title: resolvedTitle,
       year: (json['year'] as num?)?.toInt(),
-      make: json['make']?.toString() ?? '',
-      model: json['model']?.toString() ?? '',
-      trim: json['trim']?.toString() ?? '',
+      make: rawMake,
+      model: rawModel,
+      trim: resolvedTrim,
       condition: json['condition']?.toString() ?? '',
       price: (json['price'] as num?)?.toDouble(),
       msrp: (json['msrp'] as num?)?.toDouble(),

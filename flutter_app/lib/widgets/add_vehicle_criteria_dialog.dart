@@ -286,11 +286,29 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
       }
-      if (trim.isEmpty && prev.trim.isNotEmpty) {
+      if (trim != prev.trim && prev.trim.isNotEmpty) {
         notes = notes
             .replaceAll(
               RegExp('\\b${RegExp.escape(prev.trim)}\\b[.,;]*',
                   caseSensitive: false),
+              ' ',
+            )
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
+      if (trim != prev.trim &&
+          NaturalLanguageVehicleParser.isLincolnContext(
+            make: make.isNotEmpty ? make : prev.make,
+            model: model.isNotEmpty ? model : prev.model,
+            title: notes,
+            trim: '$trim ${prev.trim}',
+          )) {
+        notes = notes
+            .replaceAll(
+              RegExp(
+                r'\b(?:Lincoln\s+)?Black\s+Label\b[.,;]*|\b(?:Premiere?|Reserve)(?:\s*(?:-|\s)?\s*(?:III|II|I|3|2|1))?\b[.,;]*',
+                caseSensitive: false,
+              ),
               ' ',
             )
             .replaceAll(RegExp(r'\s+'), ' ')
@@ -689,9 +707,51 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                             key: const ValueKey('dialog_trim_input'),
                             controller: _trimCtrl,
                             onChanged: (_) => setState(() {}),
-                            decoration: const InputDecoration(
-                              labelText: 'Trim (Optional, e.g. Reserve, XLT, Lariat)',
-                              prefixIcon: Icon(Icons.tune_outlined),
+                            decoration: InputDecoration(
+                              labelText: NaturalLanguageVehicleParser
+                                      .isLincolnContext(
+                                make: _makeCtrl.text,
+                                model: _modelCtrl.text,
+                                title: _notesCtrl.text,
+                                trim: _trimCtrl.text,
+                              )
+                                  ? 'Trim (Premiere I–III, Reserve I–III, Black Label)'
+                                  : 'Trim (Optional, e.g. Reserve II, XLT, Lariat)',
+                              prefixIcon: const Icon(Icons.tune_outlined),
+                              suffixIcon: PopupMenuButton<String>(
+                                key: const ValueKey(
+                                  'dialog_lincoln_trim_popup_button',
+                                ),
+                                tooltip: 'Lincoln Granular Trim Levels',
+                                icon: const Icon(Icons.arrow_drop_down),
+                                onSelected: (selected) {
+                                  setState(() {
+                                    if (selected == '__CLEAR__') {
+                                      _trimCtrl.clear();
+                                    } else {
+                                      _trimCtrl.text = selected;
+                                      if (_makeCtrl.text.trim().isEmpty) {
+                                        _makeCtrl.text = 'Lincoln';
+                                      }
+                                    }
+                                  });
+                                },
+                                itemBuilder: (context) => [
+                                  const PopupMenuItem<String>(
+                                    value: '__CLEAR__',
+                                    child: Text('Any / Clear Trim'),
+                                  ),
+                                  const PopupMenuDivider(),
+                                  ...NaturalLanguageVehicleParser
+                                      .lincolnTrimOptions
+                                      .map(
+                                        (opt) => PopupMenuItem<String>(
+                                          value: opt.value,
+                                          child: Text('Lincoln ${opt.label}'),
+                                        ),
+                                      ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -727,6 +787,89 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                         ),
                       ],
                     ),
+                    if (NaturalLanguageVehicleParser.isLincolnContext(
+                      make: _makeCtrl.text,
+                      model: _modelCtrl.text,
+                      title: _notesCtrl.text,
+                      trim: _trimCtrl.text,
+                    )) ...[
+                      const SizedBox(height: 10),
+                      Builder(
+                        builder: (context) {
+                          final activeLinc = NaturalLanguageVehicleParser
+                                  .parseLincolnTrimDescriptor(
+                                _trimCtrl.text,
+                                lincolnContext: true,
+                              )?.canonical ??
+                              '';
+                          return Container(
+                            key: const ValueKey(
+                              'dialog_lincoln_trim_selector_bar',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer
+                                  .withValues(alpha: 0.3),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: scheme.primary.withValues(alpha: 0.22),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Lincoln Trim Level (Premiere I–III • Reserve I–III • Black Label)',
+                                  style: textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    ChoiceChip(
+                                      key: const ValueKey(
+                                        'dialog_lincoln_trim_chip_any',
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      label: const Text('Any Trim'),
+                                      selected: activeLinc.isEmpty,
+                                      onSelected: (_) => setState(() {
+                                        _trimCtrl.clear();
+                                      }),
+                                    ),
+                                    ...NaturalLanguageVehicleParser
+                                        .lincolnTrimOptions
+                                        .map((opt) {
+                                      final chipKey = opt.value
+                                          .toLowerCase()
+                                          .replaceAll(' ', '_');
+                                      return ChoiceChip(
+                                        key: ValueKey(
+                                          'dialog_lincoln_trim_chip_$chipKey',
+                                        ),
+                                        visualDensity: VisualDensity.compact,
+                                        label: Text(opt.label),
+                                        selected: activeLinc == opt.value,
+                                        onSelected: (sel) => setState(() {
+                                          _trimCtrl.text = sel ? opt.value : '';
+                                        }),
+                                      );
+                                    }),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
 
                     const SizedBox(height: 12),
                     Row(

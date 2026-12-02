@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import '../models/models.dart';
+import 'natural_language_parser.dart';
 
 class VinOpenRecallRecord {
   final String recallDate;
@@ -1902,7 +1903,10 @@ class NhtsaRecallService {
     final excludedList = <ExcludedNautilusHybridSummary>[];
 
     for (final h in inspected) {
-      final v = h.srpVehicle;
+      final v = NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+        h.srpVehicle,
+        extraText: h.decoded.trim,
+      );
       final isClean = h.incompleteCount == 0 && h.vinCompletionVerified;
       final rawTitle = (v['title']?.toString() ?? '2026 Lincoln Nautilus').trim();
       final displayTitle = RegExp(r'hybrid', caseSensitive: false).hasMatch(rawTitle)

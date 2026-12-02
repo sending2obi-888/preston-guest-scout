@@ -5,7 +5,10 @@ import {
   extractBedLengthFromVehicle,
   extractCabStyleFromText,
   extractDoorsFromVehicle,
+  isLincolnContext,
+  upgradeLincolnVehicleTrimAndTitle,
 } from './natural_language_parser.mjs';
+import { enrichLincolnVehiclesFromVdp } from './preston_scraper.mjs';
 
 const USER_AGENT =
   'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
@@ -290,35 +293,50 @@ function parseDealerDotComItem(item, baseOrigin, fallbackDealerName) {
       ? 'New'
       : 'Pre-Owned';
   const bodyStyle = String(item.bodyStyle || '').trim();
-  const desc = `${title} ${bodyStyle} ${item.driveLine || ''} ${item.engine || ''}`;
+  const extraPkgText = [
+    Array.isArray(item.packages) ? item.packages.join(' | ') : item.packages || '',
+    Array.isArray(item.highlightedAttributes)
+      ? item.highlightedAttributes
+          .map((a) => (typeof a === 'object' ? `${a?.name || ''} ${a?.value || ''}` : String(a)))
+          .join(' | ')
+      : '',
+    item.description || '',
+    item.callout || '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+  const desc = `${title} ${bodyStyle} ${item.driveLine || ''} ${item.engine || ''} ${extraPkgText}`.trim();
 
-  return {
-    vin,
-    stockNumber: String(item.stockNumber || '').trim(),
-    title,
-    year,
-    make,
-    model,
-    trim,
-    bodyStyle,
-    doors: extractDoorsFromVehicle({ VehicleBodyStyle: bodyStyle, VehicleName: title }, desc),
-    bedLength: extractBedLengthFromVehicle({ VehicleBodyStyle: bodyStyle, VehicleName: title }, desc),
-    cabStyle: extractCabStyleFromText(desc),
-    condition,
-    price,
-    msrp,
-    location: String(item.accountName || fallbackDealerName).trim(),
-    mileage: Number(String(item.odometer || '0').replace(/[^0-9]/g, '')) || 0,
-    drivetrain: normalizeDrivetrain(`${item.driveLine || ''} ${title}`),
-    engine: String(item.engine || '').trim(),
-    exteriorColor: String(item.exteriorColor || '').trim(),
-    interiorColor: String(item.interiorColor || '').trim(),
-    photoUrl,
-    listingUrl: listingUrl || baseOrigin,
-    highlights: [item.driveLine, item.exteriorColor].filter(Boolean).map(String),
-    commentsSummary: desc,
-    fullCommentsSearchText: desc,
-  };
+  return upgradeLincolnVehicleTrimAndTitle(
+    {
+      vin,
+      stockNumber: String(item.stockNumber || '').trim(),
+      title,
+      year,
+      make,
+      model,
+      trim,
+      bodyStyle,
+      doors: extractDoorsFromVehicle({ VehicleBodyStyle: bodyStyle, VehicleName: title }, desc),
+      bedLength: extractBedLengthFromVehicle({ VehicleBodyStyle: bodyStyle, VehicleName: title }, desc),
+      cabStyle: extractCabStyleFromText(desc),
+      condition,
+      price,
+      msrp,
+      location: String(item.accountName || fallbackDealerName).trim(),
+      mileage: Number(String(item.odometer || '0').replace(/[^0-9]/g, '')) || 0,
+      drivetrain: normalizeDrivetrain(`${item.driveLine || ''} ${title}`),
+      engine: String(item.engine || '').trim(),
+      exteriorColor: String(item.exteriorColor || '').trim(),
+      interiorColor: String(item.interiorColor || '').trim(),
+      photoUrl,
+      listingUrl: listingUrl || baseOrigin,
+      highlights: [item.driveLine, item.exteriorColor].filter(Boolean).map(String),
+      commentsSummary: desc.slice(0, 900),
+      fullCommentsSearchText: desc.slice(0, 3500),
+    },
+    { fullCommentsClean: desc }
+  );
 }
 
 function walkJsonForVehicles(node, baseOrigin, dealerName, seenVins, out) {
@@ -711,7 +729,17 @@ export async function searchThirdPartyDealershipForGuest({
   }
 
   const dealershipName = detectedDealerName || norm.fallbackDealerName;
-  const candidates = Array.from(byVin.values());
+  let candidates = Array.from(byVin.values()).map((v) => upgradeLincolnVehicleTrimAndTitle(v));
+  if (
+    targets.some((t) =>
+      isLincolnContext({ make: t.make, model: t.model, title: t.notes, trim: t.trim })
+    )
+  ) {
+    const lincolnsToEnrich = candidates.filter((c) => isLincolnContext(c)).slice(0, 20);
+    await enrichLincolnVehiclesFromVdp(lincolnsToEnrich, { concurrency: 6 });
+    const enrichedByVin = new Map(lincolnsToEnrich.map((c) => [c.vin, c]));
+    candidates = candidates.map((c) => enrichedByVin.get(c.vin) || c);
+  }
   const bestByVin = new Map();
 
   for (const target of targets) {

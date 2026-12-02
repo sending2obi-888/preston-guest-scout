@@ -202,6 +202,31 @@ class NaturalLanguageVehicleParser {
       model: 'Corsair',
       regex: RegExp(r'\bcorsair\b', caseSensitive: false),
     ),
+    (
+      make: 'Lincoln',
+      model: 'Continental',
+      regex: RegExp(r'\bcontinental\b', caseSensitive: false),
+    ),
+    (
+      make: 'Lincoln',
+      model: 'MKZ',
+      regex: RegExp(r'\bmkz\b', caseSensitive: false),
+    ),
+    (
+      make: 'Lincoln',
+      model: 'MKX',
+      regex: RegExp(r'\bmkx\b', caseSensitive: false),
+    ),
+    (
+      make: 'Lincoln',
+      model: 'MKC',
+      regex: RegExp(r'\bmkc\b', caseSensitive: false),
+    ),
+    (
+      make: 'Lincoln',
+      model: 'MKT',
+      regex: RegExp(r'\bmkt\b', caseSensitive: false),
+    ),
 
     // Chevrolet
     (
@@ -728,6 +753,48 @@ class NaturalLanguageVehicleParser {
       regex: RegExp(r'\bblack\s+label\b', caseSensitive: false),
     ),
     (
+      canonical: 'Premiere III',
+      regex: RegExp(
+        r'\bpremiere?[\s-]+(?:iii|3)\b(?![.\d\w-])',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      canonical: 'Premiere II',
+      regex: RegExp(
+        r'\bpremiere?[\s-]+(?:ii|2)\b(?![.\d\w-])',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      canonical: 'Premiere I',
+      regex: RegExp(
+        r'\bpremiere?[\s-]+(?:i|1)\b(?![.\d\w-])',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      canonical: 'Reserve III',
+      regex: RegExp(
+        r'\breserve[\s-]+(?:iii|3)\b(?![.\d\w-])',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      canonical: 'Reserve II',
+      regex: RegExp(
+        r'\breserve[\s-]+(?:ii|2)\b(?![.\d\w-])',
+        caseSensitive: false,
+      ),
+    ),
+    (
+      canonical: 'Reserve I',
+      regex: RegExp(
+        r'\breserve[\s-]+(?:i|1)\b(?![.\d\w-])',
+        caseSensitive: false,
+      ),
+    ),
+    (
       canonical: 'Big Bend',
       regex: RegExp(r'\bbig\s+bend\b', caseSensitive: false),
     ),
@@ -858,6 +925,10 @@ class NaturalLanguageVehicleParser {
     (
       canonical: 'Premiere',
       regex: RegExp(r'\bpremiere\b', caseSensitive: false),
+    ),
+    (
+      canonical: 'Premier',
+      regex: RegExp(r'\bpremier\b', caseSensitive: false),
     ),
     (
       canonical: 'Titanium',
@@ -1694,19 +1765,546 @@ class NaturalLanguageVehicleParser {
     );
   }
 
-  static String extractTrimFromText(String text, {String currentModel = ''}) {
+  static const List<({String value, String label})> lincolnTrimOptions = [
+    (value: 'Premiere', label: 'Premiere (All)'),
+    (value: 'Premiere I', label: 'Premiere I (1)'),
+    (value: 'Premiere II', label: 'Premiere II (2)'),
+    (value: 'Premiere III', label: 'Premiere III (3)'),
+    (value: 'Reserve', label: 'Reserve (All)'),
+    (value: 'Reserve I', label: 'Reserve I (1)'),
+    (value: 'Reserve II', label: 'Reserve II (2)'),
+    (value: 'Reserve III', label: 'Reserve III (3)'),
+    (value: 'Black Label', label: 'Black Label'),
+  ];
+
+  static final RegExp _lincolnModelRegex = RegExp(
+    r'\b(?:navigator(?:\s+l)?|aviator|nautilus|corsair|continental|mkz|mkx|mkc|mkt|mks|zephyr|town\s+car)\b',
+    caseSensitive: false,
+  );
+
+  static int? _normalizeLincolnLevelToken(String? rawLevel) {
+    if (rawLevel == null || rawLevel.trim().isEmpty) return null;
+    final s = rawLevel.trim().toUpperCase();
+    if (s == '1' || s == 'I') return 1;
+    if (s == '2' || s == 'II') return 2;
+    if (s == '3' || s == 'III') return 3;
+    return null;
+  }
+
+  static String _levelToRoman(int? level) {
+    if (level == 1) return 'I';
+    if (level == 2) return 'II';
+    if (level == 3) return 'III';
+    return '';
+  }
+
+  static bool isLincolnContext({
+    String make = '',
+    String model = '',
+    String title = '',
+    String trim = '',
+  }) {
+    final mk = make.trim().toLowerCase();
+    if (mk == 'lincoln') return true;
+    if (mk.isNotEmpty && mk != 'lincoln') return false;
+    final combined = '$model $title'.trim();
+    if (RegExp(r'\blincoln\b', caseSensitive: false).hasMatch(combined) ||
+        _lincolnModelRegex.hasMatch(combined)) {
+      return true;
+    }
+    final tr = trim.trim();
+    if (RegExp(
+      r'\b(?:premiere(?:\s+(?:iii|ii|i|[123]))?|premier\s+(?:iii|ii|i|[123])|reserve\s+(?:iii|ii|i|[123])|black\s+label)\b',
+      caseSensitive: false,
+    ).hasMatch(tr)) {
+      return true;
+    }
+    return false;
+  }
+
+  static ({String family, int? level, String canonical})?
+      parseLincolnTrimDescriptor(
+    String rawTrim, {
+    bool isLincoln = false,
+    bool? lincolnContext,
+    bool exactOnly = false,
+  }) {
+    final effectiveIsLincoln = lincolnContext ?? isLincoln;
+    final cleaned = rawTrim
+        .replaceAll(RegExp(r'[®™]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return null;
+
+    if (!effectiveIsLincoln &&
+        RegExp(r'\bsummit\s+reserve\b', caseSensitive: false)
+            .hasMatch(cleaned)) {
+      return null;
+    }
+
+    if (exactOnly) {
+      if (RegExp(r'^(?:lincoln\s+)?black\s+label$', caseSensitive: false)
+          .hasMatch(cleaned)) {
+        return (family: 'Black Label', level: null, canonical: 'Black Label');
+      }
+      final premExact = RegExp(
+        r'^(?:lincoln\s+)?(premiere|premier)(?:[\s-]+(iii|ii|i|3|2|1))?$',
+        caseSensitive: false,
+      ).firstMatch(cleaned);
+      if (premExact != null) {
+        final spelledWithE = premExact.group(1)!.toLowerCase() == 'premiere';
+        final lvl = _normalizeLincolnLevelToken(premExact.group(2));
+        if (lvl != null || spelledWithE || effectiveIsLincoln) {
+          final canonical =
+              lvl != null ? 'Premiere ${_levelToRoman(lvl)}' : 'Premiere';
+          return (family: 'Premiere', level: lvl, canonical: canonical);
+        }
+        return null;
+      }
+      final resExact = RegExp(
+        r'^(?:lincoln\s+)?reserve(?:[\s-]+(iii|ii|i|3|2|1))?$',
+        caseSensitive: false,
+      ).firstMatch(cleaned);
+      if (resExact != null) {
+        final lvl = _normalizeLincolnLevelToken(resExact.group(1));
+        final canonical =
+            lvl != null ? 'Reserve ${_levelToRoman(lvl)}' : 'Reserve';
+        return (family: 'Reserve', level: lvl, canonical: canonical);
+      }
+      return null;
+    }
+
+    if (RegExp(r'\bblack\s+label\b', caseSensitive: false).hasMatch(cleaned)) {
+      return (family: 'Black Label', level: null, canonical: 'Black Label');
+    }
+
+    final premGranular = RegExp(
+      r'\bpremiere?[\s-]+(iii|ii|i|[123])\b(?![.\d\w-])',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (premGranular != null) {
+      final lvl = _normalizeLincolnLevelToken(premGranular.group(1));
+      if (lvl != null) {
+        return (
+          family: 'Premiere',
+          level: lvl,
+          canonical: 'Premiere ${_levelToRoman(lvl)}',
+        );
+      }
+    }
+
+    final resGranular = RegExp(
+      r'\breserve[\s-]+(iii|ii|i|[123])\b(?![.\d\w-])',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (resGranular != null) {
+      final lvl = _normalizeLincolnLevelToken(resGranular.group(1));
+      if (lvl != null) {
+        return (
+          family: 'Reserve',
+          level: lvl,
+          canonical: 'Reserve ${_levelToRoman(lvl)}',
+        );
+      }
+    }
+
+    if (RegExp(r'\bpremiere\b', caseSensitive: false).hasMatch(cleaned) ||
+        (effectiveIsLincoln &&
+            RegExp(r'\bpremier\b', caseSensitive: false).hasMatch(cleaned))) {
+      return (family: 'Premiere', level: null, canonical: 'Premiere');
+    }
+
+    if (RegExp(r'\breserve\b', caseSensitive: false).hasMatch(cleaned)) {
+      return (family: 'Reserve', level: null, canonical: 'Reserve');
+    }
+
+    return null;
+  }
+
+  static String mapLincolnEquipmentGroupToGranularTrim(
+    String rawCode, {
+    String model = '',
+    int? year,
+  }) {
+    final code = rawCode.trim().toUpperCase();
+    if (code.isEmpty) return '';
+    if (code == '800A' || code == '801A') return 'Black Label';
+
+    final mLower = model.toLowerCase();
+    final yr = (year != null && year > 0) ? year : null;
+
+    if (mLower.contains('nautilus')) {
+      if (yr == null || yr >= 2024) {
+        if (code == '100A' || code == '101A') return 'Premiere I';
+        if (code == '102A') return 'Premiere II';
+        if (code == '103A') return 'Premiere III';
+        if (code == '200A' || code == '201A') return 'Reserve I';
+        if (code == '202A') return 'Reserve II';
+        if (code == '203A') return 'Reserve III';
+      } else {
+        if (code == '100A') return 'Premiere I';
+        if (code == '101A') return 'Premiere II';
+        if (code == '102A') return 'Premiere III';
+        if (code == '200A') return 'Reserve I';
+        if (code == '201A') return 'Reserve II';
+        if (code == '202A') return 'Reserve III';
+      }
+    } else if (mLower.contains('aviator')) {
+      if (code == '100A') return 'Premiere I';
+      if (code == '101A') return 'Premiere II';
+      if (code == '102A') return 'Premiere III';
+      if (yr != null && yr <= 2021) {
+        if (code == '200A' || code == '201A' || code == '208A') {
+          return 'Reserve I';
+        }
+        if (code == '202A') return 'Reserve II';
+      } else {
+        if (code == '200A') return 'Reserve I';
+        if (code == '201A') return 'Reserve II';
+        if (code == '202A' || code == '203A') return 'Reserve III';
+      }
+    } else if (mLower.contains('corsair')) {
+      if (code == '100A') return 'Premiere I';
+      if (code == '101A') return 'Premiere II';
+      if (code == '102A') return 'Premiere III';
+      if (code == '200A') return 'Reserve I';
+      if (code == '201A') return 'Reserve II';
+      if (code == '202A' || code == '203A') return 'Reserve III';
+    } else if (mLower.contains('navigator')) {
+      if (code == '100A') return 'Premiere I';
+      if (yr != null && yr <= 2024) {
+        if (code == '200A') return 'Reserve I';
+        if (code == '201A') return 'Reserve II';
+        if (code == '202A') return 'Reserve III';
+      } else {
+        if (code == '200A' || code == '201A') return 'Reserve I';
+        if (code == '202A') return 'Reserve II';
+        if (code == '203A') return 'Reserve III';
+      }
+    } else {
+      if (code == '100A') return 'Premiere I';
+      if (code == '101A') return 'Premiere II';
+      if (code == '102A' || code == '103A') return 'Premiere III';
+      if (code == '200A') return 'Reserve I';
+      if (code == '201A' || code == '202A') return 'Reserve II';
+      if (code == '203A') return 'Reserve III';
+    }
+
+    return '';
+  }
+
+  static List<String> extractLincolnVdpPackageLabelsFromHtml(String rawHtml) {
+    if (rawHtml.trim().isEmpty) return const [];
+    final body = rawHtml
+        .replaceAll(
+          RegExp(r'<style[\s\S]*?</style>', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'<script[\s\S]*?</script>', caseSensitive: false),
+          ' ',
+        );
+
+    final optMatch = RegExp(
+      r'''id=["']Options["'][^>]*>([\s\S]{0,6000})''',
+      caseSensitive: false,
+    ).firstMatch(body);
+    final scopes = optMatch != null ? [optMatch.group(1)!, body] : [body];
+    final tagRegex = RegExp(
+      r'''<(?:strong|h4)[^>]*>([\s\S]*?)</(?:strong|h4)>|class=["'][^"']*(?:vc_build_package_name|package-info__name)[^"']*["'][^>]*>([\s\S]*?)</''',
+      caseSensitive: false,
+    );
+    final filterRegex = RegExp(
+      r'(?:premiere?|reserve)\s*(?:i{1,3}|[123])\b|equipment\s+group\s*\d{3}a|\b[128]0[01238]a\b|black\s+label',
+      caseSensitive: false,
+    );
+
+    final seen = <String>{};
+    final out = <String>[];
+    for (final scope in scopes) {
+      for (final m in tagRegex.allMatches(scope)) {
+        final rawText = (m.group(1) ?? m.group(2) ?? '')
+            .replaceAll(RegExp(r'<[^>]+>'), ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (rawText.isNotEmpty &&
+            rawText.length <= 100 &&
+            filterRegex.hasMatch(rawText) &&
+            seen.add(rawText)) {
+          out.add(rawText);
+        }
+      }
+      if (out.isNotEmpty && optMatch != null && identical(scope, scopes.first)) {
+        break;
+      }
+    }
+    return out;
+  }
+
+  static String extractLincolnGranularTrim(
+    Map<String, dynamic> vehicle, {
+    List<String> vdpLabels = const [],
+    String fullCommentsClean = '',
+  }) {
+    final make =
+        (vehicle['make'] ?? vehicle['VehicleMake'] ?? '').toString().trim();
+    final model =
+        (vehicle['model'] ?? vehicle['VehicleModel'] ?? '').toString().trim();
+    final title =
+        (vehicle['title'] ?? vehicle['VehicleName'] ?? '').toString().trim();
+    final rawTrim = (vehicle['trim'] ??
+            vehicle['VehicleTrim'] ??
+            vehicle['VehicleRuleAdjustedTrim'] ??
+            '')
+        .toString()
+        .trim();
+
+    final yrDirect = _parseSafeInt(vehicle['year'] ?? vehicle['VehicleYear']);
+    final yrFromTitle = RegExp(r'\b(20[12]\d)\b').firstMatch(title)?.group(1);
+    final inferredYear =
+        (yrDirect != null && yrDirect > 0) ? yrDirect : int.tryParse(yrFromTitle ?? '');
+
+    if (!isLincolnContext(
+      make: make,
+      model: model,
+      title: title,
+      trim: rawTrim,
+    )) {
+      return '';
+    }
+
+    final effectiveModel = model.isNotEmpty
+        ? model
+        : (_lincolnModelRegex.firstMatch(title)?.group(0) ?? '');
+
+    // 1. Structured trim, title, and VDP package header labels
+    for (final src in <String>[rawTrim, title, ...vdpLabels]) {
+      final desc = parseLincolnTrimDescriptor(src, isLincoln: true);
+      if (desc != null && (desc.level != null || desc.family == 'Black Label')) {
+        return desc.canonical;
+      }
+    }
+
+    // 2. Highlights & full dealer comments / option text
+    final rawHl = vehicle['highlights'] ??
+        vehicle['allHighlights'] ??
+        vehicle['matchedFeatures'] ??
+        (vehicle['VehicleHighlightsModel'] is Map
+            ? (vehicle['VehicleHighlightsModel'] as Map)['Highlights']
+            : null);
+    final hlList = (rawHl is List)
+        ? rawHl.map((e) => e.toString()).toList()
+        : const <String>[];
+
+    final comments = <String>[
+      ...vdpLabels,
+      ...hlList,
+      if (fullCommentsClean.isNotEmpty) fullCommentsClean,
+      (vehicle['fullCommentsSearchText']?.toString() ?? ''),
+      (vehicle['commentsSummary']?.toString() ?? ''),
+      (vehicle['agentSummary']?.toString() ?? ''),
+    ].where((s) => s.trim().isNotEmpty).join(' | ');
+
+    if (comments.isNotEmpty) {
+      if (RegExp(
+        r'\bblack\s+label\b|\bequipment\s+group\s*80[01]a\b',
+        caseSensitive: false,
+      ).hasMatch(comments)) {
+        return 'Black Label';
+      }
+
+      // Case-sensitive uppercase Roman numerals (I, II, III) in free-form comments avoid matching pronoun "I"
+      final romanMatch = RegExp(
+        r'\b([Pp]remiere?|[Rr]eserve)\s+(III|II|I)\b(?![-\w])',
+      ).firstMatch(comments);
+      if (romanMatch != null) {
+        final fam = romanMatch.group(1)!.toLowerCase().startsWith('p')
+            ? 'Premiere'
+            : 'Reserve';
+        final lvl = _normalizeLincolnLevelToken(romanMatch.group(2));
+        if (lvl != null) return '$fam ${_levelToRoman(lvl)}';
+      }
+
+      // Arabic 1/2/3 in build package / trim context
+      final arabicMatch = RegExp(
+        r'\b(Premiere?|Reserve)\s+([123])\b(?=\s*(?:Equipment\s+Group|Package|Pkg|Trim|Series|AWD|FWD|RWD|4WD|:|\(|\||,|$))',
+        caseSensitive: false,
+      ).firstMatch(comments);
+      if (arabicMatch != null) {
+        final fam = arabicMatch.group(1)!.toLowerCase().startsWith('p')
+            ? 'Premiere'
+            : 'Reserve';
+        final lvl = _normalizeLincolnLevelToken(arabicMatch.group(2));
+        if (lvl != null) return '$fam ${_levelToRoman(lvl)}';
+      }
+
+      // Model-aware OEM Lincoln Equipment Group fallback (100A-103A, 200A-203A, 208A, 800A-801A)
+      final eqMatch = RegExp(
+        r'\b(?:Equipment\s+Group\s*([128]0[01238]A)|([128]0[01238]A)\s+(?:Equipment\s+Group|Package|Premiere?|Reserve|Standard|High))\b',
+        caseSensitive: false,
+      ).firstMatch(comments);
+      if (eqMatch != null) {
+        final eqCode = (eqMatch.group(1) ?? eqMatch.group(2) ?? '').trim();
+        final mapped = mapLincolnEquipmentGroupToGranularTrim(
+          eqCode,
+          model: effectiveModel,
+          year: inferredYear,
+        );
+        if (mapped.isNotEmpty) return mapped;
+      }
+    }
+
+    // 3. Base Lincoln trim fallback (Premiere / Reserve / Black Label)
+    for (final src in <String>[rawTrim, title]) {
+      final baseDesc = parseLincolnTrimDescriptor(src, isLincoln: true);
+      if (baseDesc != null) return baseDesc.canonical;
+    }
+
+    return rawTrim;
+  }
+
+  static String upgradeLincolnTitleWithGranularTrim(
+    String rawTitle,
+    String granularTrim,
+  ) {
+    final title = rawTitle.trim();
+    final gran = granularTrim.trim();
+    if (title.isEmpty || gran.isEmpty) return title;
+
+    final desc = parseLincolnTrimDescriptor(gran, isLincoln: true);
+    if (desc == null) return title;
+
+    if (desc.family == 'Black Label') {
+      if (RegExp(r'\bblack\s+label\b', caseSensitive: false).hasMatch(title)) {
+        return title;
+      }
+      return '$title Black Label'.replaceAll(RegExp(r'\s+'), ' ').trim();
+    }
+
+    if (desc.level != null) {
+      final existingDesc = parseLincolnTrimDescriptor(title, isLincoln: true);
+      if (existingDesc != null &&
+          existingDesc.family == desc.family &&
+          existingDesc.level == desc.level) {
+        return title
+            .replaceAll(
+              RegExp(
+                r'\b(?:premiere?|reserve)[\s-]+(?:iii|ii|i|[123])\b',
+                caseSensitive: false,
+              ),
+              desc.canonical,
+            )
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
+      final baseFamRegex = desc.family == 'Premiere'
+          ? RegExp(
+              r'\bpremiere?\b(?![\s-]+(?:iii|ii|i|[123])\b)',
+              caseSensitive: false,
+            )
+          : RegExp(
+              r'\breserve\b(?![\s-]+(?:iii|ii|i|[123])\b)',
+              caseSensitive: false,
+            );
+      if (baseFamRegex.hasMatch(title)) {
+        return title
+            .replaceFirst(baseFamRegex, desc.canonical)
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
+      if (RegExp(r'\blincoln\b', caseSensitive: false).hasMatch(title)) {
+        return '$title ${desc.canonical}'.replaceAll(RegExp(r'\s+'), ' ').trim();
+      }
+    }
+
+    return title;
+  }
+
+  static Map<String, dynamic> upgradeLincolnVehicleTrimAndTitle(
+    Map<String, dynamic> vehicle, {
+    List<String> vdpLabels = const [],
+    String fullCommentsClean = '',
+    String extraText = '',
+  }) {
+    final make = vehicle['make']?.toString() ?? '';
+    final model = vehicle['model']?.toString() ?? '';
+    final title = vehicle['title']?.toString() ?? '';
+    final trim = vehicle['trim']?.toString() ?? '';
+
+    if (!isLincolnContext(
+      make: make,
+      model: model,
+      title: title,
+      trim: trim,
+    )) {
+      return vehicle;
+    }
+
+    final mergedComments = [fullCommentsClean, extraText]
+        .where((s) => s.trim().isNotEmpty)
+        .join(' | ');
+
+    final granular = extractLincolnGranularTrim(
+      vehicle,
+      vdpLabels: vdpLabels,
+      fullCommentsClean: mergedComments,
+    );
+    if (granular.isEmpty) return vehicle;
+
+    final currentDesc = parseLincolnTrimDescriptor(trim, isLincoln: true);
+    final nextDesc = parseLincolnTrimDescriptor(granular, isLincoln: true);
+    final finalTrim = (currentDesc?.level != null && nextDesc?.level == null)
+        ? currentDesc!.canonical
+        : granular;
+
+    final upgradedTitle = upgradeLincolnTitleWithGranularTrim(title, finalTrim);
+    final highlights = (vehicle['highlights'] is List)
+        ? (vehicle['highlights'] as List).map((e) => e.toString()).toList()
+        : <String>[];
+    if (nextDesc != null &&
+        (nextDesc.level != null || nextDesc.family == 'Black Label') &&
+        !highlights.any((h) => h.toLowerCase() == finalTrim.toLowerCase())) {
+      highlights.insert(0, finalTrim);
+    }
+
+    return <String, dynamic>{
+      ...vehicle,
+      'trim': finalTrim,
+      'title': upgradedTitle,
+      if (vehicle.containsKey('highlights') || highlights.isNotEmpty)
+        'highlights': highlights,
+    };
+  }
+
+  static String extractTrimFromText(
+    String text, {
+    String currentModel = '',
+    String currentMake = '',
+    String model = '',
+    String make = '',
+  }) {
     if (text.trim().isEmpty) return '';
+    final effModel = currentModel.trim().isNotEmpty ? currentModel : model;
+    final effMake = currentMake.trim().isNotEmpty ? currentMake : make;
     var working = text;
-    if (currentModel.trim().isNotEmpty) {
-      final escaped = RegExp.escape(currentModel)
+    if (effModel.trim().isNotEmpty) {
+      final escaped = RegExp.escape(effModel)
           .replaceAll(RegExp(r'[\s\\-]+'), r'[\s+-]*');
       working = working.replaceAll(
         RegExp('\\b$escaped\\b', caseSensitive: false),
         ' ',
       );
     }
+    final lincolnCtx = isLincolnContext(
+      make: effMake,
+      model: effModel,
+      title: text,
+    );
     for (final tp in _trimPatterns) {
       if (tp.regex.hasMatch(working)) {
+        if (tp.canonical == 'Premier' && lincolnCtx) {
+          return 'Premiere';
+        }
         return tp.canonical;
       }
     }
@@ -1827,21 +2425,49 @@ class NaturalLanguageVehicleParser {
       }
     }
 
+    final lincolnQueryCtx = isLincolnContext(
+      make: make,
+      model: model,
+      title: combinedRaw,
+      trim: raw['trim']?.toString() ?? '',
+    );
+
     String trim = (raw['trim']?.toString() ?? '').trim();
     if (trim.isNotEmpty) {
-      final canonicalTrim = extractTrimFromText(trim, currentModel: model);
-      if (canonicalTrim.isNotEmpty &&
-          canonicalTrim.toLowerCase() == trim.toLowerCase()) {
-        trim = canonicalTrim;
+      final lincolnExact = parseLincolnTrimDescriptor(
+        trim,
+        isLincoln: lincolnQueryCtx,
+        exactOnly: true,
+      );
+      if (lincolnExact != null) {
+        trim = lincolnExact.canonical;
+      } else {
+        final canonicalTrim = extractTrimFromText(
+          trim,
+          currentModel: model,
+          currentMake: make,
+        );
+        if (canonicalTrim.isNotEmpty &&
+            canonicalTrim.toLowerCase() == trim.toLowerCase()) {
+          trim = canonicalTrim;
+        }
       }
     } else {
       final inlineMakeModel =
           '${raw['make'] ?? ''} ${raw['model'] ?? ''}'.trim();
       if (inlineMakeModel.isNotEmpty) {
-        trim = extractTrimFromText(inlineMakeModel, currentModel: model);
+        trim = extractTrimFromText(
+          inlineMakeModel,
+          currentModel: model,
+          currentMake: make,
+        );
       }
       if (trim.isEmpty && strictCombined.isNotEmpty) {
-        trim = extractTrimFromText(strictCombined, currentModel: model);
+        trim = extractTrimFromText(
+          strictCombined,
+          currentModel: model,
+          currentMake: make,
+        );
       }
     }
 
@@ -2173,6 +2799,11 @@ class NaturalLanguageVehicleParser {
             .hasMatch(combinedLower)) {
       return false;
     }
+    if (targetLower == 'navigator' &&
+        RegExp(r'\bnavigator\s+l\b', caseSensitive: false)
+            .hasMatch(combinedLower)) {
+      return false;
+    }
     if (RegExp(r'^f[\s-]*150$', caseSensitive: false).hasMatch(cleanTarget) &&
         RegExp(r'\blightning\b', caseSensitive: false)
             .hasMatch(combinedLower)) {
@@ -2224,13 +2855,51 @@ class NaturalLanguageVehicleParser {
     final cleanTrim = targetTrim.replaceAll(RegExp(r'[®™]'), '').trim();
     if (cleanTrim.isEmpty) return true;
 
-    final vTrimClean =
-        (vehicle['trim']?.toString() ?? '').replaceAll(RegExp(r'[®™]'), '').trim();
-    final vTitleClean =
-        (vehicle['title']?.toString() ?? '').replaceAll(RegExp(r'[®™]'), '').trim();
+    final vehIsLincoln = isLincolnContext(
+      make: vehicle['make']?.toString() ?? '',
+      model: vehicle['model']?.toString() ?? '',
+      title: vehicle['title']?.toString() ?? '',
+      trim: vehicle['trim']?.toString() ?? '',
+    );
+    final targetLincolnDesc = parseLincolnTrimDescriptor(
+      cleanTrim,
+      isLincoln: vehIsLincoln,
+      exactOnly: true,
+    );
 
-    final escaped = RegExp.escape(cleanTrim)
-        .replaceAll(RegExp(r'[\s\\-]+'), r'[\s-]+');
+    if (vehIsLincoln && targetLincolnDesc != null) {
+      final resolvedVehTrim = extractLincolnGranularTrim(vehicle);
+      final vehDesc =
+          parseLincolnTrimDescriptor(resolvedVehTrim, isLincoln: true);
+      if (vehDesc == null || vehDesc.family != targetLincolnDesc.family) {
+        return false;
+      }
+      if (targetLincolnDesc.level != null) {
+        return vehDesc.level == targetLincolnDesc.level;
+      }
+      return true;
+    }
+
+    final anyLincolnGranular = parseLincolnTrimDescriptor(
+      cleanTrim,
+      isLincoln: true,
+      exactOnly: true,
+    );
+    if (anyLincolnGranular != null &&
+        anyLincolnGranular.level != null &&
+        !vehIsLincoln) {
+      return false;
+    }
+
+    final vTrimClean = (vehicle['trim']?.toString() ?? '')
+        .replaceAll(RegExp(r'[®™]'), '')
+        .trim();
+    final vTitleClean = (vehicle['title']?.toString() ?? '')
+        .replaceAll(RegExp(r'[®™]'), '')
+        .trim();
+
+    final escaped =
+        RegExp.escape(cleanTrim).replaceAll(RegExp(r'[\s\\-]+'), r'[\s-]+');
     final boundaryRegex =
         RegExp('\\b$escaped\\b(?![-\\w])', caseSensitive: false);
 

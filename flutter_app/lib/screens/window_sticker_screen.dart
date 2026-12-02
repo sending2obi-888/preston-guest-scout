@@ -850,6 +850,25 @@ class _WindowStickerScreenState extends State<WindowStickerScreen> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 CopyableIdentifierBadge.vin(res.vin),
+                if (res.trim.trim().isNotEmpty)
+                  Container(
+                    key: const ValueKey('window_sticker_trim_badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'Trim: ${res.trim.trim()}',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onPrimaryContainer,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
                 if (res.totalMsrp != null)
                   Container(
                     padding: const EdgeInsets.symmetric(

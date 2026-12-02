@@ -5617,6 +5617,423 @@ void main() {
         .setMockMethodCallHandler(calChannel, null);
     LocalScoutEngine.resetForTest();
   });
+
+  test(
+      'Lincoln granular trim parser & matcher supports Premier/Premiere 1-3 (I-III), Reserve 1-3 (I-III), Black Label, Equipment Groups, and VDP HTML',
+      () {
+    // 1. Arabic & Roman numeral normalization + Premier/Premiere spelling
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Premier 1',
+      })['trim'],
+      'Premiere I',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': '2026 Lincoln Nautilus Premier 2 AWD',
+      })['trim'],
+      'Premiere II',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'Lincoln Aviator Premiere III',
+      })['trim'],
+      'Premiere III',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'make': 'Lincoln',
+        'trim': 'Premier',
+      })['trim'],
+      'Premiere',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'Lincoln Navigator Reserve 1',
+      })['trim'],
+      'Reserve I',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'Lincoln Nautilus Reserve II',
+      })['trim'],
+      'Reserve II',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'make': 'Lincoln',
+        'model': 'Aviator',
+        'trim': 'Reserve 3',
+      })['trim'],
+      'Reserve III',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': '2026 Lincoln Nautilus Black Label',
+      })['trim'],
+      'Black Label',
+    );
+    // Non-Lincoln "Premier" (Chevrolet) remains "Premier"
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'make': 'Chevrolet',
+        'model': 'Tahoe',
+        'trim': 'Premier',
+      })['trim'],
+      'Premier',
+    );
+
+    // 2. Equipment Group & VDP #Options HTML extraction
+    final vdpLabels =
+        NaturalLanguageVehicleParser.extractLincolnVdpPackageLabelsFromHtml('''
+      <div id="Options">
+        <p><strong>Premiere II</strong></p>
+        <ul><li>Panoramic Vista Roof</li></ul>
+      </div>
+      <button aria-label="2026 Lincoln Nautilus Reserve 2">Photo 2</button>
+    ''');
+    expect(vdpLabels, ['Premiere II']);
+
+    final nautilus102A =
+        NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle({
+      'vin': '5LMPJ8J41TJ032359',
+      'year': 2026,
+      'make': 'Lincoln',
+      'model': 'Nautilus',
+      'trim': 'Premiere',
+      'title': '2026 Lincoln Nautilus Premiere',
+      'commentsSummary': 'Equipment Group 102A, Panoramic Roof',
+    });
+    expect(nautilus102A['trim'], 'Premiere II');
+    expect(nautilus102A['title'], '2026 Lincoln Nautilus Premiere II');
+
+    final aviator202A =
+        NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle({
+      'vin': '5LM5J7XC0TGL11111',
+      'year': 2026,
+      'make': 'Lincoln',
+      'model': 'Aviator',
+      'trim': 'Reserve',
+      'title': '2026 Lincoln Aviator Reserve',
+      'commentsSummary': 'Equipment Group 202A, Illumination Package',
+    });
+    expect(aviator202A['trim'], 'Reserve III');
+    expect(aviator202A['title'], '2026 Lincoln Aviator Reserve III');
+
+    // 3. Family vs Granular matching rules across all 8 Lincoln trim configurations
+    final sampleLincolns = <Map<String, dynamic>>[
+      {
+        'vin': '5LMPJ8J40TJ000101',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Premiere I',
+        'title': '2026 Lincoln Nautilus Premiere I',
+      },
+      nautilus102A,
+      {
+        'vin': '5LMPJ8J40TJ000103',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Premiere',
+        'title': '2026 Lincoln Nautilus Premiere',
+        'fullCommentsSearchText': 'Premiere III Package (103A)',
+      },
+      {
+        'vin': '5LMPJ8K40TJ000201',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve 1',
+        'title': '2026 Lincoln Nautilus Reserve 1',
+      },
+      {
+        'vin': '5LMPJ8K40TJ000202',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve II',
+        'title': '2026 Lincoln Nautilus Reserve II',
+      },
+      {
+        'vin': '5LMPJ8K40TJ000203',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve III',
+        'title': '2026 Lincoln Nautilus Reserve III',
+      },
+      {
+        'vin': '5LMPJ8L40TJ000800',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Black Label',
+        'title': '2026 Lincoln Nautilus Black Label',
+      },
+    ];
+
+    List<String> matchingVinsForTrim(String requestedTrim) {
+      return sampleLincolns
+          .where((v) =>
+              NaturalLanguageVehicleParser.doesVehicleMatchTrim(requestedTrim, v))
+          .map((v) => v['vin'] as String)
+          .toList();
+    }
+
+    // Broad family "Premier" / "Premiere" matches all 3 Premiere levels
+    expect(matchingVinsForTrim('Premier'), [
+      '5LMPJ8J40TJ000101',
+      '5LMPJ8J41TJ032359',
+      '5LMPJ8J40TJ000103',
+    ]);
+    // Granular Premiere levels match ONLY their exact sub-level
+    expect(matchingVinsForTrim('Premier 1'), ['5LMPJ8J40TJ000101']);
+    expect(matchingVinsForTrim('Premiere I'), ['5LMPJ8J40TJ000101']);
+    expect(matchingVinsForTrim('Premier 2'), ['5LMPJ8J41TJ032359']);
+    expect(matchingVinsForTrim('Premiere II'), ['5LMPJ8J41TJ032359']);
+    expect(matchingVinsForTrim('Premier 3'), ['5LMPJ8J40TJ000103']);
+    expect(matchingVinsForTrim('Premiere III'), ['5LMPJ8J40TJ000103']);
+
+    // Broad family "Reserve" matches all 3 Reserve levels
+    expect(matchingVinsForTrim('Reserve'), [
+      '5LMPJ8K40TJ000201',
+      '5LMPJ8K40TJ000202',
+      '5LMPJ8K40TJ000203',
+    ]);
+    // Granular Reserve levels match ONLY their exact sub-level
+    expect(matchingVinsForTrim('Reserve 1'), ['5LMPJ8K40TJ000201']);
+    expect(matchingVinsForTrim('Reserve I'), ['5LMPJ8K40TJ000201']);
+    expect(matchingVinsForTrim('Reserve 2'), ['5LMPJ8K40TJ000202']);
+    expect(matchingVinsForTrim('Reserve II'), ['5LMPJ8K40TJ000202']);
+    expect(matchingVinsForTrim('Reserve 3'), ['5LMPJ8K40TJ000203']);
+    expect(matchingVinsForTrim('Reserve III'), ['5LMPJ8K40TJ000203']);
+
+    // Black Label matches ONLY Black Label
+    expect(matchingVinsForTrim('Black Label'), ['5LMPJ8L40TJ000800']);
+  });
+
+  testWidgets(
+      'Lincoln Trim Level selector chips & granular trim badges work end-to-end across HomeIntakeScreen, GuestMatchesScreen, AddVehicleCriteriaDialog, and MatchDetailScreen',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 1100);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    // 1. HomeIntakeScreen shows Lincoln Trim Level selector chips when Lincoln is entered
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeIntakeScreen(
+            status: const SystemStatus(geminiConfigured: true),
+            onGuestCreated: () {},
+            onOpenGuestMatches: (_) {},
+            onOpenSettings: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('lincoln_trim_selector_bar')),
+      findsNothing,
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Make'),
+      'Lincoln',
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('lincoln_trim_selector_bar')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('lincoln_trim_chip_premiere_i')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('lincoln_trim_chip_reserve_ii')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('lincoln_trim_chip_black_label')),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('lincoln_trim_chip_reserve_ii')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Trim: Reserve II'), findsOneWidget);
+
+    // 2. Create Lincoln search with "Reserve 2" against mixed granular Lincoln inventory
+    final lincolnInventory = <Map<String, dynamic>>[
+      NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle({
+        'vin': '5LMPJ8K40TJ031668',
+        'stockNumber': 'L2601',
+        'title': '2026 Lincoln Nautilus Reserve',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve',
+        'condition': 'New',
+        'price': 61990.0,
+        'location': 'Boulevard Ford Lincoln of Lewes',
+        'drivetrain': 'AWD',
+        'exteriorColor': 'Diamond Red',
+        'commentsSummary': 'Equipment Group 202A, Reserve II',
+        'fullCommentsSearchText': 'Equipment Group 202A Reserve II',
+      }),
+      NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle({
+        'vin': '5LMPJ8K40TJ031111',
+        'stockNumber': 'L2602',
+        'title': '2026 Lincoln Nautilus Reserve I',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve I',
+        'condition': 'New',
+        'price': 56990.0,
+        'location': 'Boulevard Ford Lincoln of Georgetown',
+        'drivetrain': 'AWD',
+      }),
+      NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle({
+        'vin': '5LMPJ8J45TJ038648',
+        'stockNumber': 'L2603',
+        'title': '2026 Lincoln Nautilus Premiere',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Premiere',
+        'condition': 'New',
+        'price': 59400.0,
+        'location': 'Boulevard Ford Lincoln of Lewes',
+        'drivetrain': 'AWD',
+        'commentsSummary': 'Equipment Group 103A',
+        'fullCommentsSearchText': 'Equipment Group 103A',
+      }),
+    ];
+
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Evelyn Vance',
+      make: 'Lincoln',
+      model: 'Nautilus',
+      trim: 'Reserve 2',
+      mockCandidatesOverride: lincolnInventory,
+    );
+    expect(created.guest.trim, 'Reserve II');
+    expect(created.matchesFound, 1);
+
+    VehicleMatch? tappedMatch;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          guestId: created.guest.id,
+          onDataChanged: () {},
+          onSelectMatch: (m, _) => tappedMatch = m,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Displays upgraded granular title and trim badges on GuestMatchesScreen
+    expect(find.text('2026 Lincoln Nautilus Reserve II'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('match_trim_badge_5LMPJ8K40TJ031668')),
+      findsOneWidget,
+    );
+    expect(find.text('Trim: Reserve II'), findsOneWidget);
+
+    // 3. Edit search via AddVehicleCriteriaDialog to switch to Premiere III (3)
+    final targetId = created.guest.effectiveTargets.first.id;
+    await tester.tap(find.byKey(ValueKey('edit_vehicle_target_$targetId')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('dialog_lincoln_trim_selector_bar')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('dialog_lincoln_trim_chip_premiere_iii')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    final updated = await LocalScoutEngine.updateVehicleTargetOnGuest(
+      guestId: created.guest.id,
+      targetId: targetId,
+      condition: 'Any',
+      make: 'Lincoln',
+      model: 'Nautilus',
+      trim: 'Premier 3',
+      mockCandidatesOverride: lincolnInventory,
+    );
+    expect(updated.guest.trim, 'Premiere III');
+    expect(updated.matches.length, 1);
+    expect(updated.matches.single.vin, '5LMPJ8J45TJ038648');
+    expect(
+      updated.matches.single.title,
+      '2026 Lincoln Nautilus Premiere III',
+    );
+    expect(updated.matches.single.trim, 'Premiere III');
+
+    // 4. MatchDetailScreen displays detail_trim_badge with granular Lincoln trim
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MatchDetailScreen(
+          match: updated.matches.single,
+          guest: updated.guest,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('detail_trim_badge')),
+      findsOneWidget,
+    );
+    expect(find.text('Trim: Premiere III'), findsOneWidget);
+    expect(tappedMatch, isNull);
+
+    await tester.pump(const Duration(seconds: 1));
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
 
 

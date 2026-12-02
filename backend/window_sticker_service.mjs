@@ -1,4 +1,9 @@
 import { getSetting, setSetting } from './db.mjs';
+import {
+  extractLincolnGranularTrim,
+  isLincolnContext,
+  upgradeLincolnTitleWithGranularTrim,
+} from './natural_language_parser.mjs';
 
 const DEFAULT_STICKERPULL_PORTAL_URL = 'https://dpapp.autoipacket.com/stickerpull';
 const AUTH_LOGIN_URL = 'https://auth-api.autoipacket.com/api/authn/login';
@@ -594,15 +599,7 @@ function normalizeStickerResult({
     null;
   const make = String(gx.make || vd.make || gd.make || vpic?.make || '').trim();
   const model = String(gx.model || vd.model || gd.model || vpic?.model || '').trim();
-  const trim = String(gx.trim || gd.trim || vpic?.trim || '').trim();
-
-  const titleParts = [
-    year ? String(year) : '',
-    make,
-    model,
-    trim && !model.toLowerCase().includes(trim.toLowerCase()) ? trim : '',
-  ].filter(Boolean);
-  const vehicleTitle = titleParts.join(' ') || `VIN ${vin}`;
+  const rawTrim = String(gx.trim || gd.trim || vpic?.trim || '').trim();
 
   // Merge options from Gemini or Auto iPacket build_data
   let packagesAndOptions = [];
@@ -640,6 +637,27 @@ function normalizeStickerResult({
       .map((s) => String(s?.description || s?.name || s || '').trim())
       .filter(Boolean);
   }
+
+  const optionLabels = packagesAndOptions.map((o) =>
+    [o.code, o.description].filter(Boolean).join(' ')
+  );
+  const trim = isLincolnContext({ make, model, trim: rawTrim })
+    ? extractLincolnGranularTrim(
+        { year, make, model, trim: rawTrim, highlights: standardHighlights },
+        { vdpLabels: optionLabels, fullCommentsClean: optionLabels.join(' | ') }
+      ) || rawTrim
+    : rawTrim;
+
+  const titleParts = [
+    year ? String(year) : '',
+    make,
+    model,
+    trim && !model.toLowerCase().includes(trim.toLowerCase()) ? trim : '',
+  ].filter(Boolean);
+  const rawTitle = titleParts.join(' ') || `VIN ${vin}`;
+  const vehicleTitle = isLincolnContext({ make, model, trim })
+    ? upgradeLincolnTitleWithGranularTrim(rawTitle, trim)
+    : rawTitle;
 
   const baseMsrp =
     typeof gx.baseMsrp === 'number'

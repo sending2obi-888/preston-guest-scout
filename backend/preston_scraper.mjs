@@ -4,8 +4,12 @@ import {
   extractBedLengthFromVehicle,
   extractCabStyleFromText,
   extractDoorsFromVehicle,
+  extractLincolnVdpPackageLabelsFromHtml,
   formatBedLengthLabel,
+  isLincolnContext,
+  parseLincolnTrimDescriptor,
   parseNaturalLanguageCriteria,
+  upgradeLincolnVehicleTrimAndTitle,
 } from './natural_language_parser.mjs';
 
 const PRESTON_HOST = 'www.prestonmotor.com';
@@ -220,7 +224,7 @@ function parseVehicleCard(vc, { facetBedLength = '' } = {}) {
   const conditionRaw = vc.VehicleCondition || (vc.VehicleType === 'new' ? 'New' : 'Pre-Owned');
   const condition = vc.VehicleCpo ? 'Certified Pre-Owned' : conditionRaw;
 
-  return {
+  const baseVehicle = {
     vin: vc.VehicleVin,
     stockNumber: vc.VehicleStockNumber || '',
     modelCode: (vc.VehicleModelCode || '').trim(),
@@ -255,6 +259,73 @@ function parseVehicleCard(vc, { facetBedLength = '' } = {}) {
     commentsSummary: commentsClean.slice(0, 900),
     fullCommentsSearchText: commentsClean.slice(0, 3500),
   };
+
+  const cachedVdp = lincolnVdpCache.get(String(vc.VehicleVin || '').trim().toUpperCase());
+  return upgradeLincolnVehicleTrimAndTitle(baseVehicle, {
+    vdpLabels: cachedVdp?.labels || [],
+    fullCommentsClean: commentsClean,
+  });
+}
+
+const lincolnVdpCache = new Map();
+const LINCOLN_VDP_TTL_MS = 12 * 3600 * 1000;
+
+export async function enrichLincolnVehiclesFromVdp(vehicles, { concurrency = 6 } = {}) {
+  if (!Array.isArray(vehicles) || vehicles.length === 0) return vehicles;
+  const now = Date.now();
+
+  const needsFetch = [];
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (!v || !isLincolnContext(v)) continue;
+    const vin = String(v.vin || '').trim().toUpperCase();
+    const desc = parseLincolnTrimDescriptor(v.trim, { isLincoln: true });
+    if (desc && (desc.level != null || desc.family === 'Black Label')) {
+      continue;
+    }
+    const cached = vin ? lincolnVdpCache.get(vin) : null;
+    if (cached && now - cached.fetchedAt < LINCOLN_VDP_TTL_MS) {
+      if (cached.labels.length > 0) {
+        vehicles[i] = upgradeLincolnVehicleTrimAndTitle(v, { vdpLabels: cached.labels });
+      }
+      continue;
+    }
+    if (v.listingUrl && /^https?:\/\//i.test(v.listingUrl)) {
+      needsFetch.push({ index: i, vin, url: v.listingUrl });
+    }
+  }
+
+  for (let start = 0; start < needsFetch.length; start += concurrency) {
+    const batch = needsFetch.slice(start, start + concurrency);
+    await Promise.all(
+      batch.map(async (item) => {
+        try {
+          const res = await fetch(item.url, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36',
+              Accept: 'text/html,application/xhtml+xml',
+            },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!res.ok) return;
+          const html = await res.text();
+          const labels = extractLincolnVdpPackageLabelsFromHtml(html);
+          if (item.vin) {
+            lincolnVdpCache.set(item.vin, { labels, fetchedAt: Date.now() });
+          }
+          if (labels.length > 0) {
+            vehicles[item.index] = upgradeLincolnVehicleTrimAndTitle(vehicles[item.index], {
+              vdpLabels: labels,
+            });
+          }
+        } catch {
+          // Non-fatal if an individual VDP times out
+        }
+      })
+    );
+  }
+
+  return vehicles;
 }
 
 async function fetchSingleCosmosPage(
@@ -465,11 +536,18 @@ export async function searchPrestonInventoryWithMeta(rawGuest) {
       }
     }
 
-    // Strategy 2: Make-only (or Make + Trim) full multi-page scan — e.g. "Ford under $60K"
+    const isLincolnSearch = isLincolnContext({ make, model, trim });
+    const srpTrimForQuery = isLincolnSearch
+      ? parseLincolnTrimDescriptor(trim, { isLincoln: true })?.family || ''
+      : trim;
+
+    // Strategy 2: Make-only (or Make + Trim) full multi-page scan — e.g. "Ford under $60K" or "Lincoln Premiere II"
     if (make && modelVariants.length === 0) {
       try {
         const params = { Make: make };
-        if (trim) params.q = `${make} ${trim}`;
+        if (srpTrimForQuery && !isLincolnSearch) {
+          params.q = `${make} ${srpTrimForQuery}`;
+        }
         const makeBatch = await fetchAllCosmosPages(cfg.dealerId, pageId, params, { maxPrice });
         fetchSucceeded = true;
         mergedBatch.push(...makeBatch);
@@ -477,7 +555,7 @@ export async function searchPrestonInventoryWithMeta(rawGuest) {
         // Ignore
       }
 
-      if (mergedBatch.length === 0 && trim) {
+      if (mergedBatch.length === 0 && srpTrimForQuery && !isLincolnSearch) {
         try {
           const fallbackMakeBatch = await fetchAllCosmosPages(
             cfg.dealerId,
@@ -495,9 +573,10 @@ export async function searchPrestonInventoryWithMeta(rawGuest) {
 
     // Strategy 3: Keyword fallback when Make+Model returned < 5 units or Make was not specified
     if (mergedBatch.length < 5 && (!make || model)) {
-      const keywordParts = [make, model, trim].filter(Boolean);
+      const keywordParts = [make, model, srpTrimForQuery].filter(Boolean);
       const queryParams = {};
       if (make) queryParams.Make = make;
+      else if (isLincolnSearch) queryParams.Make = 'Lincoln';
       if (keywordParts.length > 0) {
         queryParams.q = keywordParts.join(' ');
       } else {
@@ -521,7 +600,11 @@ export async function searchPrestonInventoryWithMeta(rawGuest) {
     // Strategy 4: Broad full-catalog fallback if neither make nor keyword matched (e.g. "SUV under $25K")
     if (mergedBatch.length === 0) {
       try {
-        const fallbackParams = make ? { Make: make } : {};
+        const fallbackParams = make
+          ? { Make: make }
+          : isLincolnSearch
+            ? { Make: 'Lincoln' }
+            : {};
         const broadBatch = await fetchAllCosmosPages(cfg.dealerId, pageId, fallbackParams, {
           maxPrice,
         });
@@ -546,8 +629,9 @@ export async function searchPrestonInventoryWithMeta(rawGuest) {
     }
   }
 
+  const vehicles = await enrichLincolnVehiclesFromVdp(Array.from(byVin.values()));
   return {
-    vehicles: Array.from(byVin.values()),
+    vehicles,
     fetchSucceeded,
   };
 }
@@ -587,7 +671,11 @@ export async function verifyVinsOnPrestonWebsite(rawVins) {
         fetchSingleCosmosPage(cfg.dealerId, cfg.newPageId, { Vin: vinParam }, 1, 1),
         fetchSingleCosmosPage(cfg.dealerId, cfg.usedPageId, { Vin: vinParam }, 1, 1),
       ]);
-      for (const v of [...newRes.vehicles, ...usedRes.vehicles]) {
+      const combined = await enrichLincolnVehiclesFromVdp([
+        ...newRes.vehicles,
+        ...usedRes.vehicles,
+      ]);
+      for (const v of combined) {
         const cleanVin = String(v?.vin || '').trim().toUpperCase();
         if (cleanVin) {
           liveByVin.set(cleanVin, v);
@@ -634,7 +722,7 @@ export async function fetchEntirePrestonInventory({ forceRefresh = false } = {})
     }
   }
 
-  const merged = Array.from(byVin.values());
+  const merged = await enrichLincolnVehiclesFromVdp(Array.from(byVin.values()));
   if (merged.length > 0) {
     cachedFullCatalog = {
       vehicles: merged,

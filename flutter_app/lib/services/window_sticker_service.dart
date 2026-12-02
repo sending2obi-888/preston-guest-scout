@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import '../models/models.dart';
+import 'natural_language_parser.dart';
 
 /// On-device Auto iPacket StickerPull (`https://dpapp.autoipacket.com/stickerpull`)
 /// + Google Gemini (`gemini-2.5-flash`) Window Sticker service.
@@ -646,17 +647,7 @@ class WindowStickerService {
     final make = pickStr([gx['make'], vd['make'], gd['make'], vpic?['make']]);
     final model =
         pickStr([gx['model'], vd['model'], gd['model'], vpic?['model']]);
-    final trim = pickStr([gx['trim'], gd['trim'], vpic?['trim']]);
-
-    final titleParts = <String>[
-      if (year != null) '$year',
-      if (make.isNotEmpty) make,
-      if (model.isNotEmpty) model,
-      if (trim.isNotEmpty && !model.toLowerCase().contains(trim.toLowerCase()))
-        trim,
-    ];
-    final vehicleTitle =
-        titleParts.isEmpty ? 'VIN $vin' : titleParts.join(' ');
+    final rawTrim = pickStr([gx['trim'], gd['trim'], vpic?['trim']]);
 
     var packagesAndOptions = <WindowStickerOptionItem>[];
     final gxOpts = gx['packagesAndOptions'] as List<dynamic>?;
@@ -701,6 +692,50 @@ class WindowStickerService {
           .where((s) => s.isNotEmpty)
           .toList();
     }
+
+    final optionLabels = packagesAndOptions
+        .map(
+          (o) => [
+            if (o.code.isNotEmpty) o.code,
+            o.description,
+          ].join(' '),
+        )
+        .toList();
+    final isLincoln = NaturalLanguageVehicleParser.isLincolnContext(
+      make: make,
+      model: model,
+      trim: rawTrim,
+    );
+    final extractedLincolnTrim = isLincoln
+        ? NaturalLanguageVehicleParser.extractLincolnGranularTrim(
+            <String, dynamic>{
+              'year': year,
+              'make': make,
+              'model': model,
+              'trim': rawTrim,
+              'highlights': standardHighlights,
+            },
+            vdpLabels: optionLabels,
+            fullCommentsClean: optionLabels.join(' | '),
+          )
+        : '';
+    final trim =
+        extractedLincolnTrim.isNotEmpty ? extractedLincolnTrim : rawTrim;
+
+    final titleParts = <String>[
+      if (year != null) '$year',
+      if (make.isNotEmpty) make,
+      if (model.isNotEmpty) model,
+      if (trim.isNotEmpty && !model.toLowerCase().contains(trim.toLowerCase()))
+        trim,
+    ];
+    final rawTitle = titleParts.isEmpty ? 'VIN $vin' : titleParts.join(' ');
+    final vehicleTitle = isLincoln
+        ? NaturalLanguageVehicleParser.upgradeLincolnTitleWithGranularTrim(
+            rawTitle,
+            trim,
+          )
+        : rawTitle;
 
     final baseMsrp =
         (gx['baseMsrp'] as num?)?.toDouble() ?? (pd['base'] as num?)?.toDouble();

@@ -828,6 +828,15 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                               );
                             },
                           ),
+                          if (NaturalLanguageVehicleParser.isLincolnContext(
+                            make: _makeCtrl.text,
+                            model: _modelCtrl.text,
+                            title: _notesCtrl.text,
+                            trim: _trimCtrl.text,
+                          )) ...[
+                            const SizedBox(height: 12),
+                            _buildLincolnTrimSelectorBar(scheme, textTheme),
+                          ],
                           const SizedBox(height: 12),
 
                           // Natural-Language Search Input (Always Handy, Compact 2-Line Field)
@@ -840,7 +849,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                               labelText:
                                   'Natural-Language Search / Quick Notes (Optional)',
                               hintText:
-                                  'e.g. Ford F150. 6.5ft bed. XLT. — or type cab, engine, trim, or package codes...',
+                                  'e.g. Lincoln Nautilus Reserve II, Premier 3, or Ford F150 6.5ft bed XLT...',
                               alignLabelWithHint: true,
                               prefixIcon: Padding(
                                 padding: EdgeInsets.only(bottom: 22),
@@ -849,6 +858,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                             ),
                           ),
                           if (_notesCtrl.text.trim().isNotEmpty ||
+                              _trimCtrl.text.trim().isNotEmpty ||
                               _hasSelectedColors ||
                               _doors.isNotEmpty ||
                               _bedLength.isNotEmpty) ...[
@@ -1008,13 +1018,57 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                         LayoutBuilder(
                           builder: (context, constraints) {
                             final wide = constraints.maxWidth > 680;
+                            final isLincoln =
+                                NaturalLanguageVehicleParser.isLincolnContext(
+                              make: _makeCtrl.text,
+                              model: _modelCtrl.text,
+                              title: _notesCtrl.text,
+                              trim: _trimCtrl.text,
+                            );
                             final trimField = TextFormField(
+                              key: const ValueKey('intake_trim_field'),
                               controller: _trimCtrl,
                               onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 labelText: 'Trim / Cab / Series',
-                                hintText: 'e.g. XLT, Lariat, Reserve, Big Bend',
-                                prefixIcon: Icon(Icons.tune_outlined),
+                                hintText: isLincoln
+                                    ? 'e.g. Premiere I–III, Reserve I–III, Black Label'
+                                    : 'e.g. XLT, Lariat, Reserve II, Black Label',
+                                prefixIcon: const Icon(Icons.tune_outlined),
+                                suffixIcon: PopupMenuButton<String>(
+                                  key: const ValueKey(
+                                    'lincoln_trim_popup_button',
+                                  ),
+                                  tooltip: 'Lincoln Granular Trim Levels',
+                                  icon: const Icon(Icons.arrow_drop_down),
+                                  onSelected: (selected) {
+                                    setState(() {
+                                      if (selected == '__CLEAR__') {
+                                        _trimCtrl.clear();
+                                      } else {
+                                        _trimCtrl.text = selected;
+                                        if (_makeCtrl.text.trim().isEmpty) {
+                                          _makeCtrl.text = 'Lincoln';
+                                        }
+                                      }
+                                    });
+                                  },
+                                  itemBuilder: (context) => [
+                                    const PopupMenuItem<String>(
+                                      value: '__CLEAR__',
+                                      child: Text('Any / Clear Trim'),
+                                    ),
+                                    const PopupMenuDivider(),
+                                    ...NaturalLanguageVehicleParser
+                                        .lincolnTrimOptions
+                                        .map(
+                                          (opt) => PopupMenuItem<String>(
+                                            value: opt.value,
+                                            child: Text('Lincoln ${opt.label}'),
+                                          ),
+                                        ),
+                                  ],
+                                ),
                               ),
                             );
                             final doorsField = DropdownButtonFormField<String>(
@@ -1488,6 +1542,106 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         labelText: 'Email (Optional)',
         hintText: 'guest@example.com',
         prefixIcon: Icon(Icons.mail_outline),
+      ),
+    );
+  }
+
+  Widget _buildLincolnTrimSelectorBar(ColorScheme scheme, TextTheme textTheme) {
+    final explicitParsed =
+        NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+      _trimCtrl.text,
+      lincolnContext: true,
+    );
+    final noteTrim = _trimCtrl.text.trim().isEmpty
+        ? NaturalLanguageVehicleParser.extractTrimFromText(
+            _notesCtrl.text,
+            make: _makeCtrl.text,
+            model: _modelCtrl.text,
+          )
+        : '';
+    final noteParsed = noteTrim.isNotEmpty
+        ? NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+            noteTrim,
+            lincolnContext: true,
+          )
+        : null;
+    final activeCanonical =
+        explicitParsed?.canonical ?? noteParsed?.canonical ?? '';
+
+    void selectLincolnTrim(String canonical) {
+      setState(() {
+        _trimCtrl.text = canonical;
+        if (canonical.isEmpty && _notesCtrl.text.trim().isNotEmpty) {
+          _notesCtrl.text = _notesCtrl.text
+              .replaceAll(
+                RegExp(
+                  r'\b(?:Lincoln\s+)?Black\s+Label\b[.,;]*|\b(?:Premiere?|Reserve)(?:\s*(?:-|\s)?\s*(?:III|II|I|3|2|1))?\b[.,;]*',
+                  caseSensitive: false,
+                ),
+                ' ',
+              )
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+        }
+      });
+    }
+
+    return Container(
+      key: const ValueKey('lincoln_trim_selector_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.3),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.workspace_premium_outlined,
+                size: 16,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Lincoln Trim Level (Premiere I–III • Reserve I–III • Black Label)',
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                key: const ValueKey('lincoln_trim_chip_any'),
+                visualDensity: VisualDensity.compact,
+                label: const Text('Any Trim'),
+                selected: activeCanonical.isEmpty,
+                onSelected: (_) => selectLincolnTrim(''),
+              ),
+              ...NaturalLanguageVehicleParser.lincolnTrimOptions.map((opt) {
+                final chipKey = opt.value.toLowerCase().replaceAll(' ', '_');
+                final isSelected = activeCanonical == opt.value;
+                return ChoiceChip(
+                  key: ValueKey('lincoln_trim_chip_$chipKey'),
+                  visualDensity: VisualDensity.compact,
+                  label: Text(opt.label),
+                  selected: isSelected,
+                  onSelected: (sel) => selectLincolnTrim(sel ? opt.value : ''),
+                );
+              }),
+            ],
+          ),
+        ],
       ),
     );
   }

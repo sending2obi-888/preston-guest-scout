@@ -82,13 +82,16 @@ class ThirdPartyDealerService {
     final norm = normalizeDealershipWebsiteUrl(rawWebsiteUrl);
 
     if (mockInventoryFetcher != null) {
-      final mocked = await mockInventoryFetcher!(norm.entryUri.toString(), guest);
+      final mocked =
+          await mockInventoryFetcher!(norm.entryUri.toString(), guest);
       return (
         websiteUrl: norm.entryUri.toString(),
         dealershipName: mocked.dealershipName.trim().isNotEmpty
             ? mocked.dealershipName.trim()
             : norm.fallbackDealerName,
-        vehicles: mocked.vehicles,
+        vehicles: mocked.vehicles
+            .map(NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle)
+            .toList(),
       );
     }
 
@@ -96,11 +99,15 @@ class ThirdPartyDealerService {
     String detectedDealerName = '';
 
     void mergeVehicles(Iterable<Map<String, dynamic>> items) {
-      for (final item in items) {
+      for (final rawItem in items) {
+        final item = NaturalLanguageVehicleParser
+            .upgradeLincolnVehicleTrimAndTitle(rawItem);
         final vin = (item['vin']?.toString() ?? '').trim().toUpperCase();
         final key = vin.isNotEmpty
             ? vin
-            : (item['listingUrl']?.toString() ?? item['title']?.toString() ?? '');
+            : (item['listingUrl']?.toString() ??
+                item['title']?.toString() ??
+                '');
         if (key.isEmpty) continue;
         final existing = byVin[key];
         if (existing == null ||
@@ -310,11 +317,71 @@ class ThirdPartyDealerService {
         ? detectedDealerName.trim()
         : norm.fallbackDealerName;
 
+    final allVehicles = byVin.values.toList();
+    await _enrichThirdPartyLincolnVehiclesFromVdp(allVehicles);
+
     return (
       websiteUrl: norm.entryUri.toString(),
       dealershipName: finalDealerName,
-      vehicles: byVin.values.toList(),
+      vehicles: allVehicles,
     );
+  }
+
+  static Future<void> _enrichThirdPartyLincolnVehiclesFromVdp(
+    List<Map<String, dynamic>> vehicles,
+  ) async {
+    final pending = <int>[];
+    for (var i = 0; i < vehicles.length && pending.length < 16; i++) {
+      final v = vehicles[i];
+      if (!NaturalLanguageVehicleParser.isLincolnContext(
+        make: v['make']?.toString() ?? '',
+        model: v['model']?.toString() ?? '',
+        title: v['title']?.toString() ?? '',
+        trim: v['trim']?.toString() ?? '',
+      )) {
+        continue;
+      }
+      final parsed = NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+        v['trim']?.toString() ?? '',
+        lincolnContext: true,
+      );
+      if (parsed != null &&
+          (parsed.level != null || parsed.family == 'Black Label')) {
+        continue;
+      }
+      final url = (v['listingUrl']?.toString() ?? '').trim();
+      if (!url.startsWith('http')) continue;
+      pending.add(i);
+    }
+    if (pending.isEmpty) return;
+
+    const batchSize = 4;
+    for (var offset = 0; offset < pending.length; offset += batchSize) {
+      final slice = pending.sublist(
+        offset,
+        offset + batchSize < pending.length
+            ? offset + batchSize
+            : pending.length,
+      );
+      await Future.wait(
+        slice.map((idx) async {
+          final v = vehicles[idx];
+          final url = (v['listingUrl']?.toString() ?? '').trim();
+          final html = await _fetchUrlText(url);
+          if (html == null || html.isEmpty) return;
+          final labels =
+              NaturalLanguageVehicleParser.extractLincolnVdpPackageLabelsFromHtml(
+            html,
+          );
+          if (labels.isEmpty) return;
+          vehicles[idx] =
+              NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+            v,
+            extraText: labels.join(' | '),
+          );
+        }),
+      );
+    }
   }
 
   static Future<String?> _fetchUrlText(String url) async {
@@ -641,15 +708,30 @@ class ThirdPartyDealerService {
         : (rawType.contains('new') ? 'New' : 'Pre-Owned');
 
     final bodyStyle = (item['bodyStyle']?.toString() ?? '').trim();
+    final pkgText = <String>[
+      if (item['packages'] is List)
+        ...(item['packages'] as List).map((e) => e is Map ? e.values.join(' ') : e.toString()),
+      if (item['highlightedAttributes'] is List)
+        ...(item['highlightedAttributes'] as List)
+            .map((e) => e is Map ? e.values.join(' ') : e.toString()),
+      if (item['callout'] != null) item['callout'].toString(),
+      if (item['description'] != null) item['description'].toString(),
+    ].join(' ');
     final comments = [
       title,
+      trim,
       bodyStyle,
       item['driveLine'] ?? '',
       item['engine'] ?? '',
       item['doors'] ?? '',
-    ].join(' ');
+      pkgText,
+    ]
+        .map((e) => e.toString().replaceAll(RegExp(r'<[^>]+>'), ' '))
+        .join(' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
 
-    return {
+    return NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle({
       'vin': vin,
       'stockNumber': (item['stockNumber']?.toString() ?? '').trim(),
       'title': title,
@@ -688,9 +770,11 @@ class ThirdPartyDealerService {
         if ((item['exteriorColor']?.toString() ?? '').trim().isNotEmpty)
           item['exteriorColor'].toString().trim(),
       ],
-      'commentsSummary': comments,
-      'fullCommentsSearchText': comments,
-    };
+      'commentsSummary':
+          comments.length > 900 ? comments.substring(0, 900) : comments,
+      'fullCommentsSearchText':
+          comments.length > 3500 ? comments.substring(0, 3500) : comments,
+    });
   }
 
   static List<Map<String, dynamic>> _extractStructuredAndHtmlVehicles(

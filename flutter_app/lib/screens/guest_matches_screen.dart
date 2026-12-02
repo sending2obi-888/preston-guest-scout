@@ -2068,6 +2068,12 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                         spacing: 8,
                         runSpacing: 6,
                         children: [
+                          if (t.trim.isNotEmpty)
+                            _specChip(
+                              Icons.workspace_premium_outlined,
+                              'Trim: ${t.trim}',
+                              scheme,
+                            ),
                           if (t.doors.isNotEmpty)
                             _specChip(
                               Icons.sensor_door_outlined,
@@ -2478,6 +2484,36 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                     runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      if (match.trim.trim().isNotEmpty)
+                        Container(
+                          key: ValueKey('match_trim_badge_$candidateKey'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.workspace_premium_outlined,
+                                size: 13,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                match.trim.trim(),
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (match.vin.trim().isNotEmpty)
                         CopyableIdentifierBadge.vin(
                           match.vin,

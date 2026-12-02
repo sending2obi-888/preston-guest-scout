@@ -48,6 +48,8 @@ class LocalScoutEngine {
   static Map<String, Map<String, dynamic>> _recallResultsByVin = {};
   static Map<String, String> _deletedGuestIds = {};
   static Map<String, String> _delistedWebsiteVins = {};
+  static final Map<String, ({List<String> labels, DateTime cachedAt})>
+      _lincolnVdpCache = {};
   static DateTime? _lastGlobalWebsiteReconcileAt;
   static Future<Map<String, Map<String, dynamic>>?> Function(
     List<String> vins,
@@ -717,30 +719,33 @@ class LocalScoutEngine {
       );
     }
 
-    return <String, dynamic>{
-      'vin': m['vin']?.toString() ?? '',
-      'stockNumber': m['stockNumber']?.toString() ?? '',
-      'title': titleStr,
-      'year': inferredYear,
-      'make': m['make']?.toString() ?? '',
-      'model': m['model']?.toString() ?? '',
-      'trim': m['trim']?.toString() ?? '',
-      'condition': m['condition']?.toString() ?? '',
-      'price': _asDouble(m['price']),
-      'msrp': _asDouble(m['msrp']),
-      'location': m['location']?.toString() ?? '',
-      'mileage': m.containsKey('mileage') ? _asInt(m['mileage']) : null,
-      'drivetrain': m['drivetrain']?.toString() ?? '',
-      'engine': m['engine']?.toString() ?? '',
-      'doors': inferredDoors,
-      'bedLength': inferredBed,
-      'bodyStyle': m['bodyStyle']?.toString() ?? '',
-      'exteriorColor': m['exteriorColor']?.toString() ?? '',
-      'interiorColor': m['interiorColor']?.toString() ?? '',
-      'highlights': combinedHighlights,
-      'commentsSummary': combinedComments,
-      'fullCommentsSearchText': combinedComments,
-    };
+    return NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+      <String, dynamic>{
+        'vin': m['vin']?.toString() ?? '',
+        'stockNumber': m['stockNumber']?.toString() ?? '',
+        'title': titleStr,
+        'year': inferredYear,
+        'make': m['make']?.toString() ?? '',
+        'model': m['model']?.toString() ?? '',
+        'trim': m['trim']?.toString() ?? '',
+        'condition': m['condition']?.toString() ?? '',
+        'price': _asDouble(m['price']),
+        'msrp': _asDouble(m['msrp']),
+        'location': m['location']?.toString() ?? '',
+        'mileage': m.containsKey('mileage') ? _asInt(m['mileage']) : null,
+        'drivetrain': m['drivetrain']?.toString() ?? '',
+        'engine': m['engine']?.toString() ?? '',
+        'doors': inferredDoors,
+        'bedLength': inferredBed,
+        'bodyStyle': m['bodyStyle']?.toString() ?? '',
+        'exteriorColor': m['exteriorColor']?.toString() ?? '',
+        'interiorColor': m['interiorColor']?.toString() ?? '',
+        'highlights': combinedHighlights,
+        'commentsSummary': combinedComments,
+        'fullCommentsSearchText': combinedComments,
+      },
+      fullCommentsClean: combinedComments,
+    );
   }
 
   /// Verifies whether a stored/cached vehicle match satisfies a given [VehicleSearchTarget].
@@ -2275,7 +2280,12 @@ class LocalScoutEngine {
           return (verified: false, liveByVin: <String, Map<String, dynamic>>{});
         }
 
-        for (final v in [...results[0].vehicles, ...results[1].vehicles]) {
+        final verifiedVehicles = <Map<String, dynamic>>[
+          ...results[0].vehicles,
+          ...results[1].vehicles,
+        ];
+        await _enrichLincolnVehiclesFromVdp(client, verifiedVehicles);
+        for (final v in verifiedVehicles) {
           final cleanVin = (v['vin']?.toString() ?? '').trim().toUpperCase();
           if (cleanVin.isNotEmpty) {
             liveByVin[cleanVin] = v;
@@ -2444,8 +2454,45 @@ class LocalScoutEngine {
       final liveCard = liveByVin[mv];
       if (liveCard == null) continue;
       if (hasLiveCardDetails && liveCard.isNotEmpty) {
+        final existingTrim = (_matches[i]['trim']?.toString() ?? '').trim();
+        final liveTrim = (liveCard['trim']?.toString() ?? '').trim();
+        final isLinc = NaturalLanguageVehicleParser.isLincolnContext(
+          make: (liveCard['make'] ?? _matches[i]['make'] ?? '').toString(),
+          model: (liveCard['model'] ?? _matches[i]['model'] ?? '').toString(),
+          title: (liveCard['title'] ?? _matches[i]['title'] ?? '').toString(),
+          trim: '$existingTrim $liveTrim',
+        );
+        final existingLinc = isLinc
+            ? NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+                existingTrim,
+                lincolnContext: true,
+              )
+            : null;
+        final liveLinc = isLinc
+            ? NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+                liveTrim,
+                lincolnContext: true,
+              )
+            : null;
+        final keepExistingGranularTrim = existingLinc?.level != null &&
+            liveLinc?.level == null;
+        final resolvedTrim = keepExistingGranularTrim
+            ? existingTrim
+            : (liveTrim.isNotEmpty ? liveTrim : existingTrim);
+        final baseTitle = ((liveCard['title']?.toString() ?? '').trim().isNotEmpty &&
+                !keepExistingGranularTrim)
+            ? liveCard['title'].toString().trim()
+            : (_matches[i]['title']?.toString() ?? '').trim();
+        final resolvedTitle = isLinc
+            ? NaturalLanguageVehicleParser.upgradeLincolnTitleWithGranularTrim(
+                baseTitle,
+                resolvedTrim,
+              )
+            : baseTitle;
         _matches[i] = <String, dynamic>{
           ..._matches[i],
+          if (resolvedTrim.isNotEmpty) 'trim': resolvedTrim,
+          if (resolvedTitle.isNotEmpty) 'title': resolvedTitle,
           'price': liveCard['price'] ?? _matches[i]['price'],
           'msrp': liveCard['msrp'] ?? _matches[i]['msrp'],
           'dealerFee': liveCard['dealerFee'] ?? _matches[i]['dealerFee'],
@@ -3091,6 +3138,21 @@ class LocalScoutEngine {
     final make = (normalizedSpec['make']?.toString() ?? '').trim();
     final model = (normalizedSpec['model']?.toString() ?? '').trim();
     final trim = (normalizedSpec['trim']?.toString() ?? '').trim();
+    final isLincolnQuery = NaturalLanguageVehicleParser.isLincolnContext(
+      make: make,
+      model: model,
+      trim: trim,
+      title: guest.notes,
+    );
+    final lincolnTrimInfo = NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+      trim,
+      lincolnContext: isLincolnQuery,
+    );
+    // DealerOn SRP `q=` rejects granular sub-levels ("II", "2", "Premier") because SRP cards only
+    // carry generic "Premiere" / "Reserve" on VehicleTrim. Fetch all Lincoln units and evaluate locally.
+    final querySafeTrim = lincolnTrimInfo != null
+        ? (lincolnTrimInfo.family == 'Black Label' ? 'Black Label' : '')
+        : trim;
     final bedLength = (normalizedSpec['bedLength']?.toString() ?? '').trim();
     final maxPrice = _asDouble(normalizedSpec['maxPrice']);
     final variants =
@@ -3099,6 +3161,7 @@ class LocalScoutEngine {
         NaturalLanguageVehicleParser.bedLengthToCosmosFacetValues(bedLength);
 
     final client = http.Client();
+    List<Map<String, dynamic>> finalVehicles = const [];
     try {
       await _refreshPrestonConfig(client);
 
@@ -3155,7 +3218,7 @@ class LocalScoutEngine {
         // Strategy 2: Make-only (or Make + Trim) full multi-page scan — e.g. "Ford under $60K"
         if (make.isNotEmpty && variants.isEmpty) {
           final params = <String, String>{'Make': make};
-          if (trim.isNotEmpty) params['q'] = '$make $trim';
+          if (querySafeTrim.isNotEmpty) params['q'] = '$make $querySafeTrim';
           batch.addAll(await _queryAllCosmosPages(
             client,
             pid,
@@ -3163,7 +3226,7 @@ class LocalScoutEngine {
             maxPrice: maxPrice,
             onHttpSuccess: markSuccess,
           ));
-          if (batch.isEmpty && trim.isNotEmpty) {
+          if (batch.isEmpty && querySafeTrim.isNotEmpty) {
             batch.addAll(await _queryAllCosmosPages(
               client,
               pid,
@@ -3176,14 +3239,16 @@ class LocalScoutEngine {
 
         // Strategy 3: Keyword fallback when Make+Model returned < 5 units or Make was not specified
         if (batch.length < 5 && (make.isEmpty || model.isNotEmpty)) {
-          final kw = [make, model, trim].where((s) => s.isNotEmpty).join(' ');
+          final kw = [make, model, querySafeTrim]
+              .where((s) => s.isNotEmpty)
+              .join(' ');
           final qp = <String, String>{};
           if (make.isNotEmpty) qp['Make'] = make;
           if (kw.isNotEmpty) {
             qp['q'] = kw;
           } else {
             final cleaned = _cleanKeywordFromNotes(guest.notes);
-            if (cleaned.isNotEmpty) qp['q'] = cleaned;
+            if (cleaned.isNotEmpty && !isLincolnQuery) qp['q'] = cleaned;
           }
           if (qp.isNotEmpty) {
             batch.addAll(await _queryAllCosmosPages(
@@ -3226,10 +3291,12 @@ class LocalScoutEngine {
           }
         }
       }
+      finalVehicles = byVin.values.toList();
+      await _enrichLincolnVehiclesFromVdp(client, finalVehicles);
     } finally {
       client.close();
     }
-    return (vehicles: byVin.values.toList(), fetchSucceeded: fetchSucceeded);
+    return (vehicles: finalVehicles, fetchSucceeded: fetchSucceeded);
   }
 
   static Future<({List<Map<String, dynamic>> vehicles, int totalPages})>
@@ -3540,44 +3607,146 @@ class LocalScoutEngine {
             .trim();
     final rawTitle = (vc['VehicleName']?.toString() ?? '').trim();
 
-    return {
-      'vin': vin,
-      'stockNumber': vc['VehicleStockNumber']?.toString() ?? '',
-      'modelCode': (vc['VehicleModelCode']?.toString() ?? '').trim(),
-      'title': rawTitle.isNotEmpty ? rawTitle : fallbackTitle,
-      'year': parsedYear,
-      'make': (vc['VehicleMake']?.toString() ?? '').trim(),
-      'model': (vc['VehicleModel']?.toString() ?? '').trim(),
-      'trim': (vc['VehicleTrim'] ?? vc['VehicleRuleAdjustedTrim'] ?? '')
-          .toString()
-          .trim(),
-      'bodyStyle': bodyStyle,
-      'bodyType': bodyType,
-      'doors': doors,
-      'bedLength': bedLength,
-      'cabStyle': cabStyle,
-      'vehicleLength': _asDouble(vc['Length']),
-      'condition': condition,
-      'price': finalPrice,
-      'msrp': msrp,
-      'dealerFee': dealerFee,
-      'location': _formatDealershipLocation(vc),
-      'dealerCity': (vc['DealerLocatedAtCity']?.toString() ?? '').trim(),
-      'dealerState': (vc['DealerLocatedAtState']?.toString() ?? '').trim(),
-      'mileage': _asInt(vc['VehicleMileage']) ?? 0,
-      'drivetrain': drivetrain,
-      'engine': vc['VehicleEngine']?.toString() ?? '',
-      'fuelType': vc['VehicleFuelType']?.toString() ?? '',
-      'exteriorColor': vc['ExteriorColorLabel']?.toString() ?? '',
-      'interiorColor': vc['InteriorColorLabel']?.toString() ?? '',
-      'photoUrl': photoUrl,
-      'listingUrl': listingUrl,
-      'highlights': highlights,
-      'commentsSummary':
-          comments.length > 900 ? comments.substring(0, 900) : comments,
-      'fullCommentsSearchText':
-          comments.length > 3500 ? comments.substring(0, 3500) : comments,
-    };
+    final cachedVdp = _lincolnVdpCache[vin.toUpperCase()];
+    final cachedLabels = (cachedVdp != null &&
+            DateTime.now().difference(cachedVdp.cachedAt) <
+                const Duration(hours: 12))
+        ? cachedVdp.labels
+        : const <String>[];
+
+    return NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+      {
+        'vin': vin,
+        'stockNumber': vc['VehicleStockNumber']?.toString() ?? '',
+        'modelCode': (vc['VehicleModelCode']?.toString() ?? '').trim(),
+        'title': rawTitle.isNotEmpty ? rawTitle : fallbackTitle,
+        'year': parsedYear,
+        'make': (vc['VehicleMake']?.toString() ?? '').trim(),
+        'model': (vc['VehicleModel']?.toString() ?? '').trim(),
+        'trim': (vc['VehicleTrim'] ?? vc['VehicleRuleAdjustedTrim'] ?? '')
+            .toString()
+            .trim(),
+        'bodyStyle': bodyStyle,
+        'bodyType': bodyType,
+        'doors': doors,
+        'bedLength': bedLength,
+        'cabStyle': cabStyle,
+        'vehicleLength': _asDouble(vc['Length']),
+        'condition': condition,
+        'price': finalPrice,
+        'msrp': msrp,
+        'dealerFee': dealerFee,
+        'location': _formatDealershipLocation(vc),
+        'dealerCity': (vc['DealerLocatedAtCity']?.toString() ?? '').trim(),
+        'dealerState': (vc['DealerLocatedAtState']?.toString() ?? '').trim(),
+        'mileage': _asInt(vc['VehicleMileage']) ?? 0,
+        'drivetrain': drivetrain,
+        'engine': vc['VehicleEngine']?.toString() ?? '',
+        'fuelType': vc['VehicleFuelType']?.toString() ?? '',
+        'exteriorColor': vc['ExteriorColorLabel']?.toString() ?? '',
+        'interiorColor': vc['InteriorColorLabel']?.toString() ?? '',
+        'photoUrl': photoUrl,
+        'listingUrl': listingUrl,
+        'highlights': highlights,
+        'commentsSummary':
+            comments.length > 900 ? comments.substring(0, 900) : comments,
+        'fullCommentsSearchText':
+            comments.length > 3500 ? comments.substring(0, 3500) : comments,
+      },
+      extraText: cachedLabels.join(' | '),
+    );
+  }
+
+  static Future<void> _enrichLincolnVehiclesFromVdp(
+    http.Client client,
+    List<Map<String, dynamic>> vehicles,
+  ) async {
+    if (kIsWeb || vehicles.isEmpty) return;
+    final now = DateTime.now();
+    final pendingIndices = <int>[];
+
+    for (var i = 0; i < vehicles.length; i++) {
+      final v = vehicles[i];
+      if (!NaturalLanguageVehicleParser.isLincolnContext(
+        make: v['make']?.toString() ?? '',
+        model: v['model']?.toString() ?? '',
+        title: v['title']?.toString() ?? '',
+        trim: v['trim']?.toString() ?? '',
+      )) {
+        continue;
+      }
+
+      final currentParsed =
+          NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+        v['trim']?.toString() ?? '',
+        lincolnContext: true,
+      );
+      if (currentParsed != null &&
+          (currentParsed.level != null ||
+              currentParsed.family == 'Black Label')) {
+        continue;
+      }
+
+      final vin = (v['vin']?.toString() ?? '').trim().toUpperCase();
+      if (vin.isEmpty) continue;
+      final cached = _lincolnVdpCache[vin];
+      if (cached != null &&
+          now.difference(cached.cachedAt) < const Duration(hours: 12)) {
+        if (cached.labels.isNotEmpty) {
+          vehicles[i] =
+              NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+            v,
+            extraText: cached.labels.join(' | '),
+          );
+        }
+        continue;
+      }
+
+      final url = (v['listingUrl']?.toString() ?? '').trim();
+      if (url.startsWith('http') && url != _prestonBase) {
+        pendingIndices.add(i);
+      }
+    }
+
+    if (pendingIndices.isEmpty) return;
+
+    const batchSize = 6;
+    for (var offset = 0; offset < pendingIndices.length; offset += batchSize) {
+      final slice = pendingIndices.sublist(
+        offset,
+        offset + batchSize < pendingIndices.length
+            ? offset + batchSize
+            : pendingIndices.length,
+      );
+      await Future.wait(
+        slice.map((idx) async {
+          final v = vehicles[idx];
+          final vin = (v['vin']?.toString() ?? '').trim().toUpperCase();
+          final url = (v['listingUrl']?.toString() ?? '').trim();
+          try {
+            final res = await client.get(Uri.parse(url), headers: {
+              'User-Agent':
+                  'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36',
+              'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8',
+            }).timeout(const Duration(seconds: 12));
+            if (res.statusCode == 200 && res.body.isNotEmpty) {
+              final labels = NaturalLanguageVehicleParser
+                  .extractLincolnVdpPackageLabelsFromHtml(res.body);
+              _lincolnVdpCache[vin] = (labels: labels, cachedAt: DateTime.now());
+              if (labels.isNotEmpty) {
+                vehicles[idx] = NaturalLanguageVehicleParser
+                    .upgradeLincolnVehicleTrimAndTitle(
+                  v,
+                  extraText: labels.join(' | '),
+                );
+              }
+            }
+          } catch (_) {
+            // Keep SRP trim if VDP HTML fetch times out
+          }
+        }),
+      );
+    }
   }
 
   static Map<String, dynamic> _guestToCriteriaMap(GuestProfile guest) {
@@ -5512,7 +5681,9 @@ class LocalScoutEngine {
       final rawVehicles = feed?['vehicles'] as List<dynamic>? ?? const [];
       final merged = rawVehicles
           .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
+          .map((e) => NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+                Map<String, dynamic>.from(e),
+              ))
           .where((v) => (v['vin']?.toString() ?? '').trim().isNotEmpty)
           .toList();
       if (merged.isNotEmpty) {
@@ -5548,6 +5719,7 @@ class LocalScoutEngine {
         }
       }
       final merged = byVin.values.toList();
+      await _enrichLincolnVehiclesFromVdp(client, merged);
       if (merged.isNotEmpty) {
         _cachedFullCatalog = merged;
         _cachedFullCatalogAt = now;

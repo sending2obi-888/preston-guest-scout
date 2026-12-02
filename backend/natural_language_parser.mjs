@@ -109,6 +109,11 @@ const MODEL_PATTERNS = [
   { make: 'Lincoln', model: 'Aviator', regex: /\baviator\b/i },
   { make: 'Lincoln', model: 'Nautilus', regex: /\bnautilus\b/i },
   { make: 'Lincoln', model: 'Corsair', regex: /\bcorsair\b/i },
+  { make: 'Lincoln', model: 'Continental', regex: /\bcontinental\b/i },
+  { make: 'Lincoln', model: 'MKZ', regex: /\bmkz\b/i },
+  { make: 'Lincoln', model: 'MKX', regex: /\bmkx\b/i },
+  { make: 'Lincoln', model: 'MKC', regex: /\bmkc\b/i },
+  { make: 'Lincoln', model: 'MKT', regex: /\bmkt\b/i },
 
   // Chevrolet
   { make: 'Chevrolet', model: 'Silverado 3500HD', regex: /\bsilverado\s*3500(?:\s*hd)?\b/i },
@@ -232,11 +237,35 @@ const MODEL_PATTERNS = [
 
 /**
  * Multi-word trims BEFORE single-word trims so e.g. "King Ranch", "Big Bend",
- * "ST-Line", "Raptor R", "Black Label" match before shorter tokens.
+ * "ST-Line", "Raptor R", "Black Label", "Premiere III", "Reserve II" match before shorter tokens.
  */
 const TRIM_PATTERNS = [
   { canonical: 'King Ranch', regex: /\bking\s+ranch\b/i },
   { canonical: 'Black Label', regex: /\bblack\s+label\b/i },
+  {
+    canonical: 'Premiere III',
+    regex: /\bpremiere?[\s-]+(?:iii|3)\b(?![.\d\w-])/i,
+  },
+  {
+    canonical: 'Premiere II',
+    regex: /\bpremiere?[\s-]+(?:ii|2)\b(?![.\d\w-])/i,
+  },
+  {
+    canonical: 'Premiere I',
+    regex: /\bpremiere?[\s-]+(?:i|1)\b(?![.\d\w-])/i,
+  },
+  {
+    canonical: 'Reserve III',
+    regex: /\breserve[\s-]+(?:iii|3)\b(?![.\d\w-])/i,
+  },
+  {
+    canonical: 'Reserve II',
+    regex: /\breserve[\s-]+(?:ii|2)\b(?![.\d\w-])/i,
+  },
+  {
+    canonical: 'Reserve I',
+    regex: /\breserve[\s-]+(?:i|1)\b(?![.\d\w-])/i,
+  },
   { canonical: 'Big Bend', regex: /\bbig\s+bend\b/i },
   { canonical: 'Outer Banks', regex: /\bouter\s+banks\b/i },
   { canonical: 'Heritage Edition', regex: /\bheritage\s+edition\b/i },
@@ -273,6 +302,7 @@ const TRIM_PATTERNS = [
   { canonical: 'XL', regex: /\bxl\b/i },
   { canonical: 'Reserve', regex: /\breserve\b/i },
   { canonical: 'Premiere', regex: /\bpremiere\b/i },
+  { canonical: 'Premier', regex: /\bpremier\b/i },
   { canonical: 'Titanium', regex: /\btitanium\b/i },
   { canonical: 'Limited', regex: /\blimited\b/i },
   { canonical: 'Calligraphy', regex: /\bcalligraphy\b/i },
@@ -911,17 +941,445 @@ export function normalizeModelInput(rawMake, rawModel) {
   };
 }
 
-function extractTrimFromText(text, currentModel = '') {
+export const LINCOLN_TRIM_OPTIONS = [
+  { value: '', label: 'Any Lincoln Trim' },
+  { value: 'Premiere', label: 'Premiere (All)' },
+  { value: 'Premiere I', label: 'Premiere I (1)' },
+  { value: 'Premiere II', label: 'Premiere II (2)' },
+  { value: 'Premiere III', label: 'Premiere III (3)' },
+  { value: 'Reserve', label: 'Reserve (All)' },
+  { value: 'Reserve I', label: 'Reserve I (1)' },
+  { value: 'Reserve II', label: 'Reserve II (2)' },
+  { value: 'Reserve III', label: 'Reserve III (3)' },
+  { value: 'Black Label', label: 'Black Label' },
+];
+
+const LINCOLN_MODEL_REGEX =
+  /\b(?:navigator(?:\s+l)?|aviator|nautilus|corsair|continental|mkz|mkx|mkc|mkt|mks|zephyr|town\s+car)\b/i;
+
+function normalizeLincolnLevelToken(rawLevel) {
+  if (!rawLevel) return null;
+  const s = String(rawLevel).trim().toUpperCase();
+  if (s === '1' || s === 'I') return 1;
+  if (s === '2' || s === 'II') return 2;
+  if (s === '3' || s === 'III') return 3;
+  return null;
+}
+
+function levelToRoman(level) {
+  if (level === 1) return 'I';
+  if (level === 2) return 'II';
+  if (level === 3) return 'III';
+  return '';
+}
+
+export function isLincolnContext({ make = '', model = '', title = '', trim = '' } = {}) {
+  const mk = String(make || '').trim().toLowerCase();
+  if (mk === 'lincoln') return true;
+  if (mk && mk !== 'lincoln') return false;
+  const combined = `${model || ''} ${title || ''}`.trim();
+  if (/\blincoln\b/i.test(combined) || LINCOLN_MODEL_REGEX.test(combined)) {
+    return true;
+  }
+  const tr = String(trim || '').trim();
+  if (
+    /\b(?:premiere(?:\s+(?:iii|ii|i|[123]))?|premier\s+(?:iii|ii|i|[123])|reserve\s+(?:iii|ii|i|[123])|black\s+label)\b/i.test(
+      tr
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function parseLincolnTrimDescriptor(
+  rawTrim,
+  { isLincoln = false, exactOnly = false } = {}
+) {
+  const cleaned = String(rawTrim || '')
+    .replace(/[®™]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+
+  if (!isLincoln && /\bsummit\s+reserve\b/i.test(cleaned)) {
+    return null;
+  }
+
+  if (exactOnly) {
+    if (/^(?:lincoln\s+)?black\s+label$/i.test(cleaned)) {
+      return { family: 'Black Label', level: null, canonical: 'Black Label' };
+    }
+    const premExact = cleaned.match(
+      /^(?:lincoln\s+)?(premiere|premier)(?:[\s-]+(iii|ii|i|3|2|1))?$/i
+    );
+    if (premExact) {
+      const spelledWithE = premExact[1].toLowerCase() === 'premiere';
+      const lvl = normalizeLincolnLevelToken(premExact[2]);
+      if (lvl != null || spelledWithE || isLincoln) {
+        const canonical = lvl != null ? `Premiere ${levelToRoman(lvl)}` : 'Premiere';
+        return { family: 'Premiere', level: lvl, canonical };
+      }
+      return null;
+    }
+    const resExact = cleaned.match(/^(?:lincoln\s+)?reserve(?:[\s-]+(iii|ii|i|3|2|1))?$/i);
+    if (resExact) {
+      const lvl = normalizeLincolnLevelToken(resExact[1]);
+      const canonical = lvl != null ? `Reserve ${levelToRoman(lvl)}` : 'Reserve';
+      return { family: 'Reserve', level: lvl, canonical };
+    }
+    return null;
+  }
+
+  if (/\bblack\s+label\b/i.test(cleaned)) {
+    return { family: 'Black Label', level: null, canonical: 'Black Label' };
+  }
+
+  const premGranular = cleaned.match(/\bpremiere?[\s-]+(iii|ii|i|[123])\b(?![.\d\w-])/i);
+  if (premGranular) {
+    const lvl = normalizeLincolnLevelToken(premGranular[1]);
+    if (lvl != null) {
+      return {
+        family: 'Premiere',
+        level: lvl,
+        canonical: `Premiere ${levelToRoman(lvl)}`,
+      };
+    }
+  }
+
+  const resGranular = cleaned.match(/\breserve[\s-]+(iii|ii|i|[123])\b(?![.\d\w-])/i);
+  if (resGranular) {
+    const lvl = normalizeLincolnLevelToken(resGranular[1]);
+    if (lvl != null) {
+      return {
+        family: 'Reserve',
+        level: lvl,
+        canonical: `Reserve ${levelToRoman(lvl)}`,
+      };
+    }
+  }
+
+  if (/\bpremiere\b/i.test(cleaned) || (isLincoln && /\bpremier\b/i.test(cleaned))) {
+    return { family: 'Premiere', level: null, canonical: 'Premiere' };
+  }
+
+  if (/\breserve\b/i.test(cleaned)) {
+    return { family: 'Reserve', level: null, canonical: 'Reserve' };
+  }
+
+  return null;
+}
+
+export function mapLincolnEquipmentGroupToGranularTrim(
+  rawCode,
+  { model = '', year = null } = {}
+) {
+  const code = String(rawCode || '')
+    .trim()
+    .toUpperCase();
+  if (!code) return '';
+  if (code === '800A' || code === '801A') return 'Black Label';
+
+  const mLower = String(model || '').toLowerCase();
+  const yr = year != null && Number(year) > 0 ? Number(year) : null;
+
+  if (mLower.includes('nautilus')) {
+    if (yr == null || yr >= 2024) {
+      if (code === '100A' || code === '101A') return 'Premiere I';
+      if (code === '102A') return 'Premiere II';
+      if (code === '103A') return 'Premiere III';
+      if (code === '200A' || code === '201A') return 'Reserve I';
+      if (code === '202A') return 'Reserve II';
+      if (code === '203A') return 'Reserve III';
+    } else {
+      if (code === '100A') return 'Premiere I';
+      if (code === '101A') return 'Premiere II';
+      if (code === '102A') return 'Premiere III';
+      if (code === '200A') return 'Reserve I';
+      if (code === '201A') return 'Reserve II';
+      if (code === '202A') return 'Reserve III';
+    }
+  } else if (mLower.includes('aviator')) {
+    if (code === '100A') return 'Premiere I';
+    if (code === '101A') return 'Premiere II';
+    if (code === '102A') return 'Premiere III';
+    if (yr != null && yr <= 2021) {
+      if (code === '200A' || code === '201A' || code === '208A') return 'Reserve I';
+      if (code === '202A') return 'Reserve II';
+    } else {
+      if (code === '200A') return 'Reserve I';
+      if (code === '201A') return 'Reserve II';
+      if (code === '202A' || code === '203A') return 'Reserve III';
+    }
+  } else if (mLower.includes('corsair')) {
+    if (code === '100A') return 'Premiere I';
+    if (code === '101A') return 'Premiere II';
+    if (code === '102A') return 'Premiere III';
+    if (code === '200A') return 'Reserve I';
+    if (code === '201A') return 'Reserve II';
+    if (code === '202A' || code === '203A') return 'Reserve III';
+  } else if (mLower.includes('navigator')) {
+    if (code === '100A') return 'Premiere I';
+    if (yr != null && yr <= 2024) {
+      if (code === '200A') return 'Reserve I';
+      if (code === '201A') return 'Reserve II';
+      if (code === '202A') return 'Reserve III';
+    } else {
+      if (code === '200A' || code === '201A') return 'Reserve I';
+      if (code === '202A') return 'Reserve II';
+      if (code === '203A') return 'Reserve III';
+    }
+  } else {
+    if (code === '100A') return 'Premiere I';
+    if (code === '101A') return 'Premiere II';
+    if (code === '102A' || code === '103A') return 'Premiere III';
+    if (code === '200A') return 'Reserve I';
+    if (code === '201A' || code === '202A') return 'Reserve II';
+    if (code === '203A') return 'Reserve III';
+  }
+
+  return '';
+}
+
+export function extractLincolnVdpPackageLabelsFromHtml(rawHtml) {
+  if (!rawHtml) return [];
+  const body = String(rawHtml)
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ');
+
+  const candidates = [];
+  const optMatch = body.match(/id=["']Options["'][^>]*>([\s\S]{0,6000})/i);
+  const scopes = optMatch ? [optMatch[1], body] : [body];
+
+  for (const scope of scopes) {
+    const tagMatches = scope.matchAll(
+      /<(?:strong|h4)[^>]*>([\s\S]*?)<\/(?:strong|h4)>|class=["'][^"']*(?:vc_build_package_name|package-info__name)[^"']*["'][^>]*>([\s\S]*?)<\//gi
+    );
+    for (const m of tagMatches) {
+      const text = String(m[1] || m[2] || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (
+        text &&
+        text.length <= 100 &&
+        /(?:premiere?|reserve)\s*(?:i{1,3}|[123])\b|equipment\s+group\s*\d{3}a|\b[128]0[01238]a\b|black\s+label/i.test(
+          text
+        )
+      ) {
+        candidates.push(text);
+      }
+    }
+    if (candidates.length > 0 && optMatch && scope === optMatch[1]) {
+      break;
+    }
+  }
+
+  return [...new Set(candidates)];
+}
+
+export function extractLincolnGranularTrim(
+  vehicle = {},
+  { vdpLabels = [], fullCommentsClean = '' } = {}
+) {
+  const make = String(vehicle?.make || vehicle?.VehicleMake || '').trim();
+  const model = String(vehicle?.model || vehicle?.VehicleModel || '').trim();
+  const title = String(vehicle?.title || vehicle?.VehicleName || '').trim();
+  const rawTrim = String(
+    vehicle?.trim || vehicle?.VehicleTrim || vehicle?.VehicleRuleAdjustedTrim || ''
+  ).trim();
+  const yearRaw = Number(vehicle?.year || vehicle?.VehicleYear || 0) || null;
+  const inferredYear =
+    yearRaw ||
+    (title.match(/\b(20[12]\d)\b/) ? Number(title.match(/\b(20[12]\d)\b/)[1]) : null);
+
+  if (!isLincolnContext({ make, model, title, trim: rawTrim })) {
+    return '';
+  }
+
+  const effectiveModel =
+    model ||
+    (LINCOLN_MODEL_REGEX.test(title) ? (title.match(LINCOLN_MODEL_REGEX)?.[0] || '') : '');
+
+  // 1. Structured trim, title, and VDP package header labels
+  const structuredSources = [
+    rawTrim,
+    title,
+    ...(Array.isArray(vdpLabels) ? vdpLabels.map((s) => String(s || '')) : []),
+  ];
+  for (const src of structuredSources) {
+    const desc = parseLincolnTrimDescriptor(src, { isLincoln: true });
+    if (desc && (desc.level != null || desc.family === 'Black Label')) {
+      return desc.canonical;
+    }
+  }
+
+  // 2. Highlights & full dealer comments / option text
+  const highlightsList = Array.isArray(vehicle?.highlights)
+    ? vehicle.highlights
+    : Array.isArray(vehicle?.allHighlights)
+      ? vehicle.allHighlights
+      : Array.isArray(vehicle?.matchedFeatures)
+        ? vehicle.matchedFeatures
+        : Array.isArray(vehicle?.VehicleHighlightsModel?.Highlights)
+          ? vehicle.VehicleHighlightsModel.Highlights
+          : [];
+  const comments = [
+    ...(Array.isArray(vdpLabels) ? vdpLabels : []),
+    ...highlightsList,
+    fullCommentsClean,
+    vehicle?.fullCommentsSearchText || '',
+    vehicle?.commentsSummary || '',
+    vehicle?.agentSummary || '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  if (comments) {
+    if (/\bblack\s+label\b/i.test(comments) || /\bequipment\s+group\s*80[01]a\b/i.test(comments)) {
+      return 'Black Label';
+    }
+
+    // Case-sensitive uppercase Roman numerals (I, II, III) in free-form comments avoid matching pronoun "I"
+    const romanMatch = comments.match(/\b([Pp]remiere?|[Rr]eserve)\s+(III|II|I)\b(?![-\w])/);
+    if (romanMatch) {
+      const fam = /^p/i.test(romanMatch[1]) ? 'Premiere' : 'Reserve';
+      const lvl = normalizeLincolnLevelToken(romanMatch[2]);
+      if (lvl != null) return `${fam} ${levelToRoman(lvl)}`;
+    }
+
+    // Arabic 1/2/3 in build package / trim context
+    const arabicMatch = comments.match(
+      /\b(Premiere?|Reserve)\s+([123])\b(?=\s*(?:Equipment\s+Group|Package|Pkg|Trim|Series|AWD|FWD|RWD|4WD|:|\(|\||,|$))/i
+    );
+    if (arabicMatch) {
+      const fam = /^p/i.test(arabicMatch[1]) ? 'Premiere' : 'Reserve';
+      const lvl = normalizeLincolnLevelToken(arabicMatch[2]);
+      if (lvl != null) return `${fam} ${levelToRoman(lvl)}`;
+    }
+
+    // Model-aware OEM Lincoln Equipment Group fallback (100A-103A, 200A-203A, 208A, 800A-801A)
+    const eqMatch = comments.match(
+      /\b(?:Equipment\s+Group\s*([128]0[01238]A)|([128]0[01238]A)\s+(?:Equipment\s+Group|Package|Premiere?|Reserve|Standard|High))\b/i
+    );
+    if (eqMatch) {
+      const eqCode = eqMatch[1] || eqMatch[2];
+      const mapped = mapLincolnEquipmentGroupToGranularTrim(eqCode, {
+        model: effectiveModel,
+        year: inferredYear,
+      });
+      if (mapped) return mapped;
+    }
+  }
+
+  // 3. Base Lincoln trim fallback (Premiere / Reserve / Black Label)
+  for (const src of [rawTrim, title]) {
+    const baseDesc = parseLincolnTrimDescriptor(src, { isLincoln: true });
+    if (baseDesc) return baseDesc.canonical;
+  }
+
+  return rawTrim;
+}
+
+export function upgradeLincolnTitleWithGranularTrim(rawTitle, granularTrim) {
+  const title = String(rawTitle || '').trim();
+  const gran = String(granularTrim || '').trim();
+  if (!title || !gran) return title;
+
+  const desc = parseLincolnTrimDescriptor(gran, { isLincoln: true });
+  if (!desc) return title;
+
+  if (desc.family === 'Black Label') {
+    if (/\bblack\s+label\b/i.test(title)) return title;
+    return `${title} Black Label`.replace(/\s+/g, ' ').trim();
+  }
+
+  if (desc.level != null) {
+    const existingDesc = parseLincolnTrimDescriptor(title, { isLincoln: true });
+    if (existingDesc && existingDesc.family === desc.family && existingDesc.level === desc.level) {
+      // Standardize e.g. "Premier 2" in title to "Premiere II"
+      return title
+        .replace(/\b(?:premiere?|reserve)[\s-]+(?:iii|ii|i|[123])\b/i, desc.canonical)
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    const baseFamRegex =
+      desc.family === 'Premiere'
+        ? /\bpremiere?\b(?![\s-]+(?:iii|ii|i|[123])\b)/i
+        : /\breserve\b(?![\s-]+(?:iii|ii|i|[123])\b)/i;
+    if (baseFamRegex.test(title)) {
+      return title.replace(baseFamRegex, desc.canonical).replace(/\s+/g, ' ').trim();
+    }
+    if (/\blincoln\b/i.test(title)) {
+      return `${title} ${desc.canonical}`.replace(/\s+/g, ' ').trim();
+    }
+  }
+
+  return title;
+}
+
+export function upgradeLincolnVehicleTrimAndTitle(
+  vehicle,
+  { vdpLabels = [], fullCommentsClean = '' } = {}
+) {
+  if (!vehicle || typeof vehicle !== 'object') return vehicle;
+  if (
+    !isLincolnContext({
+      make: vehicle.make,
+      model: vehicle.model,
+      title: vehicle.title,
+      trim: vehicle.trim,
+    })
+  ) {
+    return vehicle;
+  }
+
+  const granular = extractLincolnGranularTrim(vehicle, { vdpLabels, fullCommentsClean });
+  if (!granular) return vehicle;
+
+  const currentDesc = parseLincolnTrimDescriptor(vehicle.trim, { isLincoln: true });
+  const nextDesc = parseLincolnTrimDescriptor(granular, { isLincoln: true });
+  const finalTrim =
+    currentDesc?.level != null && nextDesc?.level == null ? currentDesc.canonical : granular;
+
+  const upgradedTitle = upgradeLincolnTitleWithGranularTrim(vehicle.title, finalTrim);
+  const highlights = Array.isArray(vehicle.highlights) ? [...vehicle.highlights] : [];
+  if (
+    nextDesc &&
+    (nextDesc.level != null || nextDesc.family === 'Black Label') &&
+    !highlights.some((h) => String(h).toLowerCase() === finalTrim.toLowerCase())
+  ) {
+    highlights.unshift(finalTrim);
+  }
+
+  return {
+    ...vehicle,
+    trim: finalTrim,
+    title: upgradedTitle,
+    highlights,
+  };
+}
+
+function extractTrimFromText(text, currentModel = '', currentMake = '') {
   if (!text) return '';
   // Strip the matched model phrase first so e.g. "Bronco Sport" does NOT extract "Sport" as trim!
   let working = String(text);
   if (currentModel) {
-    const escapedModel = currentModel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[\s-]+/g, '[\\s+-]*');
+    const escapedModel = currentModel
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/[\s-]+/g, '[\\s+-]*');
     working = working.replace(new RegExp(`\\b${escapedModel}\\b`, 'gi'), ' ');
   }
-  // Also strip bed/cab phrases so "XL" inside nothing else is confused
+  const lincolnCtx = isLincolnContext({
+    make: currentMake,
+    model: currentModel,
+    title: text,
+  });
   for (const tp of TRIM_PATTERNS) {
     if (tp.regex.test(working)) {
+      if (tp.canonical === 'Premier' && lincolnCtx) {
+        return 'Premiere';
+      }
       return tp.canonical;
     }
   }
@@ -1030,19 +1488,33 @@ export function parseNaturalLanguageCriteria(guest = {}) {
   }
 
   // 2. Normalize Trim (from explicit field, inline make/model text, or strict natural language clauses)
+  const lincolnQueryCtx = isLincolnContext({
+    make,
+    model,
+    title: combinedRaw,
+    trim: guest.trim,
+  });
   let trim = String(guest.trim || '').trim();
   if (trim) {
-    const canonicalTrim = extractTrimFromText(trim, model);
-    if (canonicalTrim && canonicalTrim.toLowerCase() === trim.toLowerCase()) {
-      trim = canonicalTrim;
+    const lincolnExact = parseLincolnTrimDescriptor(trim, {
+      isLincoln: lincolnQueryCtx,
+      exactOnly: true,
+    });
+    if (lincolnExact) {
+      trim = lincolnExact.canonical;
+    } else {
+      const canonicalTrim = extractTrimFromText(trim, model, make);
+      if (canonicalTrim && canonicalTrim.toLowerCase() === trim.toLowerCase()) {
+        trim = canonicalTrim;
+      }
     }
   } else {
     const inlineMakeModel = `${guest.make || ''} ${guest.model || ''}`.trim();
     if (inlineMakeModel) {
-      trim = extractTrimFromText(inlineMakeModel, model);
+      trim = extractTrimFromText(inlineMakeModel, model, make);
     }
     if (!trim && strictCombined) {
-      trim = extractTrimFromText(strictCombined, model);
+      trim = extractTrimFromText(strictCombined, model, make);
     }
   }
 
@@ -1260,6 +1732,9 @@ export function doesVehicleMatchModel(targetModel, vehicle) {
   if (targetLower === 'highlander' && /\bgrand\s+highlander\b/i.test(combinedLower)) {
     return false;
   }
+  if (targetLower === 'navigator' && /\bnavigator\s+l\b/i.test(combinedLower)) {
+    return false;
+  }
   if (
     /^f[\s-]*150$/i.test(cleanTarget) &&
     /\blightning\b/i.test(combinedLower)
@@ -1303,16 +1778,51 @@ export function doesVehicleMatchModel(targetModel, vehicle) {
 }
 
 /**
- * Strict word-boundary trim check:
- *   "XLT" matches "XLT" or "XLT 302A", NEVER "XL"
- *   "XL" matches "XL", NEVER "XLT" or "XLE"
- *   "ST" matches "ST", NEVER "STX", "ST-Line", or "Mustang"
+ * Strict word-boundary + Lincoln granular trim check:
+ *   - Lincoln trims: supports Premiere / Premier (all or I / II / III / 1 / 2 / 3),
+ *     Reserve (all or I / II / III / 1 / 2 / 3), and Black Label.
+ *   - "XLT" matches "XLT" or "XLT 302A", NEVER "XL"
+ *   - "XL" matches "XL", NEVER "XLT" or "XLE"
+ *   - "ST" matches "ST", NEVER "STX", "ST-Line", or "Mustang"
  */
 export function doesVehicleMatchTrim(targetTrim, vehicle) {
   const cleanTrim = String(targetTrim || '')
     .replace(/[®™]/g, '')
     .trim();
   if (!cleanTrim) return true;
+
+  const vehIsLincoln = isLincolnContext({
+    make: vehicle?.make,
+    model: vehicle?.model,
+    title: vehicle?.title,
+    trim: vehicle?.trim,
+  });
+  const targetLincolnDesc = parseLincolnTrimDescriptor(cleanTrim, {
+    isLincoln: vehIsLincoln,
+    exactOnly: true,
+  });
+
+  if (vehIsLincoln && targetLincolnDesc) {
+    const resolvedVehTrim = extractLincolnGranularTrim(vehicle);
+    const vehDesc = parseLincolnTrimDescriptor(resolvedVehTrim, { isLincoln: true });
+    if (!vehDesc || vehDesc.family !== targetLincolnDesc.family) {
+      return false;
+    }
+    if (targetLincolnDesc.level != null) {
+      return vehDesc.level === targetLincolnDesc.level;
+    }
+    return true;
+  }
+
+  // If user specifically asked for a granular Lincoln level (e.g. "Premiere II" / "Premier 2" / "Reserve III")
+  // and the candidate vehicle is NOT a Lincoln, reject immediately!
+  const anyLincolnGranular = parseLincolnTrimDescriptor(cleanTrim, {
+    isLincoln: true,
+    exactOnly: true,
+  });
+  if (anyLincolnGranular && anyLincolnGranular.level != null && !vehIsLincoln) {
+    return false;
+  }
 
   const vTrimClean = String(vehicle?.trim || '')
     .replace(/[®™]/g, '')
@@ -1329,7 +1839,6 @@ export function doesVehicleMatchTrim(targetTrim, vehicle) {
   const boundaryRegex = new RegExp(`\\b${escaped}\\b(?![-\\w])`, 'i');
 
   if (vTrimClean) {
-    // When vehicle has an explicit trim (e.g. "XL", "XLT", "STX", "Lariat"), require v.trim (or v.title) to match word-bounded!
     return boundaryRegex.test(vTrimClean) || boundaryRegex.test(vTitleClean);
   }
 

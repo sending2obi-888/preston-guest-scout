@@ -412,7 +412,9 @@ class _ThirdPartyMatchesOverlayDialogState
             final detailsColumn = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (m.isSelectedCandidate || m.targetLabel.isNotEmpty) ...[
+                if (m.isSelectedCandidate ||
+                    m.trim.trim().isNotEmpty ||
+                    m.targetLabel.isNotEmpty) ...[
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
@@ -434,6 +436,36 @@ class _ThirdPartyMatchesOverlayDialogState
                               color: const Color(0xFF7A5200),
                               fontWeight: FontWeight.w800,
                             ),
+                          ),
+                        ),
+                      if (m.trim.trim().isNotEmpty)
+                        Container(
+                          key: ValueKey('overlay_trim_badge_$key'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.workspace_premium_outlined,
+                                size: 12,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Trim: ${m.trim.trim()}',
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       if (m.targetLabel.isNotEmpty)
@@ -475,6 +507,7 @@ class _ThirdPartyMatchesOverlayDialogState
                           Text(
                             [
                               m.location,
+                              if (m.trim.trim().isNotEmpty) m.trim.trim(),
                               if (m.mileage > 0)
                                 '${numberFmt.format(m.mileage)} mi',
                               if (m.condition.isNotEmpty) m.condition,

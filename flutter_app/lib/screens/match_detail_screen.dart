@@ -354,6 +354,36 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
                                       ),
                                     ),
                                   ),
+                                if (_match.trim.trim().isNotEmpty)
+                                  Container(
+                                    key: const ValueKey('detail_trim_badge'),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: scheme.primaryContainer,
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.workspace_premium_outlined,
+                                          size: 14,
+                                          color: scheme.onPrimaryContainer,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          'Trim: ${_match.trim.trim()}',
+                                          style: textTheme.labelSmall?.copyWith(
+                                            color: scheme.onPrimaryContainer,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 if (_match.targetLabel.isNotEmpty)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
@@ -400,6 +430,12 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
                               spacing: 12,
                               runSpacing: 8,
                               children: [
+                                if (_match.trim.trim().isNotEmpty)
+                                  _metaBadge(
+                                    Icons.workspace_premium_outlined,
+                                    _match.trim.trim(),
+                                    scheme,
+                                  ),
                                 if (_match.mileage > 0)
                                   _metaBadge(
                                       Icons.speed_outlined,
