@@ -2001,6 +2001,226 @@ class NautilusHybridRecallScanResult {
       };
 }
 
+class DealerRecallFreeVehicle {
+  final String vin;
+  final String stockNumber;
+  final String title;
+  final int? year;
+  final String make;
+  final String model;
+  final String trim;
+  final String condition;
+  final double? price;
+  final double? msrp;
+  final String location;
+  final int mileage;
+  final String drivetrain;
+  final String engine;
+  final String fuelType;
+  final String exteriorColor;
+  final String interiorColor;
+  final String photoUrl;
+  final String listingUrl;
+  final String nhtsaUrl;
+  final int incompleteCount;
+  final int completeCount;
+  final bool vinCompletionVerified;
+  final String verificationNote;
+
+  const DealerRecallFreeVehicle({
+    required this.vin,
+    this.stockNumber = '',
+    required this.title,
+    this.year,
+    this.make = '',
+    this.model = '',
+    this.trim = '',
+    this.condition = '',
+    this.price,
+    this.msrp,
+    this.location = '',
+    this.mileage = 0,
+    this.drivetrain = '',
+    this.engine = '',
+    this.fuelType = '',
+    this.exteriorColor = '',
+    this.interiorColor = '',
+    this.photoUrl = '',
+    this.listingUrl = '',
+    this.nhtsaUrl = '',
+    this.incompleteCount = 0,
+    this.completeCount = 0,
+    this.vinCompletionVerified = true,
+    this.verificationNote = '',
+  });
+
+  factory DealerRecallFreeVehicle.fromJson(Map<String, dynamic> json) {
+    final upgraded = NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+      Map<String, dynamic>.from(json),
+    );
+    final vinStr = (upgraded['vin']?.toString() ?? '').trim().toUpperCase();
+    return DealerRecallFreeVehicle(
+      vin: vinStr,
+      stockNumber: (upgraded['stockNumber']?.toString() ?? '').trim(),
+      title: (upgraded['title']?.toString() ?? vinStr).trim(),
+      year: (upgraded['year'] as num?)?.toInt() ??
+          int.tryParse(upgraded['year']?.toString() ?? ''),
+      make: (upgraded['make']?.toString() ?? '').trim(),
+      model: (upgraded['model']?.toString() ?? '').trim(),
+      trim: (upgraded['trim']?.toString() ?? '').trim(),
+      condition: (upgraded['condition']?.toString() ?? '').trim(),
+      price: (upgraded['price'] as num?)?.toDouble(),
+      msrp: (upgraded['msrp'] as num?)?.toDouble(),
+      location: (upgraded['location']?.toString() ?? '').trim(),
+      mileage: (upgraded['mileage'] as num?)?.toInt() ?? 0,
+      drivetrain: (upgraded['drivetrain']?.toString() ?? '').trim(),
+      engine: (upgraded['engine']?.toString() ?? '').trim(),
+      fuelType: (upgraded['fuelType']?.toString() ?? '').trim(),
+      exteriorColor: (upgraded['exteriorColor']?.toString() ?? '').trim(),
+      interiorColor: (upgraded['interiorColor']?.toString() ?? '').trim(),
+      photoUrl: (upgraded['photoUrl']?.toString() ?? '').trim(),
+      listingUrl: (upgraded['listingUrl']?.toString() ?? '').trim(),
+      nhtsaUrl: (upgraded['nhtsaUrl']?.toString() ?? '').trim().isNotEmpty
+          ? upgraded['nhtsaUrl'].toString().trim()
+          : 'https://www.nhtsa.gov/recalls?vin=${Uri.encodeComponent(vinStr)}',
+      incompleteCount: (upgraded['incompleteCount'] as num?)?.toInt() ?? 0,
+      completeCount: (upgraded['completeCount'] as num?)?.toInt() ?? 0,
+      vinCompletionVerified: upgraded['vinCompletionVerified'] != false,
+      verificationNote: (upgraded['verificationNote']?.toString() ??
+              upgraded['geminiVerificationNote']?.toString() ??
+              '')
+          .trim(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'vin': vin,
+        'stockNumber': stockNumber,
+        'title': title,
+        'year': year,
+        'make': make,
+        'model': model,
+        'trim': trim,
+        'condition': condition,
+        'price': price,
+        'msrp': msrp,
+        'location': location,
+        'mileage': mileage,
+        'drivetrain': drivetrain,
+        'engine': engine,
+        'fuelType': fuelType,
+        'exteriorColor': exteriorColor,
+        'interiorColor': interiorColor,
+        'photoUrl': photoUrl,
+        'listingUrl': listingUrl,
+        'nhtsaUrl': nhtsaUrl,
+        'incompleteCount': incompleteCount,
+        'completeCount': completeCount,
+        'vinCompletionVerified': vinCompletionVerified,
+        'verificationNote': verificationNote,
+      };
+}
+
+class DealerInventoryRecallScanResult {
+  final String checkedAt;
+  final String agentMode;
+  final String dealershipName;
+  final String websiteUrl;
+  final String requestedMake;
+  final String requestedModel;
+  final String requestedTrim;
+  final int totalDealerInventoryScanned;
+  final int matchingVehiclesFound;
+  final int recallFreeCount;
+  final int excludedRecallCount;
+  final String summary;
+  final List<DealerRecallFreeVehicle> recallFreeVehicles;
+  final List<ExcludedNautilusHybridSummary> excludedVehicles;
+
+  const DealerInventoryRecallScanResult({
+    required this.checkedAt,
+    this.agentMode = 'nhtsa.gov/recalls + vin-live-status',
+    required this.dealershipName,
+    required this.websiteUrl,
+    this.requestedMake = '',
+    this.requestedModel = '',
+    this.requestedTrim = '',
+    this.totalDealerInventoryScanned = 0,
+    this.matchingVehiclesFound = 0,
+    this.recallFreeCount = 0,
+    this.excludedRecallCount = 0,
+    this.summary = '',
+    this.recallFreeVehicles = const [],
+    this.excludedVehicles = const [],
+  });
+
+  String get targetCriteriaLabel {
+    final parts = <String>[
+      if (requestedMake.trim().isNotEmpty) requestedMake.trim(),
+      if (requestedModel.trim().isNotEmpty) requestedModel.trim(),
+      if (requestedTrim.trim().isNotEmpty) requestedTrim.trim(),
+    ];
+    return parts.isEmpty ? 'Requested Vehicle' : parts.join(' ');
+  }
+
+  factory DealerInventoryRecallScanResult.fromJson(Map<String, dynamic> json) {
+    final cleanList = (json['recallFreeVehicles'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map((e) => DealerRecallFreeVehicle.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final excludedList = ((json['excludedVehicles'] ??
+                json['excludedActiveRecallVins']) as List<dynamic>? ??
+            const [])
+        .whereType<Map>()
+        .map(
+          (e) => ExcludedNautilusHybridSummary.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList();
+    return DealerInventoryRecallScanResult(
+      checkedAt: json['checkedAt']?.toString() ?? '',
+      agentMode: json['agentMode']?.toString() ??
+          'nhtsa.gov/recalls + vin-live-status',
+      dealershipName: json['dealershipName']?.toString() ?? '',
+      websiteUrl: json['websiteUrl']?.toString() ?? '',
+      requestedMake: json['requestedMake']?.toString() ?? '',
+      requestedModel: json['requestedModel']?.toString() ?? '',
+      requestedTrim: json['requestedTrim']?.toString() ?? '',
+      totalDealerInventoryScanned:
+          (json['totalDealerInventoryScanned'] as num?)?.toInt() ?? 0,
+      matchingVehiclesFound: (json['matchingVehiclesFound'] as num?)?.toInt() ??
+          (cleanList.length + excludedList.length),
+      recallFreeCount:
+          (json['recallFreeCount'] as num?)?.toInt() ?? cleanList.length,
+      excludedRecallCount:
+          (json['excludedRecallCount'] as num?)?.toInt() ?? excludedList.length,
+      summary: json['summary']?.toString() ??
+          json['geminiSummary']?.toString() ??
+          '',
+      recallFreeVehicles: cleanList,
+      excludedVehicles: excludedList,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'checkedAt': checkedAt,
+        'agentMode': agentMode,
+        'dealershipName': dealershipName,
+        'websiteUrl': websiteUrl,
+        'requestedMake': requestedMake,
+        'requestedModel': requestedModel,
+        'requestedTrim': requestedTrim,
+        'totalDealerInventoryScanned': totalDealerInventoryScanned,
+        'matchingVehiclesFound': matchingVehiclesFound,
+        'recallFreeCount': recallFreeCount,
+        'excludedRecallCount': excludedRecallCount,
+        'summary': summary,
+        'recallFreeVehicles': recallFreeVehicles.map((v) => v.toJson()).toList(),
+        'excludedVehicles': excludedVehicles.map((e) => e.toJson()).toList(),
+      };
+}
+
 class DocumentExtractedVehicleProfile {
   final String condition;
   final int? year;

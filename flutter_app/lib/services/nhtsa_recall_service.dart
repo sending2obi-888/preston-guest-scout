@@ -55,6 +55,22 @@ class NhtsaRecallService {
   static bool get hasMockNautilusHybridScanHandler =>
       mockNautilusHybridScanHandler != null;
 
+  static Future<DealerInventoryRecallScanResult> Function({
+    required String websiteUrl,
+    required String make,
+    required String model,
+    required String trim,
+  })? mockDealerInventoryRecallScanHandler;
+
+  static bool get hasMockDealerInventoryRecallScanHandler =>
+      mockDealerInventoryRecallScanHandler != null;
+
+  static void resetMocksForTest() {
+    mockCheckHandler = null;
+    mockNautilusHybridScanHandler = null;
+    mockDealerInventoryRecallScanHandler = null;
+  }
+
   /// Validates and normalizes a standard 17-character VIN (rejecting I, O, Q).
   static ({bool valid, String vin, String error}) validateAndNormalizeVin(
     String rawVin,
@@ -335,14 +351,28 @@ class NhtsaRecallService {
   static Future<VinOpenRecallLookup> _fetchVinSpecificOpenRecalls(
     String vin,
   ) async {
+    final sv = Uri.encodeComponent(encodeVinUtf16LeBase64(vin));
+    final targetUrl = '$prestonAutoCheckUrl?sv=$sv&ac=$prestonAutoCheckAccount';
     if (kIsWeb) {
+      final relays = <String>[
+        'https://api.allorigins.win/raw?url=${Uri.encodeComponent(targetUrl)}',
+        'https://api.codetabs.com/v1/proxy?quest=${Uri.encodeComponent(targetUrl)}',
+      ];
+      for (final relay in relays) {
+        try {
+          final res = await http
+              .get(Uri.parse(relay), headers: const {'Accept': 'text/html,*/*'})
+              .timeout(const Duration(seconds: 8));
+          if (res.statusCode == 200 && res.body.trim().isNotEmpty) {
+            final parsed = parseVinOpenRecallHtml(res.body);
+            if (parsed.verified) return parsed;
+          }
+        } catch (_) {}
+      }
       return const VinOpenRecallLookup(verified: false);
     }
     try {
-      final sv = Uri.encodeComponent(encodeVinUtf16LeBase64(vin));
-      final uri = Uri.parse(
-        '$prestonAutoCheckUrl?sv=$sv&ac=$prestonAutoCheckAccount',
-      );
+      final uri = Uri.parse(targetUrl);
       final res = await http
           .get(
             uri,
@@ -870,9 +900,10 @@ class NhtsaRecallService {
     final res = await http
         .get(
           uri,
-          headers: const {
+          headers: <String, String>{
             'Accept': 'application/json',
-            'User-Agent': 'PrestonGuestScout/1.11 (NHTSA VIN Recall Checker)',
+            if (!kIsWeb)
+              'User-Agent': 'PrestonGuestScout/1.27 (NHTSA VIN Recall Checker)',
           },
         )
         .timeout(const Duration(seconds: 15));
@@ -974,31 +1005,35 @@ class NhtsaRecallService {
     final taxonomyModels = <String>[];
 
     await Future.wait([
-      () async {
-        try {
-          final r = await http
-              .get(
-                nhtsaVinPageUri,
-                headers: const {'Accept': 'text/html,application/xhtml+xml'},
-              )
-              .timeout(const Duration(seconds: 10));
-          siteReachable = r.statusCode >= 200 && r.statusCode < 400;
-        } catch (_) {
-          siteReachable = false;
-        }
-      }(),
+      if (!kIsWeb)
+        () async {
+          try {
+            final r = await http
+                .get(
+                  nhtsaVinPageUri,
+                  headers: const {
+                    'Accept': 'text/html,application/xhtml+xml',
+                  },
+                )
+                .timeout(const Duration(seconds: 10));
+            if (r.statusCode >= 200 && r.statusCode < 400) {
+              siteReachable = true;
+            }
+          } catch (_) {}
+        }(),
       () async {
         try {
           final r = await http
               .get(
                 modelsUri,
-                headers: const {
+                headers: <String, String>{
                   'Accept': 'application/json',
-                  'User-Agent': 'PrestonGuestScout/1.11',
+                  if (!kIsWeb) 'User-Agent': 'PrestonGuestScout/1.27',
                 },
               )
               .timeout(const Duration(seconds: 12));
           if (r.statusCode == 200) {
+            siteReachable = true;
             final mj = jsonDecode(r.body) as Map<String, dynamic>;
             for (final item in (mj['results'] as List<dynamic>? ?? const [])) {
               if (item is Map && item['model'] != null) {
@@ -1031,13 +1066,14 @@ class NhtsaRecallService {
           final r = await http
               .get(
                 uri,
-                headers: const {
+                headers: <String, String>{
                   'Accept': 'application/json',
-                  'User-Agent': 'PrestonGuestScout/1.11',
+                  if (!kIsWeb) 'User-Agent': 'PrestonGuestScout/1.27',
                 },
               )
               .timeout(const Duration(seconds: 15));
           if (r.statusCode != 200) return;
+          siteReachable = true;
           final j = jsonDecode(r.body) as Map<String, dynamic>;
           final items =
               (j['results'] ?? j['Results']) as List<dynamic>? ?? const [];
@@ -2001,6 +2037,352 @@ class NhtsaRecallService {
       geminiSummary: geminiSummary,
       recallFreeVehicles: recallFreeVehicles,
       excludedActiveRecallVins: excludedList,
+    );
+  }
+
+  /// Filters [dealerInventory] for a specific `(make, model, trim)` and checks each
+  /// matching vehicle's 17-character VIN against NHTSA + live per-VIN recall records,
+  /// returning ONLY vehicles that do NOT have an active/incomplete recall.
+  static Future<DealerInventoryRecallScanResult>
+      scanDealerInventoryRecallFree({
+    required String dealershipName,
+    required String websiteUrl,
+    required List<Map<String, dynamic>> dealerInventory,
+    String make = '',
+    String model = '',
+    String trim = '',
+    String geminiApiKey = '',
+    String geminiModel = 'gemini-2.5-flash',
+    Map<String, String> Function(String vin)? getManualOverridesForVin,
+    Future<({DecodedVinVehicle vehicle, VinOpenRecallLookup openCheck})>
+            Function(String vin)?
+        mockPerVinInspector,
+    Map<String, List<NhtsaRecallCampaign>>? mockModelRecallsByYearMakeModel,
+  }) async {
+    if (mockDealerInventoryRecallScanHandler != null) {
+      return mockDealerInventoryRecallScanHandler!(
+        websiteUrl: websiteUrl,
+        make: make,
+        model: model,
+        trim: trim,
+      );
+    }
+
+    final normalizedSpec = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'condition': 'Any',
+      'make': make.trim(),
+      'model': model.trim(),
+      'trim': trim.trim(),
+    });
+    final targetMake = (normalizedSpec['make']?.toString() ?? make).trim();
+    final targetModel = (normalizedSpec['model']?.toString() ?? model).trim();
+    final targetTrim = (normalizedSpec['trim']?.toString() ?? trim).trim();
+
+    final matchingCandidates = <Map<String, dynamic>>[];
+    final seenVins = <String>{};
+
+    for (final rawVeh in dealerInventory) {
+      final v =
+          NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(rawVeh);
+      final validation = validateAndNormalizeVin(v['vin']?.toString() ?? '');
+      if (!validation.valid || seenVins.contains(validation.vin)) continue;
+
+      if (targetMake.isNotEmpty) {
+        final mkLower = targetMake.toLowerCase();
+        final hay = '${v['make'] ?? ''} ${v['title'] ?? ''}'.toLowerCase();
+        if (!hay.contains(mkLower)) continue;
+      }
+      if (targetModel.isNotEmpty &&
+          !NaturalLanguageVehicleParser.doesVehicleMatchModel(targetModel, v)) {
+        continue;
+      }
+      if (targetTrim.isNotEmpty &&
+          !NaturalLanguageVehicleParser.doesVehicleMatchTrim(targetTrim, v)) {
+        continue;
+      }
+
+      seenVins.add(validation.vin);
+      matchingCandidates.add(<String, dynamic>{
+        ...v,
+        'vin': validation.vin,
+      });
+    }
+
+    final modelCampaignCache = <String,
+        Future<
+            ({
+              List<NhtsaRecallCampaign> recalls,
+              List<String> queriedModels,
+              bool nhtsaSiteReachable,
+            })>>{};
+
+    Future<
+        ({
+          List<NhtsaRecallCampaign> recalls,
+          List<String> queriedModels,
+          bool nhtsaSiteReachable,
+        })> fetchCachedModelRecalls(DecodedVinVehicle dec) {
+      final fuelKey = RegExp(r'hybrid|hev', caseSensitive: false)
+              .hasMatch(dec.fuelType)
+          ? 'HYBRID'
+          : (RegExp(r'electric|bev', caseSensitive: false).hasMatch(dec.fuelType)
+              ? 'EV'
+              : 'GAS');
+      final cacheKey =
+          '${dec.year ?? 0}|${dec.make.toUpperCase()}|${dec.model.toUpperCase()}|$fuelKey|${dec.doors}';
+      if (mockModelRecallsByYearMakeModel != null) {
+        final simpleKey =
+            '${dec.year ?? 0}|${dec.make.toUpperCase()}|${dec.model.toUpperCase()}';
+        final list = mockModelRecallsByYearMakeModel[cacheKey] ??
+            mockModelRecallsByYearMakeModel[simpleKey] ??
+            const <NhtsaRecallCampaign>[];
+        return Future.value((
+          recalls: list,
+          queriedModels: <String>[dec.model],
+          nhtsaSiteReachable: true,
+        ));
+      }
+      return modelCampaignCache.putIfAbsent(
+        cacheKey,
+        () => _fetchNhtsaRecallsForVehicle(dec),
+      );
+    }
+
+    final inspected = <({
+      Map<String, dynamic> srpVehicle,
+      DecodedVinVehicle decoded,
+      String vin,
+      String nhtsaUrl,
+      bool vinCompletionVerified,
+      bool modelNhtsaReachable,
+      int applicableModelCampaignCount,
+      int incompleteCount,
+      int completeCount,
+      List<String> openCampaignLabels,
+    })>[];
+
+    const batchSize = 6;
+    for (var i = 0; i < matchingCandidates.length; i += batchSize) {
+      final end = (i + batchSize < matchingCandidates.length)
+          ? i + batchSize
+          : matchingCandidates.length;
+      final slice = matchingCandidates.sublist(i, end);
+
+      final sliceResults = await Future.wait(
+        slice.map((srpVehicle) async {
+          final vin = srpVehicle['vin'].toString();
+          DecodedVinVehicle decoded;
+          VinOpenRecallLookup openCheck;
+
+          if (mockPerVinInspector != null) {
+            final mocked = await mockPerVinInspector(vin);
+            decoded = mocked.vehicle;
+            openCheck = mocked.openCheck;
+          } else {
+            DecodedVinVehicle? decTmp;
+            VinOpenRecallLookup openTmp =
+                const VinOpenRecallLookup(verified: false);
+            await Future.wait([
+              () async {
+                try {
+                  final d = await _decodeVinViaVpic(vin);
+                  decTmp = d.vehicle;
+                } catch (_) {}
+              }(),
+              () async {
+                openTmp = await _fetchVinSpecificOpenRecalls(vin);
+              }(),
+            ]);
+            final srpYear = (srpVehicle['year'] as num?)?.toInt() ??
+                int.tryParse(srpVehicle['year']?.toString() ?? '');
+            decoded = decTmp ??
+                DecodedVinVehicle(
+                  vin: vin,
+                  year: srpYear,
+                  make: (srpVehicle['make']?.toString() ?? targetMake).trim(),
+                  model:
+                      (srpVehicle['model']?.toString() ?? targetModel).trim(),
+                  trim: (srpVehicle['trim']?.toString() ?? targetTrim).trim(),
+                  fuelType: (srpVehicle['fuelType']?.toString() ?? '').trim(),
+                  engine: (srpVehicle['engine']?.toString() ?? '').trim(),
+                  driveType:
+                      (srpVehicle['drivetrain']?.toString() ?? '').trim(),
+                  doors: (srpVehicle['doors']?.toString() ?? '').trim(),
+                );
+            openCheck = openTmp;
+          }
+
+          final modelLookup = await fetchCachedModelRecalls(decoded);
+          final annotated = _annotateDeterministically(
+            decoded,
+            modelLookup.recalls,
+          );
+          final applicableModelCampaignCount =
+              annotated.where((r) => !r.isOtherVariant).length;
+          final overrides = getManualOverridesForVin != null
+              ? getManualOverridesForVin(vin)
+              : const <String, String>{};
+          final reconciled = reconcileVinRecallCompletion(
+            decoded: decoded,
+            recalls: annotated,
+            vinOpenCheck: openCheck,
+            manualOverrides: overrides,
+          );
+
+          final openLabels = reconciled.recalls
+              .where((r) => r.isIncomplete)
+              .map(
+                (r) => r.oemRecallNumber.isNotEmpty
+                    ? '${r.campaignNumber} (OEM ${r.oemRecallNumber})'
+                    : r.campaignNumber,
+              )
+              .toList();
+
+          return (
+            srpVehicle: srpVehicle,
+            decoded: decoded,
+            vin: vin,
+            nhtsaUrl: '$nhtsaRecallsWebUrl?vin=${Uri.encodeComponent(vin)}',
+            vinCompletionVerified: reconciled.vinCompletionVerified,
+            modelNhtsaReachable: modelLookup.nhtsaSiteReachable,
+            applicableModelCampaignCount: applicableModelCampaignCount,
+            incompleteCount: reconciled.incompleteCount,
+            completeCount: reconciled.completeCount,
+            openCampaignLabels: openLabels,
+          );
+        }),
+      );
+
+      inspected.addAll(sliceResults);
+    }
+
+    final recallFreeVehicles = <DealerRecallFreeVehicle>[];
+    final excludedVehicles = <ExcludedNautilusHybridSummary>[];
+
+    for (final h in inspected) {
+      final v = NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+        h.srpVehicle,
+        extraText: h.decoded.trim,
+      );
+      final isRecallFree = h.incompleteCount == 0 &&
+          (h.vinCompletionVerified ||
+              (h.modelNhtsaReachable && h.applicableModelCampaignCount == 0));
+
+      final resolvedTitle = (v['title']?.toString() ?? '').trim().isNotEmpty
+          ? v['title'].toString().trim()
+          : [
+              h.decoded.year,
+              v['make'] ?? h.decoded.make,
+              v['model'] ?? h.decoded.model,
+              v['trim'] ?? h.decoded.trim,
+            ]
+              .where((x) => x != null && x.toString().trim().isNotEmpty)
+              .join(' ')
+              .trim();
+      final resolvedTrim = (v['trim']?.toString() ?? '').trim().isNotEmpty
+          ? v['trim'].toString().trim()
+          : h.decoded.trim.trim();
+
+      if (isRecallFree) {
+        final note = h.completeCount > 0
+            ? 'Verified 0 active/open recalls on VIN ${h.vin} (${h.completeCount} prior recall${h.completeCount == 1 ? '' : 's'} confirmed complete/closed).'
+            : 'Verified 0 active/open NHTSA recalls on VIN ${h.vin} via www.nhtsa.gov/recalls.';
+        recallFreeVehicles.add(
+          DealerRecallFreeVehicle(
+            vin: h.vin,
+            stockNumber: (v['stockNumber']?.toString() ?? '').trim(),
+            title: resolvedTitle.isNotEmpty ? resolvedTitle : h.vin,
+            year: (v['year'] as num?)?.toInt() ?? h.decoded.year,
+            make: (v['make']?.toString() ?? h.decoded.make).trim(),
+            model: (v['model']?.toString() ?? h.decoded.model).trim(),
+            trim: resolvedTrim,
+            condition: (v['condition']?.toString() ?? '').trim(),
+            price: (v['price'] as num?)?.toDouble(),
+            msrp: (v['msrp'] as num?)?.toDouble(),
+            location: (v['location']?.toString() ?? '').trim().isNotEmpty
+                ? v['location'].toString().trim()
+                : dealershipName,
+            mileage: (v['mileage'] as num?)?.toInt() ?? 0,
+            drivetrain:
+                (v['drivetrain']?.toString() ?? h.decoded.driveType).trim(),
+            engine: (v['engine']?.toString() ?? h.decoded.engine).trim(),
+            fuelType: (v['fuelType']?.toString() ?? h.decoded.fuelType).trim(),
+            exteriorColor: (v['exteriorColor']?.toString() ?? '').trim(),
+            interiorColor: (v['interiorColor']?.toString() ?? '').trim(),
+            photoUrl: (v['photoUrl']?.toString() ?? '').trim(),
+            listingUrl: (v['listingUrl']?.toString() ?? '').trim().isNotEmpty
+                ? v['listingUrl'].toString().trim()
+                : websiteUrl,
+            nhtsaUrl: h.nhtsaUrl,
+            incompleteCount: 0,
+            completeCount: h.completeCount,
+            vinCompletionVerified: h.vinCompletionVerified,
+            verificationNote: note,
+          ),
+        );
+      } else {
+        excludedVehicles.add(
+          ExcludedNautilusHybridSummary(
+            vin: h.vin,
+            stockNumber: (v['stockNumber']?.toString() ?? '').trim(),
+            title: resolvedTitle.isNotEmpty ? resolvedTitle : h.vin,
+            trim: resolvedTrim,
+            incompleteCount: h.incompleteCount > 0 ? h.incompleteCount : 1,
+            activeCampaigns: h.openCampaignLabels.isNotEmpty
+                ? h.openCampaignLabels
+                : const ['Unverified recall status'],
+          ),
+        );
+      }
+    }
+
+    recallFreeVehicles.sort((a, b) {
+      final pa = a.price ?? double.maxFinite;
+      final pb = b.price ?? double.maxFinite;
+      return pa.compareTo(pb);
+    });
+
+    final criteriaLabel = [targetMake, targetModel, targetTrim]
+        .where((s) => s.isNotEmpty)
+        .join(' ');
+    final cleanLabel =
+        criteriaLabel.isNotEmpty ? criteriaLabel : 'requested vehicle';
+
+    String summary;
+    if (dealerInventory.isEmpty) {
+      summary =
+          'No inventory with readable VINs could be retrieved from $dealershipName ($websiteUrl). Try pasting the direct New or Used inventory page URL.';
+    } else if (inspected.isEmpty) {
+      summary =
+          'Scanned ${dealerInventory.length} vehicle(s) at $dealershipName ($websiteUrl): 0 vehicles matched "$cleanLabel".';
+    } else if (recallFreeVehicles.isEmpty) {
+      summary =
+          'Checked all ${inspected.length} matching "$cleanLabel" vehicle(s) at $dealershipName against $nhtsaRecallsWebUrl: 0 vehicles are recall-free (${excludedVehicles.length} excluded due to open/incomplete recall campaign(s)).';
+    } else if (excludedVehicles.isEmpty) {
+      summary =
+          'Checked all ${inspected.length} matching "$cleanLabel" vehicle(s) at $dealershipName against $nhtsaRecallsWebUrl: all ${recallFreeVehicles.length} vehicle(s) have 0 active recalls.';
+    } else {
+      summary =
+          'Checked ${inspected.length} matching "$cleanLabel" vehicle(s) at $dealershipName against $nhtsaRecallsWebUrl: ${recallFreeVehicles.length} recall-free vehicle(s) ready, ${excludedVehicles.length} excluded due to active recall(s).';
+    }
+
+    return DealerInventoryRecallScanResult(
+      checkedAt: DateTime.now().toUtc().toIso8601String(),
+      agentMode: geminiApiKey.trim().isNotEmpty
+          ? 'nhtsa.gov/recalls + vin-live-status ($geminiModel)'
+          : 'nhtsa.gov/recalls + vin-live-status',
+      dealershipName: dealershipName,
+      websiteUrl: websiteUrl,
+      requestedMake: targetMake,
+      requestedModel: targetModel,
+      requestedTrim: targetTrim,
+      totalDealerInventoryScanned: dealerInventory.length,
+      matchingVehiclesFound: inspected.length,
+      recallFreeCount: recallFreeVehicles.length,
+      excludedRecallCount: excludedVehicles.length,
+      summary: summary,
+      recallFreeVehicles: recallFreeVehicles,
+      excludedVehicles: excludedVehicles,
     );
   }
 }

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/natural_language_parser.dart';
 import '../services/nhtsa_recall_service.dart';
 import '../widgets/copyable_identifier_badge.dart';
 
@@ -45,7 +46,35 @@ class VinRecallScreen extends StatefulWidget {
 }
 
 class _VinRecallScreenState extends State<VinRecallScreen> {
+  static const List<String> _commonMakes = [
+    'Ford',
+    'Lincoln',
+    'Chevrolet',
+    'Toyota',
+    'Honda',
+    'Mazda',
+    'Hyundai',
+    'Nissan',
+    'Jeep',
+    'Ram',
+    'GMC',
+    'Kia',
+    'Subaru',
+    'Genesis',
+    'Volkswagen',
+    'BMW',
+    'Mercedes-Benz',
+    'Audi',
+    'Lexus',
+    'Cadillac',
+  ];
+
   late final TextEditingController _vinController;
+  final _dealerMakeCtrl = TextEditingController();
+  final _dealerModelCtrl = TextEditingController();
+  final _dealerTrimCtrl = TextEditingController();
+  final _dealerWebsiteCtrl = TextEditingController();
+
   bool _isChecking = false;
   String? _updatingCampaign;
   String _statusFilter = 'all'; // 'all' | 'incomplete' | 'complete'
@@ -56,6 +85,12 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
   bool _loadingNautilusHybrids = false;
   String? _nautilusHybridError;
   bool _showExcludedNautilusHybrids = false;
+
+  bool _dealerRecallDropdownExpanded = false;
+  bool _scanningDealerInventory = false;
+  String? _dealerRecallError;
+  DealerInventoryRecallScanResult? _dealerRecallScan;
+  bool _showExcludedDealerVehicles = false;
 
   @override
   void initState() {
@@ -79,7 +114,76 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
   void dispose() {
     _vinController.removeListener(_onVinTextChanged);
     _vinController.dispose();
+    _dealerMakeCtrl.dispose();
+    _dealerModelCtrl.dispose();
+    _dealerTrimCtrl.dispose();
+    _dealerWebsiteCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _runDealerInventoryRecallScan() async {
+    if (_scanningDealerInventory) return;
+    final make = _dealerMakeCtrl.text.trim();
+    final model = _dealerModelCtrl.text.trim();
+    final trim = _dealerTrimCtrl.text.trim();
+    final websiteUrl = _dealerWebsiteCtrl.text.trim();
+
+    if (make.isEmpty && model.isEmpty) {
+      setState(() {
+        _dealerRecallDropdownExpanded = true;
+        _dealerRecallError = 'Please enter a Make or Model to search.';
+      });
+      return;
+    }
+    if (websiteUrl.isEmpty) {
+      setState(() {
+        _dealerRecallDropdownExpanded = true;
+        _dealerRecallError =
+            'Please enter a Dealership Website URL (for example: koonsford.com).';
+      });
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _dealerRecallDropdownExpanded = true;
+      _scanningDealerInventory = true;
+      _dealerRecallError = null;
+      _showExcludedDealerVehicles = false;
+    });
+
+    try {
+      final scan = await ApiService.scanDealerInventoryRecallFree(
+        websiteUrl: websiteUrl,
+        make: make,
+        model: model,
+        trim: trim,
+      );
+      if (!mounted) return;
+      setState(() {
+        _dealerRecallScan = scan;
+        _scanningDealerInventory = false;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _dealerRecallError =
+            err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+        _scanningDealerInventory = false;
+      });
+    }
+  }
+
+  void _clearDealerRecallSearch() {
+    setState(() {
+      _dealerMakeCtrl.clear();
+      _dealerModelCtrl.clear();
+      _dealerTrimCtrl.clear();
+      _dealerWebsiteCtrl.clear();
+      _dealerRecallError = null;
+      _dealerRecallScan = null;
+      _showExcludedDealerVehicles = false;
+    });
   }
 
   void _onVinTextChanged() {
@@ -567,6 +671,9 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
                   _buildRecallCampaignsSection(context, _result!),
                 ],
               ],
+
+              const SizedBox(height: 18),
+              _buildOtherDealerRecallSearchDropdown(context),
 
               const SizedBox(height: 20),
               _buildNautilusHybridRecallFreeSection(context),
@@ -2206,6 +2313,964 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
         text,
         style: textTheme.labelSmall?.copyWith(
           fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOtherDealerRecallSearchDropdown(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
+    final numberFmt = NumberFormat.decimalPattern();
+    final scan = _dealerRecallScan;
+
+    final hasInput = _dealerMakeCtrl.text.trim().isNotEmpty ||
+        _dealerModelCtrl.text.trim().isNotEmpty ||
+        _dealerTrimCtrl.text.trim().isNotEmpty ||
+        _dealerWebsiteCtrl.text.trim().isNotEmpty;
+
+    final isLincolnCtx = NaturalLanguageVehicleParser.isLincolnContext(
+      make: _dealerMakeCtrl.text,
+      model: _dealerModelCtrl.text,
+      trim: _dealerTrimCtrl.text,
+    );
+    final activeLincolnTrim = isLincolnCtx
+        ? (NaturalLanguageVehicleParser.parseLincolnTrimDescriptor(
+              _dealerTrimCtrl.text,
+              lincolnContext: true,
+            )?.canonical ??
+            '')
+        : '';
+
+    String headerBadgeText = '';
+    if (scan != null) {
+      headerBadgeText =
+          '${scan.recallFreeCount} Recall-Free • ${scan.dealershipName}';
+    } else if (hasInput) {
+      final parts = [
+        _dealerMakeCtrl.text.trim(),
+        _dealerModelCtrl.text.trim(),
+        _dealerTrimCtrl.text.trim(),
+      ].where((s) => s.isNotEmpty).join(' ');
+      headerBadgeText = parts.isNotEmpty
+          ? parts
+          : _dealerWebsiteCtrl.text.trim();
+    }
+
+    return Card(
+      key: const ValueKey('other_dealer_recall_search_card'),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: (_dealerRecallDropdownExpanded || scan != null)
+              ? scheme.primary.withValues(alpha: 0.45)
+              : scheme.outlineVariant,
+          width: (_dealerRecallDropdownExpanded || scan != null) ? 1.4 : 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey('other_dealer_recall_dropdown_header'),
+            onTap: () => setState(
+              () => _dealerRecallDropdownExpanded =
+                  !_dealerRecallDropdownExpanded,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Icon(
+                      Icons.storefront_rounded,
+                      size: 20,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          "Search Another Dealer's Inventory (Recall-Free)",
+                          style: textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Manually search a different dealership website by Make, Model & Trim Level to list all matching cars without a recall',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (headerBadgeText.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      constraints: const BoxConstraints(maxWidth: 220),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scan != null
+                            ? const Color(0xFFE6F4EA)
+                            : scheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Text(
+                        headerBadgeText,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scan != null
+                              ? const Color(0xFF0F5223)
+                              : scheme.onSecondaryContainer,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  Icon(
+                    _dealerRecallDropdownExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    color: scheme.primary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_dealerRecallDropdownExpanded) ...[
+            Divider(height: 1, color: scheme.outlineVariant),
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final wide = constraints.maxWidth > 660;
+                      final makeField = TextField(
+                        key: const ValueKey('dealer_recall_make_input'),
+                        controller: _dealerMakeCtrl,
+                        enabled: !_scanningDealerInventory,
+                        onChanged: (_) => setState(() {
+                          if (_dealerRecallError != null) {
+                            _dealerRecallError = null;
+                          }
+                        }),
+                        onSubmitted: (_) => _runDealerInventoryRecallScan(),
+                        decoration: InputDecoration(
+                          labelText: '1. Make',
+                          hintText: 'e.g. Ford, Lincoln, Toyota, Mazda',
+                          prefixIcon: const Icon(Icons.badge_outlined),
+                          suffixIcon: PopupMenuButton<String>(
+                            key: const ValueKey(
+                              'dealer_recall_make_menu_button',
+                            ),
+                            tooltip: 'Select Make',
+                            icon: const Icon(Icons.arrow_drop_down),
+                            onSelected: (selected) {
+                              setState(() {
+                                _dealerMakeCtrl.text =
+                                    selected == '__CLEAR__' ? '' : selected;
+                                _dealerRecallError = null;
+                              });
+                            },
+                            itemBuilder: (context) => [
+                              const PopupMenuItem<String>(
+                                value: '__CLEAR__',
+                                child: Text('Clear Make'),
+                              ),
+                              const PopupMenuDivider(),
+                              ..._commonMakes.map(
+                                (m) => PopupMenuItem<String>(
+                                  value: m,
+                                  child: Text(m),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+
+                      final modelField = TextField(
+                        key: const ValueKey('dealer_recall_model_input'),
+                        controller: _dealerModelCtrl,
+                        enabled: !_scanningDealerInventory,
+                        onChanged: (_) => setState(() {
+                          if (_dealerRecallError != null) {
+                            _dealerRecallError = null;
+                          }
+                        }),
+                        onSubmitted: (_) => _runDealerInventoryRecallScan(),
+                        decoration: const InputDecoration(
+                          labelText: '2. Model',
+                          hintText: 'e.g. F-150, Nautilus, Explorer, Bronco',
+                          prefixIcon: Icon(Icons.commute_outlined),
+                        ),
+                      );
+
+                      final trimField = TextField(
+                        key: const ValueKey('dealer_recall_trim_input'),
+                        controller: _dealerTrimCtrl,
+                        enabled: !_scanningDealerInventory,
+                        onChanged: (_) => setState(() {
+                          if (_dealerRecallError != null) {
+                            _dealerRecallError = null;
+                          }
+                        }),
+                        onSubmitted: (_) => _runDealerInventoryRecallScan(),
+                        decoration: InputDecoration(
+                          labelText: '3. Trim Level',
+                          hintText: isLincolnCtx
+                              ? 'Optional — Premiere I–III, Reserve I–III, Black Label'
+                              : 'Optional — e.g. XLT, Lariat, Reserve II, Limited',
+                          prefixIcon: const Icon(Icons.tune_outlined),
+                          suffixIcon: PopupMenuButton<String>(
+                            key: const ValueKey(
+                              'dealer_recall_trim_menu_button',
+                            ),
+                            tooltip: 'Lincoln Granular Trim Levels',
+                            icon: const Icon(Icons.arrow_drop_down),
+                            onSelected: (selected) {
+                              setState(() {
+                                if (selected == '__CLEAR__') {
+                                  _dealerTrimCtrl.clear();
+                                } else {
+                                  _dealerTrimCtrl.text = selected;
+                                  if (_dealerMakeCtrl.text.trim().isEmpty) {
+                                    _dealerMakeCtrl.text = 'Lincoln';
+                                  }
+                                }
+                              });
+                            },
+                            itemBuilder: (context) => [
+                              const PopupMenuItem<String>(
+                                value: '__CLEAR__',
+                                child: Text('Any / Clear Trim Level'),
+                              ),
+                              const PopupMenuDivider(),
+                              ...NaturalLanguageVehicleParser.lincolnTrimOptions
+                                  .map(
+                                    (opt) => PopupMenuItem<String>(
+                                      value: opt.value,
+                                      child: Text('Lincoln ${opt.label}'),
+                                    ),
+                                  ),
+                            ],
+                          ),
+                        ),
+                      );
+
+                      final websiteField = TextField(
+                        key: const ValueKey('dealer_recall_website_input'),
+                        controller: _dealerWebsiteCtrl,
+                        enabled: !_scanningDealerInventory,
+                        keyboardType: TextInputType.url,
+                        onChanged: (_) => setState(() {
+                          if (_dealerRecallError != null) {
+                            _dealerRecallError = null;
+                          }
+                        }),
+                        onSubmitted: (_) => _runDealerInventoryRecallScan(),
+                        decoration: InputDecoration(
+                          labelText: '4. Dealership Website URL',
+                          hintText:
+                              'e.g. koonsford.com or https://www.sheehyford.com',
+                          prefixIcon: const Icon(Icons.language_rounded),
+                          suffixIcon: _dealerWebsiteCtrl.text.trim().isNotEmpty
+                              ? IconButton(
+                                  tooltip: 'Clear Website URL',
+                                  onPressed: _scanningDealerInventory
+                                      ? null
+                                      : () => setState(() {
+                                            _dealerWebsiteCtrl.clear();
+                                          }),
+                                  icon: const Icon(
+                                    Icons.clear_rounded,
+                                    size: 18,
+                                  ),
+                                )
+                              : null,
+                        ),
+                      );
+
+                      if (wide) {
+                        return Column(
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(child: makeField),
+                                const SizedBox(width: 12),
+                                Expanded(child: modelField),
+                                const SizedBox(width: 12),
+                                Expanded(child: trimField),
+                              ],
+                            ),
+                            if (isLincolnCtx) ...[
+                              const SizedBox(height: 10),
+                              _buildDealerLincolnTrimChipBar(
+                                scheme,
+                                textTheme,
+                                activeLincolnTrim,
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            websiteField,
+                          ],
+                        );
+                      }
+
+                      return Column(
+                        children: [
+                          makeField,
+                          const SizedBox(height: 12),
+                          modelField,
+                          const SizedBox(height: 12),
+                          trimField,
+                          if (isLincolnCtx) ...[
+                            const SizedBox(height: 10),
+                            _buildDealerLincolnTrimChipBar(
+                              scheme,
+                              textTheme,
+                              activeLincolnTrim,
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          websiteField,
+                        ],
+                      );
+                    },
+                  ),
+                  if (_dealerRecallError != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      key: const ValueKey('dealer_recall_error_banner'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: scheme.errorContainer.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.error_outline_rounded,
+                            size: 18,
+                            color: scheme.error,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _dealerRecallError!,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onErrorContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            key: const ValueKey(
+                              'search_dealer_recall_free_button',
+                            ),
+                            onPressed: _scanningDealerInventory
+                                ? null
+                                : _runDealerInventoryRecallScan,
+                            icon: _scanningDealerInventory
+                                ? const SizedBox(
+                                    width: 17,
+                                    height: 17,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.verified_user_outlined,
+                                    size: 18,
+                                  ),
+                            label: Text(
+                              _scanningDealerInventory
+                                  ? 'Scanning Dealer Inventory & Recalls…'
+                                  : 'Search Recall-Free Inventory',
+                            ),
+                          ),
+                          if (hasInput || scan != null)
+                            OutlinedButton.icon(
+                              key: const ValueKey(
+                                'clear_dealer_recall_search_button',
+                              ),
+                              onPressed: _scanningDealerInventory
+                                  ? null
+                                  : _clearDealerRecallSearch,
+                              icon: const Icon(Icons.clear_rounded, size: 17),
+                              label: const Text('Clear'),
+                            ),
+                        ],
+                      ),
+                      Text(
+                        'Only vehicles with 0 active/open recalls are listed',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_scanningDealerInventory) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: Row(
+                        children: [
+                          const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2.5),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Text(
+                              'Fetching live inventory from ${_dealerWebsiteCtrl.text.trim()} and verifying every matching VIN against www.nhtsa.gov/recalls…',
+                              style: textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ] else if (scan != null) ...[
+                    const SizedBox(height: 18),
+                    Divider(height: 1, color: scheme.outlineVariant),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _buildNautilusScanStatPill(
+                          context,
+                          label:
+                              '${scan.recallFreeCount} Recall-Free ${scan.targetCriteriaLabel}',
+                          icon: Icons.verified_rounded,
+                          fg: const Color(0xFF0F5223),
+                          bg: const Color(0xFFE6F4EA),
+                        ),
+                        _buildNautilusScanStatPill(
+                          context,
+                          label:
+                              '${scan.matchingVehiclesFound} Matching of ${numberFmt.format(scan.totalDealerInventoryScanned)} at ${scan.dealershipName}',
+                          icon: Icons.storefront_outlined,
+                          fg: scheme.onSecondaryContainer,
+                          bg: scheme.secondaryContainer,
+                        ),
+                        if (scan.excludedRecallCount > 0)
+                          _buildNautilusScanStatPill(
+                            context,
+                            label:
+                                '${scan.excludedRecallCount} Excluded (Has Active Recall)',
+                            icon: Icons.block_rounded,
+                            fg: const Color(0xFF7A4100),
+                            bg: const Color(0xFFFFF3DA),
+                          ),
+                      ],
+                    ),
+                    if (scan.summary.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: scheme.outlineVariant),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 16,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                scan.summary,
+                                style: textTheme.bodySmall?.copyWith(
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    if (scan.recallFreeVehicles.isEmpty)
+                      Container(
+                        key: const ValueKey('dealer_recall_empty_state'),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: scheme.outlineVariant),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.search_off_rounded,
+                              color: scheme.onSurfaceVariant,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                scan.matchingVehiclesFound == 0
+                                    ? 'No matching "${scan.targetCriteriaLabel}" vehicles with readable VINs were found on ${scan.dealershipName} (${scan.websiteUrl}).'
+                                    : 'All ${scan.matchingVehiclesFound} matching "${scan.targetCriteriaLabel}" vehicle(s) at ${scan.dealershipName} currently have an active or unverified recall.',
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      ...scan.recallFreeVehicles.map(
+                        (v) => _buildDealerRecallFreeVehicleCard(
+                          context,
+                          v,
+                          scan.dealershipName,
+                          currencyFmt,
+                          numberFmt,
+                        ),
+                      ),
+                    if (scan.excludedVehicles.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          key: const ValueKey(
+                            'toggle_excluded_dealer_vehicles_button',
+                          ),
+                          onPressed: () => setState(
+                            () => _showExcludedDealerVehicles =
+                                !_showExcludedDealerVehicles,
+                          ),
+                          icon: Icon(
+                            _showExcludedDealerVehicles
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 18,
+                          ),
+                          label: Text(
+                            _showExcludedDealerVehicles
+                                ? 'Hide ${scan.excludedRecallCount} Excluded Vehicle(s) With Active Recall'
+                                : 'Show ${scan.excludedRecallCount} Excluded Vehicle(s) With Active Recall',
+                          ),
+                        ),
+                      ),
+                      if (_showExcludedDealerVehicles)
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF8EB),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: const Color(0xFFB06000)
+                                  .withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: scan.excludedVehicles.map((ex) {
+                              final campaigns = ex.activeCampaigns.isNotEmpty
+                                  ? ex.activeCampaigns.join(', ')
+                                  : '${ex.incompleteCount} open recall(s)';
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 4),
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    const Icon(
+                                      Icons.warning_amber_rounded,
+                                      size: 15,
+                                      color: Color(0xFFB06000),
+                                    ),
+                                    Text(
+                                      ex.title,
+                                      style: textTheme.bodySmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: const Color(0xFF3C2400),
+                                      ),
+                                    ),
+                                    CopyableIdentifierBadge.vin(
+                                      ex.vin,
+                                      compact: true,
+                                    ),
+                                    Text(
+                                      'Excluded: $campaigns',
+                                      style: textTheme.labelSmall?.copyWith(
+                                        color: const Color(0xFF7A4100),
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDealerLincolnTrimChipBar(
+    ColorScheme scheme,
+    TextTheme textTheme,
+    String activeCanonical,
+  ) {
+    return Container(
+      key: const ValueKey('dealer_recall_lincoln_trim_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.28),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Lincoln Trim Level (Premiere I–III • Reserve I–III • Black Label)',
+            style: textTheme.labelSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: scheme.onSurface,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              ChoiceChip(
+                key: const ValueKey('dealer_lincoln_trim_chip_any'),
+                visualDensity: VisualDensity.compact,
+                label: const Text('Any Trim'),
+                selected: activeCanonical.isEmpty,
+                onSelected: (_) => setState(() => _dealerTrimCtrl.clear()),
+              ),
+              ...NaturalLanguageVehicleParser.lincolnTrimOptions.map((opt) {
+                final chipKey = opt.value.toLowerCase().replaceAll(' ', '_');
+                return ChoiceChip(
+                  key: ValueKey('dealer_lincoln_trim_chip_$chipKey'),
+                  visualDensity: VisualDensity.compact,
+                  label: Text(opt.label),
+                  selected: activeCanonical == opt.value,
+                  onSelected: (sel) => setState(() {
+                    _dealerTrimCtrl.text = sel ? opt.value : '';
+                  }),
+                );
+              }),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDealerRecallFreeVehicleCard(
+    BuildContext context,
+    DealerRecallFreeVehicle v,
+    String dealershipName,
+    NumberFormat currencyFmt,
+    NumberFormat numberFmt,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final resolvedPhoto = ApiService.resolveVehiclePhotoUrl(v.photoUrl);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        key: ValueKey('dealer_recall_free_vehicle_${v.vin}'),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: const Color(0xFF146C2E).withValues(alpha: 0.45),
+            width: 1.3,
+          ),
+        ),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (resolvedPhoto.isNotEmpty) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.network(
+                      resolvedPhoto,
+                      width: 112,
+                      height: 82,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 112,
+                        height: 82,
+                        color: scheme.surfaceContainerHighest,
+                        child: Icon(
+                          Icons.directions_car_filled_rounded,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF146C2E),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.verified_rounded,
+                                  size: 13,
+                                  color: Colors.white,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '0 ACTIVE RECALLS • RECALL-FREE',
+                                  style: textTheme.labelSmall?.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 10.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (v.condition.trim().isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Text(
+                                v.condition.trim(),
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          if (v.trim.trim().isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.secondaryContainer,
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: Text(
+                                v.trim.trim(),
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSecondaryContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        v.title,
+                        style: textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            v.price != null
+                                ? currencyFmt.format(v.price)
+                                : 'Call for Price',
+                            style: textTheme.titleSmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.location_on_outlined,
+                                size: 15,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                v.location.isNotEmpty
+                                    ? v.location
+                                    : dealershipName,
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                CopyableIdentifierBadge.vin(v.vin),
+                if (v.stockNumber.isNotEmpty)
+                  CopyableIdentifierBadge.stock(v.stockNumber),
+                if (v.mileage > 0)
+                  _specTagChip(context, '${numberFmt.format(v.mileage)} mi'),
+                if (v.drivetrain.isNotEmpty) _specTagChip(context, v.drivetrain),
+                if (v.engine.isNotEmpty) _specTagChip(context, v.engine),
+                if (v.exteriorColor.isNotEmpty)
+                  _specTagChip(context, v.exteriorColor),
+              ],
+            ),
+            if (v.verificationNote.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE6F4EA).withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.verified_user_outlined,
+                      size: 15,
+                      color: Color(0xFF146C2E),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        v.verificationNote,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: const Color(0xFF0F5223),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  key: ValueKey('dealer_recall_inspect_vin_${v.vin}'),
+                  onPressed:
+                      _isChecking ? null : () => _runRecallCheck(v.vin),
+                  icon: const Icon(Icons.policy_outlined, size: 16),
+                  label: const Text('Inspect Full Recall Report'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _openNhtsaWebsite(v.vin),
+                  icon: const Icon(Icons.open_in_new, size: 15),
+                  label: const Text('Verify on NHTSA.gov'),
+                ),
+                if (v.listingUrl.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () => _openListingUrl(v.listingUrl),
+                    icon: const Icon(Icons.directions_car_outlined, size: 16),
+                    label: const Text('View on Dealer Website'),
+                  ),
+              ],
+            ),
+          ],
         ),
       ),
     );

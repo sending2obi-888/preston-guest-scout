@@ -42,6 +42,7 @@ import {
   checkVinRecallsWithGemini,
   listRecentVinRecallChecks,
   scan2026NautilusHybridsRecallFree,
+  scanDealerInventoryRecallFree,
   updateVinRecallCampaignStatus,
 } from './nhtsa_recall_agent.mjs';
 import { findClosestEquivalentsFromDocument } from './document_equivalents_agent.mjs';
@@ -1544,6 +1545,26 @@ const server = http.createServer(async (req, res) => {
           error:
             err.message ||
             'Unable to scan 2026 Lincoln Nautilus Hybrid recall-free inventory.',
+        });
+      }
+    }
+
+    if (pathname === '/api/recalls/dealer-inventory' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      try {
+        const scan = await scanDealerInventoryRecallFree({
+          websiteUrl: String(body.websiteUrl || '').trim(),
+          make: String(body.make || '').trim(),
+          model: String(body.model || '').trim(),
+          trim: String(body.trim || '').trim(),
+        });
+        return sendJson(res, 200, { ok: true, ...scan });
+      } catch (err) {
+        const code = Number(err.statusCode) || 500;
+        return sendJson(res, code, {
+          error:
+            err.message ||
+            'Unable to scan dealer inventory for recall-free vehicles.',
         });
       }
     }

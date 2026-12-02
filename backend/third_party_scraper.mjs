@@ -570,19 +570,18 @@ Only include real vehicles currently listed on ${cleanDomain}.`;
   }
 }
 
-export async function searchThirdPartyDealershipForGuest({
-  guest,
+export async function fetchThirdPartyDealershipInventory({
   rawWebsiteUrl,
-  existingSelectedVins = new Set(),
+  targets = [],
 }) {
   const norm = normalizeDealershipWebsiteUrl(rawWebsiteUrl);
-  const targets = guest.vehicleTargets || [];
-  const primaryMake = targets.map((t) => String(t.make || '').trim()).find(Boolean) || '';
-  const primaryModel = targets.map((t) => String(t.model || '').trim()).find(Boolean) || '';
-  const wantsNew = targets.some(
+  const effectiveTargets = targets.length > 0 ? targets : [{ condition: 'Any' }];
+  const primaryMake = effectiveTargets.map((t) => String(t.make || '').trim()).find(Boolean) || '';
+  const primaryModel = effectiveTargets.map((t) => String(t.model || '').trim()).find(Boolean) || '';
+  const wantsNew = effectiveTargets.some(
     (t) => !t.condition || t.condition === 'Any' || t.condition.toLowerCase() === 'new'
   );
-  const wantsUsed = targets.some(
+  const wantsUsed = effectiveTargets.some(
     (t) => !t.condition || t.condition === 'Any' || t.condition.toLowerCase() !== 'new'
   );
 
@@ -718,7 +717,7 @@ export async function searchThirdPartyDealershipForGuest({
       cleanDomain: norm.cleanDomain,
       baseOrigin: norm.baseOrigin,
       fallbackDealerName: detectedDealerName || norm.fallbackDealerName,
-      targets,
+      targets: effectiveTargets,
       apiKey: geminiKey,
       model: geminiModel,
     });
@@ -731,7 +730,7 @@ export async function searchThirdPartyDealershipForGuest({
   const dealershipName = detectedDealerName || norm.fallbackDealerName;
   let candidates = Array.from(byVin.values()).map((v) => upgradeLincolnVehicleTrimAndTitle(v));
   if (
-    targets.some((t) =>
+    effectiveTargets.some((t) =>
       isLincolnContext({ make: t.make, model: t.model, title: t.notes, trim: t.trim })
     )
   ) {
@@ -740,6 +739,26 @@ export async function searchThirdPartyDealershipForGuest({
     const enrichedByVin = new Map(lincolnsToEnrich.map((c) => [c.vin, c]));
     candidates = candidates.map((c) => enrichedByVin.get(c.vin) || c);
   }
+
+  return {
+    norm,
+    websiteUrl: norm.entryUrl,
+    dealershipName,
+    vehicles: candidates,
+  };
+}
+
+export async function searchThirdPartyDealershipForGuest({
+  guest,
+  rawWebsiteUrl,
+  existingSelectedVins = new Set(),
+}) {
+  const targets = guest.vehicleTargets || [];
+  const fetched = await fetchThirdPartyDealershipInventory({
+    rawWebsiteUrl,
+    targets,
+  });
+  const { norm, dealershipName, vehicles: candidates } = fetched;
   const bestByVin = new Map();
 
   for (const target of targets) {

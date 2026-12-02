@@ -1189,6 +1189,42 @@ class ApiService {
     return NautilusHybridRecallScanResult.fromJson(data);
   }
 
+  static Future<DealerInventoryRecallScanResult>
+      scanDealerInventoryRecallFree({
+    required String websiteUrl,
+    String make = '',
+    String model = '',
+    String trim = '',
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.scanDealerInventoryRecallFree(
+        websiteUrl: websiteUrl,
+        make: make,
+        model: model,
+        trim: trim,
+      );
+    }
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/recalls/dealer-inventory'),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode(<String, dynamic>{
+        'websiteUrl': websiteUrl.trim(),
+        'make': make.trim(),
+        'model': model.trim(),
+        'trim': trim.trim(),
+      }),
+    );
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200) {
+      throw Exception(
+        data['error']?.toString() ??
+            'Unable to scan dealer inventory for recall-free vehicles (${res.statusCode})',
+      );
+    }
+    return DealerInventoryRecallScanResult.fromJson(data);
+  }
+
   static Future<DocumentEquivalentSearchResult>
       findEquivalentVehiclesFromDocument({
     required PickedDocumentFile document,

@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import { db, getSetting } from './db.mjs';
+import {
+  doesVehicleMatchModel,
+  doesVehicleMatchTrim,
+  parseNaturalLanguageCriteria,
+  upgradeLincolnVehicleTrimAndTitle,
+} from './natural_language_parser.mjs';
 import { searchPrestonInventory } from './preston_scraper.mjs';
+import { fetchThirdPartyDealershipInventory } from './third_party_scraper.mjs';
 
 const VPIC_BASE = 'https://vpic.nhtsa.dot.gov/api/vehicles';
 const NHTSA_API_BASE = 'https://api.nhtsa.gov';
@@ -1893,4 +1900,244 @@ Rules:
   };
 
   return payload;
+}
+
+export async function scanDealerInventoryRecallFree({
+  websiteUrl,
+  make = '',
+  model = '',
+  trim = '',
+} = {}) {
+  const normalizedSpec = parseNaturalLanguageCriteria({
+    condition: 'Any',
+    make: String(make || '').trim(),
+    model: String(model || '').trim(),
+    trim: String(trim || '').trim(),
+  });
+  const targetMake = String(normalizedSpec.make || make || '').trim();
+  const targetModel = String(normalizedSpec.model || model || '').trim();
+  const targetTrim = String(normalizedSpec.trim || trim || '').trim();
+
+  if (!targetMake && !targetModel) {
+    const err = new Error('Please enter a Make or Model to search.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const fetched = await fetchThirdPartyDealershipInventory({
+    rawWebsiteUrl: websiteUrl,
+    targets: [
+      {
+        condition: 'Any',
+        make: targetMake,
+        model: targetModel,
+        trim: targetTrim,
+      },
+    ],
+  });
+
+  const dealerInventory = Array.isArray(fetched.vehicles) ? fetched.vehicles : [];
+  const matchingCandidates = [];
+  const seenVins = new Set();
+
+  for (const rawVeh of dealerInventory) {
+    const v = upgradeLincolnVehicleTrimAndTitle(rawVeh);
+    const validation = validateAndNormalizeVin(v.vin);
+    if (!validation.valid || seenVins.has(validation.vin)) continue;
+
+    if (targetMake) {
+      const hay = `${v.make || ''} ${v.title || ''}`.toLowerCase();
+      if (!hay.includes(targetMake.toLowerCase())) continue;
+    }
+    if (targetModel && !doesVehicleMatchModel(targetModel, v)) continue;
+    if (targetTrim && !doesVehicleMatchTrim(targetTrim, v)) continue;
+
+    seenVins.add(validation.vin);
+    matchingCandidates.push({ ...v, vin: validation.vin });
+  }
+
+  const modelLookupCache = new Map();
+  const getCachedModelRecalls = (decoded) => {
+    const fuelKey = /hybrid|hev/i.test(decoded.fuelType || '')
+      ? 'HYBRID'
+      : /electric|bev/i.test(decoded.fuelType || '')
+        ? 'EV'
+        : 'GAS';
+    const key = `${decoded.year || 0}|${String(decoded.make || '').toUpperCase()}|${String(
+      decoded.model || ''
+    ).toUpperCase()}|${fuelKey}|${decoded.doors || ''}`;
+    if (!modelLookupCache.has(key)) {
+      modelLookupCache.set(key, fetchNhtsaRecallsForDecodedVehicle(decoded));
+    }
+    return modelLookupCache.get(key);
+  };
+
+  const inspected = [];
+  const batchSize = 6;
+  for (let i = 0; i < matchingCandidates.length; i += batchSize) {
+    const slice = matchingCandidates.slice(i, i + batchSize);
+    const sliceRes = await Promise.all(
+      slice.map(async (srpVehicle) => {
+        const vin = srpVehicle.vin;
+        const [decoded, vinOpenCheck] = await Promise.all([
+          decodeVinViaVpic(vin).catch(() => ({
+            vin,
+            year: Number(srpVehicle.year) || null,
+            make: srpVehicle.make || targetMake,
+            model: srpVehicle.model || targetModel,
+            trim: srpVehicle.trim || targetTrim,
+            fuelType: srpVehicle.fuelType || '',
+            engine: srpVehicle.engine || '',
+            driveType: srpVehicle.drivetrain || '',
+            doors: srpVehicle.doors || '',
+          })),
+          fetchVinSpecificOpenRecalls(vin, 1),
+        ]);
+
+        const modelLookup = await getCachedModelRecalls(decoded);
+        const annotated = annotateRecallApplicabilityDeterministically(
+          decoded,
+          modelLookup.recalls
+        );
+        const applicableModelCount = annotated.filter(
+          (r) => !/other\s+(?:engine|powertrain)/i.test(r.applicability || '')
+        ).length;
+        const overridesMap = getOverridesMapForVin(vin);
+        const reconciled = reconcileVinRecallCompletion({
+          decoded,
+          recalls: annotated,
+          vinOpenCheck,
+          overridesMap,
+        });
+
+        const openCampaignLabels = reconciled.recalls
+          .filter(
+            (r) =>
+              r.completionStatus === 'incomplete' ||
+              r.completionStatus === 'incomplete_no_remedy' ||
+              r.completionStatus === 'unverified'
+          )
+          .map((r) =>
+            r.oemRecallNumber
+              ? `${r.campaignNumber} (OEM ${r.oemRecallNumber})`
+              : r.campaignNumber
+          );
+
+        return {
+          srpVehicle,
+          decoded,
+          vin,
+          nhtsaUrl: `${NHTSA_RECALLS_WEB_URL}?vin=${encodeURIComponent(vin)}`,
+          vinCompletionVerified: reconciled.vinCompletionVerified,
+          modelNhtsaReachable: modelLookup.nhtsaSiteReachable,
+          applicableModelCount,
+          incompleteCount: reconciled.incompleteCount,
+          completeCount: reconciled.completeCount,
+          openCampaignLabels,
+        };
+      })
+    );
+    inspected.push(...sliceRes);
+  }
+
+  const recallFreeVehicles = [];
+  const excludedVehicles = [];
+
+  for (const h of inspected) {
+    const v = upgradeLincolnVehicleTrimAndTitle(h.srpVehicle, {
+      extraText: h.decoded.trim || '',
+    });
+    const isRecallFree =
+      h.incompleteCount === 0 &&
+      (h.vinCompletionVerified || (h.modelNhtsaReachable && h.applicableModelCount === 0));
+    const resolvedTitle =
+      String(v.title || '').trim() ||
+      [h.decoded.year, v.make || h.decoded.make, v.model || h.decoded.model, v.trim || h.decoded.trim]
+        .filter(Boolean)
+        .join(' ')
+        .trim() ||
+      h.vin;
+    const resolvedTrim = String(v.trim || h.decoded.trim || '').trim();
+
+    if (isRecallFree) {
+      recallFreeVehicles.push({
+        vin: h.vin,
+        stockNumber: v.stockNumber || '',
+        title: resolvedTitle,
+        year: Number(v.year) || h.decoded.year || null,
+        make: v.make || h.decoded.make || '',
+        model: v.model || h.decoded.model || '',
+        trim: resolvedTrim,
+        condition: v.condition || '',
+        price: v.price ?? null,
+        msrp: v.msrp ?? null,
+        location: v.location || fetched.dealershipName,
+        mileage: typeof v.mileage === 'number' ? v.mileage : 0,
+        drivetrain: v.drivetrain || h.decoded.driveType || '',
+        engine: v.engine || h.decoded.engine || '',
+        fuelType: v.fuelType || h.decoded.fuelType || '',
+        exteriorColor: v.exteriorColor || '',
+        interiorColor: v.interiorColor || '',
+        photoUrl: v.photoUrl || '',
+        listingUrl: v.listingUrl || fetched.websiteUrl,
+        nhtsaUrl: h.nhtsaUrl,
+        incompleteCount: 0,
+        completeCount: h.completeCount,
+        vinCompletionVerified: h.vinCompletionVerified,
+        verificationNote:
+          h.completeCount > 0
+            ? `Verified 0 active/open recalls on VIN ${h.vin} (${h.completeCount} prior recall${
+                h.completeCount === 1 ? '' : 's'
+              } confirmed complete/closed).`
+            : `Verified 0 active/open NHTSA recalls on VIN ${h.vin} via www.nhtsa.gov/recalls.`,
+      });
+    } else {
+      excludedVehicles.push({
+        vin: h.vin,
+        stockNumber: v.stockNumber || '',
+        title: resolvedTitle,
+        trim: resolvedTrim,
+        incompleteCount: h.incompleteCount || 1,
+        activeCampaigns: h.openCampaignLabels.length
+          ? h.openCampaignLabels
+          : ['Unverified recall status'],
+      });
+    }
+  }
+
+  recallFreeVehicles.sort(
+    (a, b) => (a.price ?? Number.MAX_SAFE_INTEGER) - (b.price ?? Number.MAX_SAFE_INTEGER)
+  );
+
+  const cleanLabel =
+    [targetMake, targetModel, targetTrim].filter(Boolean).join(' ') || 'requested vehicle';
+  let summary;
+  if (dealerInventory.length === 0) {
+    summary = `No inventory with readable VINs could be retrieved from ${fetched.dealershipName} (${fetched.websiteUrl}).`;
+  } else if (inspected.length === 0) {
+    summary = `Scanned ${dealerInventory.length} vehicle(s) at ${fetched.dealershipName} (${fetched.websiteUrl}): 0 vehicles matched "${cleanLabel}".`;
+  } else if (recallFreeVehicles.length === 0) {
+    summary = `Checked all ${inspected.length} matching "${cleanLabel}" vehicle(s) at ${fetched.dealershipName} against ${NHTSA_RECALLS_WEB_URL}: 0 vehicles are recall-free (${excludedVehicles.length} excluded due to open/incomplete recall campaign(s)).`;
+  } else if (excludedVehicles.length === 0) {
+    summary = `Checked all ${inspected.length} matching "${cleanLabel}" vehicle(s) at ${fetched.dealershipName} against ${NHTSA_RECALLS_WEB_URL}: all ${recallFreeVehicles.length} vehicle(s) have 0 active recalls.`;
+  } else {
+    summary = `Checked ${inspected.length} matching "${cleanLabel}" vehicle(s) at ${fetched.dealershipName} against ${NHTSA_RECALLS_WEB_URL}: ${recallFreeVehicles.length} recall-free vehicle(s) ready, ${excludedVehicles.length} excluded due to active recall(s).`;
+  }
+
+  return {
+    checkedAt: new Date().toISOString(),
+    agentMode: 'nhtsa.gov/recalls + vin-live-status',
+    dealershipName: fetched.dealershipName,
+    websiteUrl: fetched.websiteUrl,
+    requestedMake: targetMake,
+    requestedModel: targetModel,
+    requestedTrim: targetTrim,
+    totalDealerInventoryScanned: dealerInventory.length,
+    matchingVehiclesFound: inspected.length,
+    recallFreeCount: recallFreeVehicles.length,
+    excludedRecallCount: excludedVehicles.length,
+    summary,
+    recallFreeVehicles,
+    excludedVehicles,
+  };
 }

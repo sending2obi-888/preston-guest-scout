@@ -5804,6 +5804,101 @@ class LocalScoutEngine {
     return result;
   }
 
+  static Future<DealerInventoryRecallScanResult>
+      scanDealerInventoryRecallFree({
+    required String websiteUrl,
+    String make = '',
+    String model = '',
+    String trim = '',
+    @visibleForTesting List<Map<String, dynamic>>? mockInventoryOverride,
+    @visibleForTesting
+    Future<({DecodedVinVehicle vehicle, VinOpenRecallLookup openCheck})>
+            Function(String vin)?
+        mockPerVinInspector,
+    @visibleForTesting
+    Map<String, List<NhtsaRecallCampaign>>? mockModelRecallsByYearMakeModel,
+  }) async {
+    if (NhtsaRecallService.hasMockDealerInventoryRecallScanHandler) {
+      return NhtsaRecallService.scanDealerInventoryRecallFree(
+        dealershipName: '',
+        websiteUrl: websiteUrl,
+        dealerInventory: const [],
+        make: make,
+        model: model,
+        trim: trim,
+      );
+    }
+
+    await ensureInitialized();
+    final norm = ThirdPartyDealerService.normalizeDealershipWebsiteUrl(
+      websiteUrl,
+    );
+
+    final normalizedSpec = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'condition': 'Any',
+      'make': make.trim(),
+      'model': model.trim(),
+      'trim': trim.trim(),
+    });
+    final targetMake = (normalizedSpec['make']?.toString() ?? make).trim();
+    final targetModel = (normalizedSpec['model']?.toString() ?? model).trim();
+    final targetTrim = (normalizedSpec['trim']?.toString() ?? trim).trim();
+
+    if (targetMake.isEmpty && targetModel.isEmpty) {
+      throw Exception('Please enter a Make or Model to search.');
+    }
+
+    final apiKey = (_settings['geminiApiKey']?.toString() ?? '').trim();
+    final geminiModel =
+        (_settings['geminiModel']?.toString() ?? 'gemini-2.5-flash').trim();
+
+    String resolvedDealerName = norm.fallbackDealerName;
+    String resolvedWebsiteUrl = norm.entryUri.toString();
+    List<Map<String, dynamic>> dealerInventory;
+
+    if (mockInventoryOverride != null) {
+      dealerInventory = mockInventoryOverride;
+    } else if (kIsWeb &&
+        norm.host.contains('prestonmotor.com') &&
+        ThirdPartyDealerService.mockInventoryFetcher == null) {
+      resolvedDealerName = 'Preston Automotive Group';
+      dealerInventory = await fetchEntirePrestonCatalog();
+    } else {
+      final probeGuest = GuestProfile(
+        id: 'probe-dealer-recall-scan',
+        name: 'Dealer Recall Probe',
+        condition: 'Any',
+        make: targetMake,
+        model: targetModel,
+        trim: targetTrim,
+        createdAt: DateTime.now().toUtc().toIso8601String(),
+      );
+      final fetched = await ThirdPartyDealerService.fetchDealershipInventory(
+        rawWebsiteUrl: websiteUrl,
+        guest: probeGuest,
+        geminiApiKey: apiKey,
+        geminiModel: geminiModel.isNotEmpty ? geminiModel : 'gemini-2.5-flash',
+      );
+      resolvedDealerName = fetched.dealershipName;
+      resolvedWebsiteUrl = fetched.websiteUrl;
+      dealerInventory = fetched.vehicles;
+    }
+
+    return NhtsaRecallService.scanDealerInventoryRecallFree(
+      dealershipName: resolvedDealerName,
+      websiteUrl: resolvedWebsiteUrl,
+      dealerInventory: dealerInventory,
+      make: targetMake,
+      model: targetModel,
+      trim: targetTrim,
+      geminiApiKey: apiKey,
+      geminiModel: geminiModel.isNotEmpty ? geminiModel : 'gemini-2.5-flash',
+      getManualOverridesForVin: _getRecallOverridesForVin,
+      mockPerVinInspector: mockPerVinInspector,
+      mockModelRecallsByYearMakeModel: mockModelRecallsByYearMakeModel,
+    );
+  }
+
   static Future<DocumentEquivalentSearchResult>
       findEquivalentVehiclesFromDocument({
     required PickedDocumentFile document,
@@ -5977,6 +6072,7 @@ class LocalScoutEngine {
     _settings['calendarPromptDismissed'] = false;
     WindowStickerService.resetMocksAndCacheForTest();
     ThirdPartyDealerService.resetMocksForTest();
+    NhtsaRecallService.resetMocksForTest();
     MatchNotificationService.instance.resetForTest();
     CalendarService.instance.resetForTest();
   }

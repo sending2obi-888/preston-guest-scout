@@ -6034,6 +6034,419 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  test(
+      'scanDealerInventoryRecallFree filters another dealer inventory by Make, Model & Trim Level and returns ONLY vehicles without an active recall',
+      () async {
+    LocalScoutEngine.resetForTest();
+
+    final mockKoonsInventory = <Map<String, dynamic>>[
+      // 1. Matching Ford F-150 XLT with 0 recalls -> INCLUDED
+      {
+        'vin': '1FTFW3L87SFA10001',
+        'stockNumber': 'KF101',
+        'title': '2025 Ford F-150 XLT',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 51990.0,
+        'location': 'Koons Ford of Annapolis',
+        'drivetrain': '4WD',
+        'exteriorColor': 'Oxford White',
+      },
+      // 2. Matching Ford F-150 XLT whose prior recall was repaired (0 open recalls on VIN) -> INCLUDED
+      {
+        'vin': '1FTFW3L89SFA10002',
+        'stockNumber': 'KF102',
+        'title': '2025 Ford F-150 XLT',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 49850.0,
+        'location': 'Koons Ford of Annapolis',
+        'drivetrain': '4WD',
+        'exteriorColor': 'Carbonized Gray',
+      },
+      // 3. Matching Ford F-150 XLT WITH an active open recall -> EXCLUDED
+      {
+        'vin': '1FTFW3L80SFA10003',
+        'stockNumber': 'KF103',
+        'title': '2025 Ford F-150 XLT',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 48500.0,
+        'location': 'Koons Ford of Annapolis',
+        'drivetrain': '4WD',
+        'exteriorColor': 'Agate Black',
+      },
+      // 4. Different trim (Lariat) at same dealer -> IGNORED
+      {
+        'vin': '1FTFW5L82SFA10004',
+        'stockNumber': 'KF104',
+        'title': '2025 Ford F-150 Lariat',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'Lariat',
+        'condition': 'New',
+        'price': 61200.0,
+        'location': 'Koons Ford of Annapolis',
+      },
+      // 5. Different model (Explorer XLT) at same dealer -> IGNORED
+      {
+        'vin': '1FMSK8DH4SGA10005',
+        'stockNumber': 'KF105',
+        'title': '2025 Ford Explorer XLT',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'Explorer',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 43900.0,
+        'location': 'Koons Ford of Annapolis',
+      },
+    ];
+
+    ThirdPartyDealerService.mockInventoryFetcher = (url, guest) async {
+      return (
+        dealershipName: 'Koons Ford of Annapolis',
+        vehicles: mockKoonsInventory,
+      );
+    };
+
+    final scan = await LocalScoutEngine.scanDealerInventoryRecallFree(
+      websiteUrl: 'koonsford.com',
+      make: 'Ford',
+      model: 'F-150',
+      trim: 'XLT',
+      mockModelRecallsByYearMakeModel: {
+        '2025|FORD|F-150': const [
+          NhtsaRecallCampaign(
+            campaignNumber: '25V011000',
+            oemRecallNumber: '25S01',
+            component: 'INSTRUMENT PANEL CLUSTER',
+            summary: 'IPC display may blank out.',
+            remedy: 'Dealers will update IPC software.',
+          ),
+        ],
+      },
+      mockPerVinInspector: (vin) async {
+        final decoded = DecodedVinVehicle(
+          vin: vin,
+          year: 2025,
+          make: 'Ford',
+          model: 'F-150',
+          trim: 'XLT',
+        );
+        if (vin == '1FTFW3L80SFA10003') {
+          return (
+            vehicle: decoded,
+            openCheck: const VinOpenRecallLookup(
+              verified: true,
+              openRecallCount: 1,
+              openRecalls: [
+                VinOpenRecallRecord(
+                  nhtsaPrefix: '25V011',
+                  oemRecallNumber: '25S01',
+                  description: 'IPC DISPLAY BLANKING',
+                  statusText: 'Incomplete',
+                ),
+              ],
+            ),
+          );
+        }
+        return (
+          vehicle: decoded,
+          openCheck: const VinOpenRecallLookup(
+            verified: true,
+            openRecallCount: 0,
+            openRecalls: [],
+          ),
+        );
+      },
+    );
+
+    expect(scan.dealershipName, 'Koons Ford of Annapolis');
+    expect(scan.totalDealerInventoryScanned, 5);
+    expect(scan.matchingVehiclesFound, 3);
+    expect(scan.recallFreeCount, 2);
+    expect(scan.excludedRecallCount, 1);
+    // Sorted by price ascending ($49,850 first, $51,990 second)
+    expect(
+      scan.recallFreeVehicles.map((v) => v.vin).toList(),
+      ['1FTFW3L89SFA10002', '1FTFW3L87SFA10001'],
+    );
+    expect(scan.excludedVehicles.single.vin, '1FTFW3L80SFA10003');
+
+    LocalScoutEngine.resetForTest();
+  });
+
+  testWidgets(
+      'VinRecallScreen renders dropdown with Make, Model, Trim Level & Dealership Website URL and displays recall-free vehicles from that dealer',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'recallChecks': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    NhtsaRecallService.mockNautilusHybridScanHandler =
+        ({bool forceRefresh = false}) async {
+      return const NautilusHybridRecallScanResult(
+        checkedAt: '2026-12-02T17:00:00Z',
+        total2026NautilusInStock: 0,
+        totalHybridsInStock: 0,
+        recallFreeCount: 0,
+      );
+    };
+
+    NhtsaRecallService.mockDealerInventoryRecallScanHandler = ({
+      required String websiteUrl,
+      required String make,
+      required String model,
+      required String trim,
+    }) async {
+      return DealerInventoryRecallScanResult(
+        checkedAt: '2026-12-02T17:15:00Z',
+        dealershipName: 'Sheehy Lincoln of Gaithersburg',
+        websiteUrl: 'https://$websiteUrl',
+        requestedMake: make,
+        requestedModel: model,
+        requestedTrim: 'Reserve II',
+        totalDealerInventoryScanned: 42,
+        matchingVehiclesFound: 3,
+        recallFreeCount: 2,
+        excludedRecallCount: 1,
+        summary:
+            'Checked 3 matching "Lincoln Nautilus Reserve II" vehicle(s) at Sheehy Lincoln of Gaithersburg against https://www.nhtsa.gov/recalls: 2 recall-free vehicle(s) ready, 1 excluded due to active recall(s).',
+        recallFreeVehicles: const [
+          DealerRecallFreeVehicle(
+            vin: '5LMPJ8K40TJ088101',
+            stockNumber: 'SL8101',
+            title: '2026 Lincoln Nautilus Reserve II',
+            year: 2026,
+            make: 'Lincoln',
+            model: 'Nautilus',
+            trim: 'Reserve II',
+            condition: 'New',
+            price: 60450,
+            location: 'Sheehy Lincoln of Gaithersburg',
+            drivetrain: 'AWD',
+            exteriorColor: 'Pristine White',
+            listingUrl: 'https://www.sheehylincoln.com/new-88101',
+            verificationNote:
+                'Verified 0 active/open NHTSA recalls on VIN 5LMPJ8K40TJ088101 via www.nhtsa.gov/recalls.',
+          ),
+          DealerRecallFreeVehicle(
+            vin: '5LMPJ8K42TJ088102',
+            stockNumber: 'SL8102',
+            title: '2026 Lincoln Nautilus Reserve II',
+            year: 2026,
+            make: 'Lincoln',
+            model: 'Nautilus',
+            trim: 'Reserve II',
+            condition: 'New',
+            price: 62190,
+            location: 'Sheehy Lincoln of Gaithersburg',
+            drivetrain: 'AWD',
+            exteriorColor: 'Infinite Black',
+            listingUrl: 'https://www.sheehylincoln.com/new-88102',
+            verificationNote:
+                'Verified 0 active/open NHTSA recalls on VIN 5LMPJ8K42TJ088102 via www.nhtsa.gov/recalls.',
+          ),
+        ],
+        excludedVehicles: const [
+          ExcludedNautilusHybridSummary(
+            vin: '5LMPJ9K44TJ088999',
+            stockNumber: 'SL8999',
+            title: '2026 Lincoln Nautilus Reserve II Hybrid',
+            trim: 'Reserve II',
+            incompleteCount: 1,
+            activeCampaigns: ['26V688000 (OEM 26S75)'],
+          ),
+        ],
+      );
+    };
+
+    NhtsaRecallService.mockCheckHandler = (vin) async {
+      return VinRecallCheckResult(
+        id: 'inspect-$vin',
+        vin: vin,
+        nhtsaUrl: 'https://www.nhtsa.gov/recalls?vin=$vin',
+        nhtsaSiteReachable: true,
+        vinCompletionVerified: true,
+        checkedAt: '2026-12-02T17:16:00Z',
+        agentMode: 'gemini (gemini-2.5-flash)',
+        vehicleTitle: '2026 Lincoln Nautilus Reserve II',
+        vehicle: DecodedVinVehicle(
+          vin: vin,
+          year: 2026,
+          make: 'Lincoln',
+          model: 'Nautilus',
+          trim: 'Reserve II',
+        ),
+        queriedModels: const ['NAUTILUS'],
+        hasRecalls: false,
+        recallCount: 0,
+        incompleteCount: 0,
+        completeCount: 0,
+        totalModelRecalls: 0,
+        verdictHeadline:
+            'No Open or Historical Recalls Found for 2026 Lincoln Nautilus Reserve II',
+        geminiSummary:
+            'Checked www.nhtsa.gov/recalls for VIN $vin: 0 active or historical safety recalls.',
+        recommendedAction: 'No open NHTSA recalls found.',
+        recalls: const [],
+      );
+    };
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 1200);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: VinRecallScreen(
+            status: SystemStatus(geminiConfigured: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Dropdown card is visible on VIN Recall Check page and starts collapsed
+    expect(
+      find.byKey(const ValueKey('other_dealer_recall_search_card')),
+      findsOneWidget,
+    );
+    expect(
+      find.text("Search Another Dealer's Inventory (Recall-Free)"),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('dealer_recall_make_input')),
+      findsNothing,
+    );
+
+    // 2. Expand dropdown and verify all 4 fields: Make, Model, Trim Level, Dealership Website URL
+    await tester.tap(
+      find.byKey(const ValueKey('other_dealer_recall_dropdown_header')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('dealer_recall_make_input')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('dealer_recall_model_input')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('dealer_recall_trim_input')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('dealer_recall_website_input')),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.byKey(const ValueKey('dealer_recall_make_input')),
+      'Lincoln',
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('dealer_recall_model_input')),
+      'Nautilus',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('dealer_lincoln_trim_chip_reserve_ii')),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('dealer_recall_website_input')),
+      'sheehylincoln.com',
+    );
+    await tester.pumpAndSettle();
+
+    // 3. Run manual dealer recall-free search
+    await tester.tap(
+      find.byKey(const ValueKey('search_dealer_recall_free_button')),
+    );
+    await tester.pumpAndSettle();
+
+    // Shows the 2 recall-free matching vehicles and does NOT list the excluded VIN in the recall-free list
+    expect(
+      find.byKey(const ValueKey('dealer_recall_free_vehicle_5LMPJ8K40TJ088101')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('dealer_recall_free_vehicle_5LMPJ8K42TJ088102')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('dealer_recall_free_vehicle_5LMPJ9K44TJ088999')),
+      findsNothing,
+    );
+    expect(
+      find.text('2 Recall-Free Lincoln Nautilus Reserve II'),
+      findsOneWidget,
+    );
+    expect(find.text('\$60,450'), findsOneWidget);
+    expect(find.text('\$62,190'), findsOneWidget);
+
+    // 4. Tapping Inspect Full Recall Report loads the VIN into the main VIN checker
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('dealer_recall_inspect_vin_5LMPJ8K40TJ088101')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('dealer_recall_inspect_vin_5LMPJ8K40TJ088101')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'No Open or Historical Recalls Found for 2026 Lincoln Nautilus Reserve II',
+      ),
+      findsOneWidget,
+    );
+
+    NhtsaRecallService.mockCheckHandler = null;
+    NhtsaRecallService.mockNautilusHybridScanHandler = null;
+    NhtsaRecallService.mockDealerInventoryRecallScanHandler = null;
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
 
 
