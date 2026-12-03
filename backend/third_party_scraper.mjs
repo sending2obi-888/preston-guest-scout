@@ -245,6 +245,7 @@ function parseDealerOnCard(vc, baseOrigin, fallbackDealerName) {
     location,
     mileage: Number(vc.VehicleMileage || 0),
     drivetrain,
+    transmission: String(vc.VehicleTransmission || vc.VehicleTrans || '').trim(),
     engine: String(vc.VehicleEngine || '').trim(),
     exteriorColor: String(vc.ExteriorColorLabel || '').trim(),
     interiorColor: String(vc.InteriorColorLabel || '').trim(),
@@ -305,7 +306,7 @@ function parseDealerDotComItem(item, baseOrigin, fallbackDealerName) {
   ]
     .filter(Boolean)
     .join(' | ');
-  const desc = `${title} ${bodyStyle} ${item.driveLine || ''} ${item.engine || ''} ${extraPkgText}`.trim();
+  const desc = `${title} ${bodyStyle} ${item.driveLine || ''} ${item.transmission || ''} ${item.engine || ''} ${extraPkgText}`.trim();
 
   return upgradeLincolnVehicleTrimAndTitle(
     {
@@ -326,6 +327,7 @@ function parseDealerDotComItem(item, baseOrigin, fallbackDealerName) {
       location: String(item.accountName || fallbackDealerName).trim(),
       mileage: Number(String(item.odometer || '0').replace(/[^0-9]/g, '')) || 0,
       drivetrain: normalizeDrivetrain(`${item.driveLine || ''} ${title}`),
+      transmission: String(item.transmission || '').trim(),
       engine: String(item.engine || '').trim(),
       exteriorColor: String(item.exteriorColor || '').trim(),
       interiorColor: String(item.interiorColor || '').trim(),
@@ -426,6 +428,9 @@ function walkJsonForVehicles(node, baseOrigin, dealerName, seenVins, out) {
         drivetrain: normalizeDrivetrain(
           `${node.driveWheelConfiguration || node.drivetrain || ''} ${title}`
         ),
+        transmission: String(
+          node.vehicleTransmission || node.transmission || node.VehicleTransmission || ''
+        ).trim(),
         engine: String(
           typeof node.vehicleEngine === 'object'
             ? node.vehicleEngine?.name || ''
@@ -505,6 +510,7 @@ Return ONLY valid JSON (no markdown fences) with this exact structure:
       "price": 45995,
       "mileage": 12,
       "drivetrain": "4WD / AWD / FWD / RWD",
+      "transmission": "Automatic or Manual",
       "exteriorColor": "Exterior Color",
       "doors": "2-Door or 4-Door if known",
       "bedLength": "5.5 / 6.5 / 8.0 if pickup",

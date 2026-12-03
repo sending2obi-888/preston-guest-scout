@@ -33,6 +33,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
   final _notesCtrl = TextEditingController();
 
   String _condition = 'Any';
+  String _transmission = 'Any';
   String _drivetrain = 'Any';
   String _doors = '';
   String _bedLength = '';
@@ -51,6 +52,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
   String _lastNoteSyncedMaxYear = '';
   String _lastNoteSyncedCondition = 'Any';
   String _lastNoteSyncedDrivetrain = 'Any';
+  String _lastNoteSyncedTransmission = 'Any';
 
   bool get _isEditing => widget.existingTarget != null;
 
@@ -103,9 +105,13 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     final t = widget.existingTarget;
     if (t != null) {
       const validConditions = {'Any', 'New', 'Pre-Owned', 'CPO'};
+      const validTransmissions = {'Any', 'Automatic', 'Manual'};
       const validDrivetrains = {'Any', '4WD', 'AWD', 'FWD', 'RWD'};
       const validDoors = {'', '2', '3', '4', '5'};
       _condition = validConditions.contains(t.condition) ? t.condition : 'Any';
+      final normTrans =
+          NaturalLanguageVehicleParser.normalizeTransmissionSpec(t.transmission);
+      _transmission = validTransmissions.contains(normTrans) ? normTrans : 'Any';
       _drivetrain =
           validDrivetrains.contains(t.drivetrain) ? t.drivetrain : 'Any';
       final normDoors = NaturalLanguageVehicleParser.normalizeDoorsInput(t.doors);
@@ -144,6 +150,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
             noteParsed['condition']?.toString() ?? 'Any';
         _lastNoteSyncedDrivetrain =
             noteParsed['drivetrain']?.toString() ?? 'Any';
+        _lastNoteSyncedTransmission =
+            noteParsed['transmission']?.toString() ?? 'Any';
       }
     }
   }
@@ -181,6 +189,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
       final newMaxYr = pMaxYr != null ? '$pMaxYr' : '';
       final newCond = noteParsed['condition']?.toString() ?? 'Any';
       final newDt = noteParsed['drivetrain']?.toString() ?? 'Any';
+      final newTrans = noteParsed['transmission']?.toString() ?? 'Any';
 
       if (_makeCtrl.text.trim() == _lastNoteSyncedMake && newMake.isNotEmpty) {
         _makeCtrl.text = newMake;
@@ -228,6 +237,11 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           newDt != _lastNoteSyncedDrivetrain) {
         _drivetrain = newDt;
         _lastNoteSyncedDrivetrain = newDt;
+      }
+      if (_transmission == _lastNoteSyncedTransmission &&
+          newTrans != _lastNoteSyncedTransmission) {
+        _transmission = newTrans;
+        _lastNoteSyncedTransmission = newTrans;
       }
     }
     setState(() {});
@@ -400,6 +414,18 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
       }
+      if (_transmission != prev.transmission && prev.transmission != 'Any') {
+        notes = notes
+            .replaceAll(
+              RegExp(
+                r'\b(?:\d{1,2}\s*[-–]?\s*speed\s+manual|manual\s+(?:transmission|trans|gearbox|shifter)|stick\s*shift|\d{1,2}\s*[-–]?\s*speed\s+auto(?:matic)?|automatic\s+(?:transmission|trans|gearbox)|auto\s+(?:transmission|trans)|cvt|ecvt|manual|automatic)\b[.,;]*',
+                caseSensitive: false,
+              ),
+              ' ',
+            )
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
       if (combinedColors.isEmpty && prev.exteriorColor.isNotEmpty) {
         final prevColors =
             NaturalLanguageVehicleParser.parseExteriorColors(prev.exteriorColor);
@@ -428,7 +454,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
         maxYear != null ||
         _selectedFeatures.isNotEmpty ||
         _condition != 'Any' ||
-        _drivetrain != 'Any';
+        _drivetrain != 'Any' ||
+        _transmission != 'Any';
 
     if (!hasAnyCriteria) {
       setState(() {
@@ -461,6 +488,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           maxPrice: maxPrice,
           maxMileage: maxMileage,
           drivetrain: _drivetrain,
+          transmission: _transmission,
           exteriorColor: combinedColors,
           features: _selectedFeatures.toList(),
           notes: notes,
@@ -479,6 +507,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           maxPrice: maxPrice,
           maxMileage: maxMileage,
           drivetrain: _drivetrain,
+          transmission: _transmission,
           exteriorColor: combinedColors,
           features: _selectedFeatures.toList(),
           notes: notes,
@@ -910,6 +939,46 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                     Row(
                       children: [
                         Expanded(
+                          child: KeyedSubtree(
+                            key: ValueKey(
+                              'dialog_transmission_sync_$_transmission',
+                            ),
+                            child: DropdownButtonFormField<String>(
+                              key: const ValueKey(
+                                'dialog_transmission_dropdown',
+                              ),
+                              isExpanded: true,
+                              initialValue: _transmission,
+                              decoration: const InputDecoration(
+                                labelText: 'Transmission',
+                                prefixIcon: Icon(
+                                  Icons.settings_input_component_outlined,
+                                ),
+                              ),
+                              items: const [
+                                DropdownMenuItem(
+                                  value: 'Any',
+                                  child: Text('Any Transmission'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'Automatic',
+                                  child: Text('Automatic'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'Manual',
+                                  child: Text('Manual'),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) {
+                                  setState(() => _transmission = v);
+                                }
+                              },
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
                           child: DropdownButtonFormField<String>(
                             isExpanded: true,
                             initialValue: _drivetrain,
@@ -931,33 +1000,32 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                             },
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            key: const ValueKey('dialog_doors_dropdown'),
-                            isExpanded: true,
-                            initialValue: _doors,
-                            decoration: const InputDecoration(
-                              labelText: 'Number of Doors',
-                              prefixIcon: Icon(Icons.sensor_door_outlined),
-                            ),
-                            items: _doorOptions
-                                .map(
-                                  (opt) => DropdownMenuItem<String>(
-                                    value: opt.$1,
-                                    child: Text(
-                                      opt.$2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) {
-                              setState(() => _doors = v ?? '');
-                            },
-                          ),
-                        ),
                       ],
+                    ),
+
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: const ValueKey('dialog_doors_dropdown'),
+                      isExpanded: true,
+                      initialValue: _doors,
+                      decoration: const InputDecoration(
+                        labelText: 'Number of Doors',
+                        prefixIcon: Icon(Icons.sensor_door_outlined),
+                      ),
+                      items: _doorOptions
+                          .map(
+                            (opt) => DropdownMenuItem<String>(
+                              value: opt.$1,
+                              child: Text(
+                                opt.$2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        setState(() => _doors = v ?? '');
+                      },
                     ),
 
                     const SizedBox(height: 12),
@@ -1074,6 +1142,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                       ),
                     ),
                     if (_notesCtrl.text.trim().isNotEmpty ||
+                        _transmission != 'Any' ||
                         _selectedColors.isNotEmpty ||
                         _doors.isNotEmpty ||
                         _isEditing) ...[
@@ -1095,6 +1164,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                               _maxMileageCtrl.text.replaceAll(',', '').trim(),
                             ),
                             'drivetrain': _drivetrain,
+                            'transmission': _transmission,
                             'exteriorColor':
                                 ExteriorColorSelector.combineSelectedAndTyped(
                               _selectedColors,

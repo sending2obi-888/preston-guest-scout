@@ -45,6 +45,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
   final _notesCtrl = TextEditingController();
 
   String _condition = 'Any';
+  String _transmission = 'Any';
   String _drivetrain = 'Any';
   String _doors = '';
   String _bedLength = '';
@@ -70,6 +71,12 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     ('New', 'New'),
     ('Pre-Owned', 'Pre-Owned'),
     ('CPO', 'Certified Pre-Owned (CPO)'),
+  ];
+
+  static const List<(String, String)> _transmissionOptions = [
+    ('Any', 'Any Transmission'),
+    ('Automatic', 'Automatic'),
+    ('Manual', 'Manual'),
   ];
 
   static const List<(String, String)> _drivetrainOptions = [
@@ -186,6 +193,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     _notesCtrl.clear();
     setState(() {
       _condition = 'Any';
+      _transmission = 'Any';
       _drivetrain = 'Any';
       _doors = '';
       _bedLength = '';
@@ -387,6 +395,9 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     if (_doors.isNotEmpty) {
       parts.add('$_doors Doors');
     }
+    if (_transmission != 'Any') {
+      parts.add(_transmission);
+    }
     if (_drivetrain != 'Any') {
       parts.add(_drivetrain);
     }
@@ -406,13 +417,14 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       parts.add('≤${_maxMileageCtrl.text.trim()} mi');
     }
     return parts.isEmpty
-        ? 'Any Trim, Doors, Drivetrain & Year'
+        ? 'Any Trim, Doors, Transmission, Drivetrain & Year'
         : parts.join(' • ');
   }
 
   bool get _hasCustomSpecs =>
       _trimCtrl.text.trim().isNotEmpty ||
       _doors.isNotEmpty ||
+      _transmission != 'Any' ||
       _drivetrain != 'Any' ||
       _bedLength.isNotEmpty ||
       _minYearCtrl.text.trim().isNotEmpty ||
@@ -451,6 +463,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         _doors.isNotEmpty ||
         _bedLength.isNotEmpty ||
         _condition != 'Any' ||
+        _transmission != 'Any' ||
         _drivetrain != 'Any' ||
         _minYearCtrl.text.trim().isNotEmpty ||
         _maxYearCtrl.text.trim().isNotEmpty ||
@@ -464,7 +477,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Please enter at least a Make, Model, Number of Doors, Max Price, Color, or Requirements note for the Gemini Agent.',
+            'Please enter at least a Make, Model, Transmission, Number of Doors, Max Price, Color, or Requirements note for the Gemini Agent.',
           ),
         ),
       );
@@ -490,6 +503,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
           _maxMileageCtrl.text.replaceAll(RegExp(r'[^0-9]'), ''),
         ),
         drivetrain: _drivetrain,
+        transmission: _transmission,
         exteriorColor: combinedColors,
         features: _selectedFeatures.toList(),
         notes: _notesCtrl.text.trim(),
@@ -680,10 +694,10 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                           ),
                           const SizedBox(height: 14),
 
-                          // Guest Name + Condition Dropdown
+                          // Guest Name + Condition + Transmission Dropdown
                           LayoutBuilder(
                             builder: (context, constraints) {
-                              final wide = constraints.maxWidth > 600;
+                              final wide = constraints.maxWidth > 640;
                               final conditionDropdown =
                                   DropdownButtonFormField<String>(
                                 key: const ValueKey('condition_dropdown_field'),
@@ -710,19 +724,58 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                   }
                                 },
                               );
+                              final transmissionDropdown = KeyedSubtree(
+                                key: ValueKey(
+                                  'primary_transmission_sync_$_transmission',
+                                ),
+                                child: DropdownButtonFormField<String>(
+                                  key: const ValueKey(
+                                    'transmission_dropdown_field',
+                                  ),
+                                  isExpanded: true,
+                                  initialValue: _transmission,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Transmission',
+                                    prefixIcon: Icon(
+                                      Icons.settings_input_component_outlined,
+                                    ),
+                                  ),
+                                  items: _transmissionOptions
+                                      .map(
+                                        (opt) => DropdownMenuItem<String>(
+                                          value: opt.$1,
+                                          child: Text(
+                                            opt.$2,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                  onChanged: (v) {
+                                    if (v != null) {
+                                      setState(() => _transmission = v);
+                                    }
+                                  },
+                                ),
+                              );
 
                               if (wide) {
                                 return Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Expanded(
-                                      flex: 6,
+                                      flex: 5,
                                       child: _buildGuestNameField(),
                                     ),
                                     const SizedBox(width: 12),
                                     Expanded(
-                                      flex: 4,
+                                      flex: 3,
                                       child: conditionDropdown,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      flex: 3,
+                                      child: transmissionDropdown,
                                     ),
                                   ],
                                 );
@@ -731,7 +784,13 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                 children: [
                                   _buildGuestNameField(),
                                   const SizedBox(height: 12),
-                                  conditionDropdown,
+                                  Row(
+                                    children: [
+                                      Expanded(child: conditionDropdown),
+                                      const SizedBox(width: 10),
+                                      Expanded(child: transmissionDropdown),
+                                    ],
+                                  ),
                                 ],
                               );
                             },
@@ -849,7 +908,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                               labelText:
                                   'Natural-Language Search / Quick Notes (Optional)',
                               hintText:
-                                  'e.g. Lincoln Nautilus Reserve II, Premier 3, or Ford F150 6.5ft bed XLT...',
+                                  'e.g. Lincoln Nautilus Reserve II, Mustang GT 6-speed manual, or Ford F150 6.5ft bed XLT...',
                               alignLabelWithHint: true,
                               prefixIcon: Padding(
                                 padding: EdgeInsets.only(bottom: 22),
@@ -859,6 +918,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                           ),
                           if (_notesCtrl.text.trim().isNotEmpty ||
                               _trimCtrl.text.trim().isNotEmpty ||
+                              _transmission != 'Any' ||
                               _hasSelectedColors ||
                               _doors.isNotEmpty ||
                               _bedLength.isNotEmpty) ...[
@@ -999,11 +1059,11 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                   ),
                   const SizedBox(height: 10),
 
-                  // Collapsible Dropdown 2: Trim, Doors, Drivetrain, Bed Length, Year & Mileage
+                  // Collapsible Dropdown 2: Trim, Doors, Transmission, Drivetrain, Bed Length, Year & Mileage
                   _buildCollapsibleDropdownSection(
                     dropdownKey: const ValueKey('dropdown_vehicle_specs'),
                     icon: Icons.tune_rounded,
-                    title: 'Trim, Doors, Drivetrain, Year & Mileage',
+                    title: 'Trim, Doors, Transmission, Drivetrain, Year & Mileage',
                     summaryBadge: _specsSummaryLabel(),
                     hasActiveSelection: _hasCustomSpecs,
                     isExpanded: _specsDropdownOpen,
@@ -1094,6 +1154,40 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                 setState(() => _doors = v ?? '');
                               },
                             );
+                            final specsTransmissionField = KeyedSubtree(
+                              key: ValueKey(
+                                'specs_transmission_sync_$_transmission',
+                              ),
+                              child: DropdownButtonFormField<String>(
+                                key: const ValueKey(
+                                  'specs_transmission_dropdown_field',
+                                ),
+                                isExpanded: true,
+                                initialValue: _transmission,
+                                decoration: const InputDecoration(
+                                  labelText: 'Transmission',
+                                  prefixIcon: Icon(
+                                    Icons.settings_input_component_outlined,
+                                  ),
+                                ),
+                                items: _transmissionOptions
+                                    .map(
+                                      (opt) => DropdownMenuItem<String>(
+                                        value: opt.$1,
+                                        child: Text(
+                                          opt.$2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    setState(() => _transmission = v);
+                                  }
+                                },
+                              ),
+                            );
                             final drivetrainField =
                                 DropdownButtonFormField<String>(
                               key: const ValueKey('drivetrain_dropdown_field'),
@@ -1158,6 +1252,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                   const SizedBox(height: 12),
                                   Row(
                                     children: [
+                                      Expanded(child: specsTransmissionField),
+                                      const SizedBox(width: 12),
                                       Expanded(child: drivetrainField),
                                       const SizedBox(width: 12),
                                       Expanded(child: bedLengthField),
@@ -1171,6 +1267,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                 trimField,
                                 const SizedBox(height: 12),
                                 doorsField,
+                                const SizedBox(height: 12),
+                                specsTransmissionField,
                                 const SizedBox(height: 12),
                                 drivetrainField,
                                 const SizedBox(height: 12),
@@ -1661,6 +1759,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         _maxMileageCtrl.text.replaceAll(RegExp(r'[^0-9]'), ''),
       ),
       'drivetrain': _drivetrain,
+      'transmission': _transmission,
       'exteriorColor': _effectiveExteriorColorString(),
       'features': _selectedFeatures.toList(),
       'notes': _notesCtrl.text.trim(),

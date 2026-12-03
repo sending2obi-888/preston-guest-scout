@@ -197,6 +197,7 @@ for (const ddl of [
   `ALTER TABLE guests ADD COLUMN seen_match_vins_json TEXT DEFAULT '[]'`,
   `ALTER TABLE guests ADD COLUMN scheduled_call_vins_json TEXT DEFAULT '[]'`,
   `ALTER TABLE guests ADD COLUMN doors TEXT DEFAULT ''`,
+  `ALTER TABLE guests ADD COLUMN transmission TEXT DEFAULT 'Any'`,
   `ALTER TABLE guests ADD COLUMN criteria_updated_at TEXT`,
   `ALTER TABLE guests ADD COLUMN last_full_scan_at TEXT`,
   `ALTER TABLE matches ADD COLUMN target_id TEXT DEFAULT ''`,
@@ -205,6 +206,7 @@ for (const ddl of [
   `ALTER TABLE matches ADD COLUMN selected_at TEXT`,
   `ALTER TABLE matches ADD COLUMN selected_updated_at TEXT`,
   `ALTER TABLE matches ADD COLUMN doors TEXT DEFAULT ''`,
+  `ALTER TABLE matches ADD COLUMN transmission TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN bed_length TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN body_style TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN comments_summary TEXT DEFAULT ''`,
@@ -296,6 +298,7 @@ export function formatVehicleTargetLabel(rawTarget) {
   if (t.trim) parts.push(t.trim);
 
   const qualifiers = [];
+  if (t.transmission && t.transmission !== 'Any') qualifiers.push(t.transmission);
   if (t.doors) qualifiers.push(formatDoorsLabel(t.doors));
   if (t.cabStyle) qualifiers.push(t.cabStyle);
   if (t.bedLength) qualifiers.push(formatBedLengthLabel(t.bedLength));
@@ -348,6 +351,7 @@ export function mapGuestRow(row) {
         maxPrice: norm.maxPrice != null ? Number(norm.maxPrice) : null,
         maxMileage: norm.maxMileage != null ? Number(norm.maxMileage) : null,
         drivetrain: String(norm.drivetrain || 'Any'),
+        transmission: String(norm.transmission || 'Any'),
         exteriorColor: String(norm.exteriorColor || ''),
         features: Array.isArray(norm.features) ? norm.features.map(String) : [],
         notes: String(norm.notes || ''),
@@ -369,6 +373,7 @@ export function mapGuestRow(row) {
       maxPrice: row.max_price ?? null,
       maxMileage: row.max_mileage ?? null,
       drivetrain: row.drivetrain || 'Any',
+      transmission: row.transmission || 'Any',
       exteriorColor: row.exterior_color || '',
       features,
       notes: row.notes || '',
@@ -388,6 +393,7 @@ export function mapGuestRow(row) {
       maxPrice: normPrimary.maxPrice ?? null,
       maxMileage: normPrimary.maxMileage ?? null,
       drivetrain: normPrimary.drivetrain || 'Any',
+      transmission: normPrimary.transmission || 'Any',
       exteriorColor: normPrimary.exteriorColor || '',
       features: normPrimary.features,
       notes: normPrimary.notes || '',
@@ -466,6 +472,7 @@ export function mapGuestRow(row) {
     maxPrice: primary.maxPrice,
     maxMileage: primary.maxMileage,
     drivetrain: primary.drivetrain || 'Any',
+    transmission: primary.transmission || 'Any',
     exteriorColor: primary.exteriorColor || '',
     features: primary.features,
     notes: primary.notes || '',
@@ -586,6 +593,7 @@ export function mapMatchRow(row) {
     location: row.location,
     mileage: row.mileage,
     drivetrain: row.drivetrain || '',
+    transmission: row.transmission || '',
     engine: row.engine || '',
     doors: row.doors || '',
     bedLength: row.bed_length || '',

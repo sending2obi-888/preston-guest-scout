@@ -2096,6 +2096,12 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                               t.cabStyle,
                               scheme,
                             ),
+                          if (t.transmission != 'Any')
+                            _specChip(
+                              Icons.settings_input_component_outlined,
+                              '${t.transmission} Trans.',
+                              scheme,
+                            ),
                           if (t.drivetrain != 'Any')
                             _specChip(
                                 Icons.settings_outlined, t.drivetrain, scheme),

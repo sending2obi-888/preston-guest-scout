@@ -15,6 +15,7 @@ class VehicleSearchTarget {
   final double? maxPrice;
   final int? maxMileage;
   final String drivetrain;
+  final String transmission;
   final String exteriorColor;
   final List<String> features;
   final String notes;
@@ -37,6 +38,7 @@ class VehicleSearchTarget {
     this.maxPrice,
     this.maxMileage,
     this.drivetrain = 'Any',
+    this.transmission = 'Any',
     this.exteriorColor = '',
     this.features = const [],
     this.notes = '',
@@ -64,6 +66,7 @@ class VehicleSearchTarget {
       maxPrice: (norm['maxPrice'] as num?)?.toDouble(),
       maxMileage: (norm['maxMileage'] as num?)?.toInt(),
       drivetrain: norm['drivetrain']?.toString() ?? 'Any',
+      transmission: norm['transmission']?.toString() ?? 'Any',
       exteriorColor: norm['exteriorColor']?.toString() ?? '',
       features: (norm['features'] as List<dynamic>?)
               ?.map((e) => e.toString())
@@ -91,6 +94,7 @@ class VehicleSearchTarget {
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,
+        'transmission': transmission,
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
@@ -120,6 +124,9 @@ class VehicleSearchTarget {
     if (cabStyle.isNotEmpty) qualifiers.add(cabStyle);
     if (bedLength.isNotEmpty) {
       qualifiers.add(NaturalLanguageVehicleParser.formatBedLengthLabel(bedLength));
+    }
+    if (transmission != 'Any' && transmission.isNotEmpty) {
+      qualifiers.add(transmission);
     }
 
     if (parts.isEmpty && qualifiers.isEmpty) {
@@ -184,6 +191,7 @@ class GuestProfile {
   final double? maxPrice;
   final int? maxMileage;
   final String drivetrain;
+  final String transmission;
   final String exteriorColor;
   final List<String> features;
   final String notes;
@@ -220,6 +228,7 @@ class GuestProfile {
     this.maxPrice,
     this.maxMileage,
     this.drivetrain = 'Any',
+    this.transmission = 'Any',
     this.exteriorColor = '',
     this.features = const [],
     this.notes = '',
@@ -284,6 +293,7 @@ class GuestProfile {
           'maxPrice': json['maxPrice'],
           'maxMileage': json['maxMileage'],
           'drivetrain': json['drivetrain']?.toString() ?? 'Any',
+          'transmission': json['transmission']?.toString() ?? 'Any',
           'exteriorColor': json['exteriorColor']?.toString() ?? '',
           'features': primaryFeatures,
           'notes': json['notes']?.toString() ?? '',
@@ -364,6 +374,7 @@ class GuestProfile {
       maxPrice: first.maxPrice,
       maxMileage: first.maxMileage,
       drivetrain: first.drivetrain,
+      transmission: first.transmission,
       exteriorColor: first.exteriorColor,
       features: first.features,
       notes: first.notes,
@@ -406,6 +417,7 @@ class GuestProfile {
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,
+        'transmission': transmission,
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
@@ -452,6 +464,8 @@ class GuestProfile {
         ..write(' ')
         ..write(t.drivetrain)
         ..write(' ')
+        ..write(t.transmission != 'Any' ? '${t.transmission} transmission' : '')
+        ..write(' ')
         ..write(t.exteriorColor)
         ..write(' ')
         ..write(t.notes)
@@ -492,6 +506,7 @@ class VehicleMatch {
   final String location;
   final int mileage;
   final String drivetrain;
+  final String transmission;
   final String engine;
   final String doors;
   final String bedLength;
@@ -533,6 +548,7 @@ class VehicleMatch {
     required this.location,
     this.mileage = 0,
     this.drivetrain = '',
+    this.transmission = '',
     this.engine = '',
     this.doors = '',
     this.bedLength = '',
@@ -593,6 +609,7 @@ class VehicleMatch {
       location: location,
       mileage: mileage,
       drivetrain: drivetrain,
+      transmission: transmission,
       engine: engine,
       doors: doors,
       bedLength: bedLength,
@@ -661,6 +678,9 @@ class VehicleMatch {
       location: json['location']?.toString() ?? 'Preston Automotive Group',
       mileage: (json['mileage'] as num?)?.toInt() ?? 0,
       drivetrain: json['drivetrain']?.toString() ?? '',
+      transmission: (json['transmission'] ?? json['VehicleTransmission'] ?? '')
+          .toString()
+          .trim(),
       engine: json['engine']?.toString() ?? '',
       doors: json['doors']?.toString() ?? '',
       bedLength: json['bedLength']?.toString() ?? '',
@@ -713,6 +733,7 @@ class VehicleMatch {
         'location': location,
         'mileage': mileage,
         'drivetrain': drivetrain,
+        if (transmission.isNotEmpty) 'transmission': transmission,
         'engine': engine,
         if (doors.isNotEmpty) 'doors': doors,
         if (bedLength.isNotEmpty) 'bedLength': bedLength,

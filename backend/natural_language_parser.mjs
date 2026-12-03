@@ -1610,6 +1610,14 @@ export function parseNaturalLanguageCriteria(guest = {}) {
     }
   }
 
+  let transmission = normalizeTransmissionSpec(guest.transmission);
+  if (transmission === 'Any' && strictCombined) {
+    const extractedTrans = extractTransmissionFromText(strictCombined);
+    if (extractedTrans) {
+      transmission = extractedTrans;
+    }
+  }
+
   // 9. Exterior Color(s) — supports single or multiple chosen colors
   const explicitColors = parseExteriorColors(
     Array.isArray(guest.exteriorColors) && guest.exteriorColors.length > 0
@@ -1642,6 +1650,7 @@ export function parseNaturalLanguageCriteria(guest = {}) {
     engineSpec,
     condition,
     drivetrain,
+    transmission,
     minYear,
     maxYear,
     maxPrice,
@@ -2034,6 +2043,180 @@ export function doesVehicleMatchStrictPackages(strictPackages, vehicle) {
     if (rule && !rule.matchRegex.test(hay)) {
       return false;
     }
+  }
+  return true;
+}
+
+export function normalizeTransmissionSpec(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s || s === 'any' || s === 'all' || s === 'either') {
+    return 'Any';
+  }
+  if (
+    s === 'manual' ||
+    s === 'mt' ||
+    s === 'm/t' ||
+    s === 'stick' ||
+    s === 'stick shift' ||
+    s === 'standard' ||
+    s === 'manual transmission'
+  ) {
+    return 'Manual';
+  }
+  if (
+    s === 'automatic' ||
+    s === 'auto' ||
+    s === 'at' ||
+    s === 'a/t' ||
+    s === 'cvt' ||
+    s === 'ecvt' ||
+    s === 'automatic transmission'
+  ) {
+    return 'Automatic';
+  }
+  const classified = classifyTransmissionString(s);
+  return classified || 'Any';
+}
+
+export function formatTransmissionLabel(raw) {
+  const norm = normalizeTransmissionSpec(raw);
+  if (norm === 'Manual') return 'Manual Transmission';
+  if (norm === 'Automatic') return 'Automatic Transmission';
+  return '';
+}
+
+export function extractTransmissionFromText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const cleaned = raw
+    .replace(
+      /\b(?:auto[\s-]*shift\s+manual|automatic\s*w\/?\s*manual(?:\s+shift)?|manual\s+shift\s+mode|shiftable\s+automatic|owner'?s\s+manual|owners\s+manual|service\s+manual|manual\s+(?:tilt|telescop\w*|fold\w*|mirror\w*|seat\w*|lumbar|window\w*|lock\w*|climate|air|a\/c|liftgate|tailgate|sliding|sunshade|regen\w*|mode|leveling))\b/gi,
+      ' '
+    )
+    .trim();
+  if (!cleaned) return '';
+
+  const hasAuto =
+    /\b(?:\d{1,2}[\s-]*speed\s+auto(?:matic)?|automatic\s+transmission|auto(?:matic)?\s+trans(?:mission)?|continuously\s+variable|\be?cvt\b|torqshift|selectshift|powershift|dual[\s-]*clutch|\ba\/t\b|\bautomatic\b)\b/i.test(
+      cleaned
+    );
+  const hasManual =
+    /\b(?:[4567][\s-]*speed\s+manual|[4567][\s-]*spd\s+manual|manual\s+trans(?:mission)?|manual\s+gearbox|stick\s*shift|standard\s+transmission|\bm\/t\b|\bmanual\b)\b/i.test(
+      cleaned
+    );
+
+  if (hasManual && !hasAuto) return 'Manual';
+  if (hasAuto && !hasManual) return 'Automatic';
+  return '';
+}
+
+export function classifyTransmissionString(rawTrans) {
+  const s = String(rawTrans || '').trim();
+  if (!s) return '';
+  const upper = s.toUpperCase();
+  if (['N/A', 'NA', 'NULL', 'NONE', 'UNSPECIFIED', 'UNKNOWN'].includes(upper)) {
+    return '';
+  }
+  if (upper === 'A' || upper === 'AT' || upper === 'A/T') return 'Automatic';
+  if (upper === 'M' || upper === 'MT' || upper === 'M/T') return 'Manual';
+
+  if (
+    /auto[\s-]*shift\s+manual|automatic\s*w\/?\s*manual|manual\s+shift\s+mode|shiftable\s+automatic|automated\s+manual|dual[\s-]*clutch|\bdct\b|\bpdk\b|\bdsg\b|selectshift|shiftronic|tiptronic|steptronic|geartronic|sportronic|torqshift/i.test(
+      s
+    )
+  ) {
+    return 'Automatic';
+  }
+
+  if (
+    /\bauto(?:matic)?\b|\be?cvt[\w-]*\b|continuously\s+variable|\bvariable\b|direct[\s-]*drive|single[\s-]*speed|\b1[\s-]*speed\b|\ba\/t\b|hydramatic/i.test(
+      s
+    )
+  ) {
+    return 'Automatic';
+  }
+
+  if (/\bmanual\b|\b[4567][\s-]*spd\s*mt\b|\bm\/t\b|stick\s*shift|\btremec\b|\bgetrag\b/i.test(s)) {
+    return 'Manual';
+  }
+
+  return '';
+}
+
+export function classifyVehicleTransmission(vehicle) {
+  const directRaw = String(
+    vehicle?.transmission ??
+      vehicle?.VehicleTransmission ??
+      vehicle?.VehicleTrans ??
+      vehicle?.Transmission ??
+      ''
+  ).trim();
+  const directClass = classifyTransmissionString(directRaw);
+  if (directClass) return directClass;
+
+  const fuelAndModel = `${vehicle?.fuelType || ''} ${vehicle?.VehicleFuelType || ''} ${
+    vehicle?.model || ''
+  } ${vehicle?.title || ''}`.toLowerCase();
+  if (
+    /\belectric\b|\bbev\b|\bmach[\s-]*e\b|\bf[\s-]*150\s+lightning\b|\bequinox\s+ev\b|\bblazer\s+ev\b|\bsilverado\s+ev\b|\bioniq\s*[569]\b|\bev[69]\b/i.test(
+      fuelAndModel
+    ) &&
+    !/hybrid|phev|gas/i.test(fuelAndModel)
+  ) {
+    return 'Automatic';
+  }
+
+  const hl = Array.isArray(vehicle?.highlights) ? vehicle.highlights.join(' ') : '';
+  const textHay = `${vehicle?.title || ''} ${hl} ${
+    vehicle?.fullCommentsSearchText || vehicle?.commentsSummary || ''
+  }`.trim();
+  if (!textHay) return '';
+
+  const strippedHay = textHay.replace(
+    /\b(?:auto[\s-]*shift\s+manual|automatic\s*w\/?\s*manual(?:\s+shift)?|manual\s+shift\s+mode|owner'?s\s+manual|owners\s+manual|service\s+manual|manual\s+(?:tilt|telescop\w*|fold\w*|mirror\w*|seat\w*|lumbar|window\w*|lock\w*|climate|air|a\/c|liftgate|tailgate|sliding|sunshade|regen\w*|mode|leveling))\b/gi,
+    ' '
+  );
+
+  if (
+    /\b(?:[4567][\s-]*speed\s+manual|[4567][\s-]*spd\s+manual|manual\s+transmission|manual\s+trans\b|\btremec\b|\bgetrag\b|\bstick\s*shift\b|\bm\/t\b)/i.test(
+      strippedHay
+    )
+  ) {
+    return 'Manual';
+  }
+
+  if (
+    /\b(?:\d{1,2}[\s-]*speed\s+(?:shiftable\s+|electronic\s+)?auto(?:matic)?|auto[\s-]*shift\s+manual|automatic\s*w\/?\s*manual|automatic\s+transmission|\be?cvt\b|continuously\s+variable|torqshift|selectshift|1[\s-]*speed\s+direct[\s-]*drive)/i.test(
+      textHay
+    )
+  ) {
+    return 'Automatic';
+  }
+
+  return '';
+}
+
+export function doesVehicleMatchTransmission(targetTransmission, vehicle) {
+  const normTarget = normalizeTransmissionSpec(targetTransmission);
+  if (normTarget === 'Any') return true;
+  const vehClass = classifyVehicleTransmission(vehicle);
+  if (normTarget === 'Manual') {
+    return vehClass === 'Manual';
+  }
+  if (normTarget === 'Automatic') {
+    if (vehClass === 'Manual') return false;
+    if (vehClass === 'Automatic') return true;
+    const makeModel = `${vehicle?.make || ''} ${vehicle?.model || ''} ${
+      vehicle?.title || ''
+    }`.toLowerCase();
+    if (
+      /\b(?:lincoln|nautilus|aviator|navigator|corsair|f[\s-]*150|f[\s-]*250|f[\s-]*350|f[\s-]*450|expedition|explorer|escape|edge|maverick|bronco\s+sport|equinox|tahoe|suburban|traverse|silverado|sierra|yukon|telluride|palisade|sorento|sportage|tucson|santa\s+fe|rogue|murano|pathfinder|armada|highlander|rav4|sienna|pilot|cr[\s-]*v|odyssey|passport|ridgeline|cx[\s-]*(?:30|5|50|70|90))\b/i.test(
+        makeModel
+      )
+    ) {
+      return true;
+    }
+    return false;
   }
   return true;
 }

@@ -2588,6 +2588,14 @@ class NaturalLanguageVehicleParser {
       }
     }
 
+    String transmission = normalizeTransmissionSpec(raw['transmission']);
+    if (transmission == 'Any' && strictCombined.isNotEmpty) {
+      final extractedTrans = extractTransmissionFromText(strictCombined);
+      if (extractedTrans.isNotEmpty) {
+        transmission = extractedTrans;
+      }
+    }
+
     final explicitColors = parseExteriorColors(
       (raw['exteriorColors'] is List &&
               (raw['exteriorColors'] as List).isNotEmpty)
@@ -2624,6 +2632,7 @@ class NaturalLanguageVehicleParser {
       'maxPrice': maxPrice,
       'maxMileage': maxMileage,
       'drivetrain': drivetrain,
+      'transmission': transmission,
       'exteriorColor': exteriorColor,
       'exteriorColors': exteriorColors,
       'features': featuresList,
@@ -2671,6 +2680,11 @@ class NaturalLanguageVehicleParser {
 
     final cab = parsed['cabStyle']?.toString() ?? '';
     if (cab.isNotEmpty) chips.add('Cab: $cab');
+
+    final trans = parsed['transmission']?.toString() ?? 'Any';
+    if (trans.isNotEmpty && trans != 'Any') {
+      chips.add('Transmission: $trans');
+    }
 
     final dt = parsed['drivetrain']?.toString() ?? 'Any';
     if (dt.isNotEmpty && dt != 'Any') chips.add('Drivetrain: $dt');
@@ -3169,6 +3183,193 @@ class NaturalLanguageVehicleParser {
       if (rule != null && !rule.matchRegex.hasMatch(hay)) {
         return false;
       }
+    }
+    return true;
+  }
+
+  static String normalizeTransmissionSpec(Object? raw) {
+    final s = (raw?.toString() ?? '').trim().toLowerCase();
+    if (s.isEmpty || s == 'any' || s == 'all' || s == 'either') {
+      return 'Any';
+    }
+    if (s == 'manual' ||
+        s == 'mt' ||
+        s == 'm/t' ||
+        s == 'stick' ||
+        s == 'stick shift' ||
+        s == 'standard' ||
+        s == 'manual transmission') {
+      return 'Manual';
+    }
+    if (s == 'automatic' ||
+        s == 'auto' ||
+        s == 'at' ||
+        s == 'a/t' ||
+        s == 'cvt' ||
+        s == 'ecvt' ||
+        s == 'automatic transmission') {
+      return 'Automatic';
+    }
+    final classified = classifyTransmissionString(s);
+    return classified.isNotEmpty ? classified : 'Any';
+  }
+
+  static String formatTransmissionLabel(String? raw) {
+    final norm = normalizeTransmissionSpec(raw);
+    if (norm == 'Manual') return 'Manual Transmission';
+    if (norm == 'Automatic') return 'Automatic Transmission';
+    return '';
+  }
+
+  static String extractTransmissionFromText(String text) {
+    if (text.trim().isEmpty) return '';
+    // Strip non-transmission uses of "manual" or paddle-shift automatic phrases first
+    final cleaned = text
+        .replaceAll(
+          RegExp(
+            r"\b(?:auto[\s-]*shift\s+manual|automatic\s*w/?\s*manual(?:\s+shift)?|manual\s+shift\s+mode|shiftable\s+automatic|owner'?s\s+manual|owners\s+manual|service\s+manual|manual\s+(?:tilt|telescop\w*|fold\w*|mirror\w*|seat\w*|lumbar|window\w*|lock\w*|climate|air|a/c|liftgate|tailgate|sliding|sunshade|regen\w*|mode|leveling))\b",
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .trim();
+    if (cleaned.isEmpty) return '';
+
+    final hasAuto = RegExp(
+      r'\b(?:\d{1,2}[\s-]*speed\s+auto(?:matic)?|automatic\s+transmission|auto(?:matic)?\s+trans(?:mission)?|continuously\s+variable|\be?cvt\b|torqshift|selectshift|powershift|dual[\s-]*clutch|\ba/t\b|\bautomatic\b)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned);
+    final hasManual = RegExp(
+      r'\b(?:[4567][\s-]*speed\s+manual|[4567][\s-]*spd\s+manual|manual\s+trans(?:mission)?|manual\s+gearbox|stick\s*shift|standard\s+transmission|\bm/t\b|\bmanual\b)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned);
+
+    if (hasManual && !hasAuto) return 'Manual';
+    if (hasAuto && !hasManual) return 'Automatic';
+    return '';
+  }
+
+  static String classifyTransmissionString(String rawTrans) {
+    final s = rawTrans.trim();
+    if (s.isEmpty) return '';
+    final upper = s.toUpperCase();
+    if (upper == 'N/A' ||
+        upper == 'NA' ||
+        upper == 'NULL' ||
+        upper == 'NONE' ||
+        upper == 'UNSPECIFIED' ||
+        upper == 'UNKNOWN') {
+      return '';
+    }
+    if (upper == 'A' || upper == 'AT' || upper == 'A/T') return 'Automatic';
+    if (upper == 'M' || upper == 'MT' || upper == 'M/T') return 'Manual';
+
+    // Dual-clutch / paddle-shift automatics labeled "Auto-Shift Manual" or "Automatic w/Manual Shift"
+    if (RegExp(
+      r'auto[\s-]*shift\s+manual|automatic\s*w/?\s*manual|manual\s+shift\s+mode|shiftable\s+automatic|automated\s+manual|dual[\s-]*clutch|\bdct\b|\bpdk\b|\bdsg\b|selectshift|shiftronic|tiptronic|steptronic|geartronic|sportronic|torqshift',
+      caseSensitive: false,
+    ).hasMatch(s)) {
+      return 'Automatic';
+    }
+
+    if (RegExp(
+      r'\bauto(?:matic)?\b|\be?cvt[\w-]*\b|continuously\s+variable|\bvariable\b|direct[\s-]*drive|single[\s-]*speed|\b1[\s-]*speed\b|\ba/t\b|hydramatic',
+      caseSensitive: false,
+    ).hasMatch(s)) {
+      return 'Automatic';
+    }
+
+    if (RegExp(
+      r'\bmanual\b|\b[4567][\s-]*spd\s*mt\b|\bm/t\b|stick\s*shift|\btremec\b|\bgetrag\b',
+      caseSensitive: false,
+    ).hasMatch(s)) {
+      return 'Manual';
+    }
+
+    return '';
+  }
+
+  static String classifyVehicleTransmission(Map<String, dynamic> vehicle) {
+    final directRaw = (vehicle['transmission'] ??
+            vehicle['VehicleTransmission'] ??
+            vehicle['VehicleTrans'] ??
+            vehicle['Transmission'] ??
+            '')
+        .toString()
+        .trim();
+    final directClass = classifyTransmissionString(directRaw);
+    if (directClass.isNotEmpty) return directClass;
+
+    // Pure battery-electric vehicles (Mach-E, F-150 Lightning, Equinox EV, IONIQ 5/6) use 1-speed direct drive (Automatic)
+    final fuelAndModel =
+        '${vehicle['fuelType'] ?? ''} ${vehicle['VehicleFuelType'] ?? ''} ${vehicle['model'] ?? ''} ${vehicle['title'] ?? ''}'
+            .toLowerCase();
+    if (RegExp(
+          r'\belectric\b|\bbev\b|\bmach[\s-]*e\b|\bf[\s-]*150\s+lightning\b|\bequinox\s+ev\b|\bblazer\s+ev\b|\bsilverado\s+ev\b|\bioniq\s*[569]\b|\bev[69]\b',
+          caseSensitive: false,
+        ).hasMatch(fuelAndModel) &&
+        !RegExp(r'hybrid|phev|gas', caseSensitive: false)
+            .hasMatch(fuelAndModel)) {
+      return 'Automatic';
+    }
+
+    final hl = (vehicle['highlights'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .join(' ');
+    final textHay =
+        '${vehicle['title'] ?? ''} $hl ${vehicle['fullCommentsSearchText'] ?? vehicle['commentsSummary'] ?? ''}'
+            .trim();
+    if (textHay.isEmpty) return '';
+
+    final strippedHay = textHay.replaceAll(
+      RegExp(
+        r"\b(?:auto[\s-]*shift\s+manual|automatic\s*w/?\s*manual(?:\s+shift)?|manual\s+shift\s+mode|owner'?s\s+manual|owners\s+manual|service\s+manual|manual\s+(?:tilt|telescop\w*|fold\w*|mirror\w*|seat\w*|lumbar|window\w*|lock\w*|climate|air|a/c|liftgate|tailgate|sliding|sunshade|regen\w*|mode|leveling))\b",
+        caseSensitive: false,
+      ),
+      ' ',
+    );
+
+    if (RegExp(
+      r'\b(?:[4567][\s-]*speed\s+manual|[4567][\s-]*spd\s+manual|manual\s+transmission|manual\s+trans\b|\btremec\b|\bgetrag\b|\bstick\s*shift\b|\bm/t\b)',
+      caseSensitive: false,
+    ).hasMatch(strippedHay)) {
+      return 'Manual';
+    }
+
+    if (RegExp(
+      r'\b(?:\d{1,2}[\s-]*speed\s+(?:shiftable\s+|electronic\s+)?auto(?:matic)?|auto[\s-]*shift\s+manual|automatic\s*w/?\s*manual|automatic\s+transmission|\be?cvt\b|continuously\s+variable|torqshift|selectshift|1[\s-]*speed\s+direct[\s-]*drive)',
+      caseSensitive: false,
+    ).hasMatch(textHay)) {
+      return 'Automatic';
+    }
+
+    return '';
+  }
+
+  static bool doesVehicleMatchTransmission(
+    String targetTransmission,
+    Map<String, dynamic> vehicle,
+  ) {
+    final normTarget = normalizeTransmissionSpec(targetTransmission);
+    if (normTarget == 'Any') return true;
+    final vehClass = classifyVehicleTransmission(vehicle);
+    if (normTarget == 'Manual') {
+      return vehClass == 'Manual';
+    }
+    if (normTarget == 'Automatic') {
+      if (vehClass == 'Manual') return false;
+      if (vehClass == 'Automatic') return true;
+      // Models never produced with a manual transmission in modern North American trims
+      final makeModel =
+          '${vehicle['make'] ?? ''} ${vehicle['model'] ?? ''} ${vehicle['title'] ?? ''}'
+              .toLowerCase();
+      if (RegExp(
+        r'\b(?:lincoln|nautilus|aviator|navigator|corsair|f[\s-]*150|f[\s-]*250|f[\s-]*350|f[\s-]*450|expedition|explorer|escape|edge|maverick|bronco\s+sport|equinox|tahoe|suburban|traverse|silverado|sierra|yukon|telluride|palisade|sorento|sportage|tucson|santa\s+fe|rogue|murano|pathfinder|armada|highlander|rav4|sienna|pilot|cr[\s-]*v|odyssey|passport|ridgeline|cx[\s-]*(?:30|5|50|70|90))\b',
+        caseSensitive: false,
+      ).hasMatch(makeModel)) {
+        return true;
+      }
+      return false;
     }
     return true;
   }

@@ -236,13 +236,13 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
     const upsertGuestStmt = db.prepare(`
       INSERT INTO guests (
         id, name, phone, email, condition, min_year, max_year, make, model, trim,
-        max_price, max_mileage, drivetrain, exterior_color, features_json, notes,
+        max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
         vehicle_targets_json, client_notes_json, deleted_note_ids_json,
         initial_search_completed, seen_match_vins_json, scheduled_call_vins_json,
         active, last_searched_at, last_full_scan_at, last_search_summary, created_at, updated_at, criteria_updated_at
       ) VALUES (
         @id, @name, @phone, @email, @condition, @min_year, @max_year, @make, @model, @trim,
-        @max_price, @max_mileage, @drivetrain, @exterior_color, @features_json, @notes,
+        @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
         @vehicle_targets_json, @client_notes_json, @deleted_note_ids_json,
         @initial_search_completed, @seen_match_vins_json, @scheduled_call_vins_json,
         @active, @last_searched_at, @last_full_scan_at, @last_search_summary, @created_at, @updated_at, @criteria_updated_at
@@ -260,6 +260,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         max_price = excluded.max_price,
         max_mileage = excluded.max_mileage,
         drivetrain = excluded.drivetrain,
+        transmission = excluded.transmission,
         exterior_color = excluded.exterior_color,
         features_json = excluded.features_json,
         notes = excluded.notes,
@@ -427,6 +428,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           max_price: rg.maxPrice != null ? Number(rg.maxPrice) : null,
           max_mileage: rg.maxMileage != null ? Number(rg.maxMileage) : null,
           drivetrain: String(rg.drivetrain || 'Any'),
+          transmission: String(rg.transmission || 'Any'),
           exterior_color: String(rg.exteriorColor || ''),
           features_json: JSON.stringify(Array.isArray(rg.features) ? rg.features : []),
           notes: String(rg.notes || ''),
@@ -545,7 +547,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
     const upsertMatchStmt = db.prepare(`
       INSERT INTO matches (
         id, guest_id, vin, stock_number, title, year, make, model, trim, condition,
-        price, msrp, dealer_fee, location, mileage, drivetrain, engine,
+        price, msrp, dealer_fee, location, mileage, drivetrain, transmission, engine,
         doors, bed_length, body_style, comments_summary,
         exterior_color, interior_color, photo_url, listing_url,
         matched_features_json, all_highlights_json, agent_summary, match_score,
@@ -554,7 +556,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         is_third_party_candidate, source_website
       ) VALUES (
         @id, @guest_id, @vin, @stock_number, @title, @year, @make, @model, @trim, @condition,
-        @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @engine,
+        @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @transmission, @engine,
         @doors, @bed_length, @body_style, @comments_summary,
         @exterior_color, @interior_color, @photo_url, @listing_url,
         @matched_features_json, @all_highlights_json, @agent_summary, @match_score,
@@ -568,6 +570,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         dealer_fee = excluded.dealer_fee,
         location = excluded.location,
         mileage = excluded.mileage,
+        transmission = CASE WHEN excluded.transmission != '' THEN excluded.transmission ELSE matches.transmission END,
         doors = CASE WHEN excluded.doors != '' THEN excluded.doors ELSE matches.doors END,
         bed_length = CASE WHEN excluded.bed_length != '' THEN excluded.bed_length ELSE matches.bed_length END,
         body_style = CASE WHEN excluded.body_style != '' THEN excluded.body_style ELSE matches.body_style END,
@@ -695,6 +698,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           location: String(rm.location || 'Preston Automotive Group'),
           mileage: rm.mileage != null ? Number(rm.mileage) : 0,
           drivetrain: String(rm.drivetrain || ''),
+          transmission: String(rm.transmission || ''),
           engine: String(rm.engine || ''),
           doors: String(rm.doors || ''),
           bed_length: String(rm.bedLength || ''),

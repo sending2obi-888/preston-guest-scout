@@ -1,11 +1,13 @@
 import { getSetting } from './db.mjs';
 import {
+  classifyVehicleTransmission,
   doesVehicleMatchCabStyle,
   doesVehicleMatchColor,
   doesVehicleMatchDoors,
   doesVehicleMatchEngine,
   doesVehicleMatchModel,
   doesVehicleMatchStrictPackages,
+  doesVehicleMatchTransmission,
   doesVehicleMatchTrim,
   extractBedLengthFromVehicle,
   formatBedLengthLabel,
@@ -96,9 +98,14 @@ export function preFilterCandidates(rawGuest, candidates) {
       return false;
     }
 
-    // 7. Drivetrain
+    // 7. Drivetrain & Transmission
     if (guest.drivetrain && guest.drivetrain !== 'Any') {
       if (!doesVehicleMatchDrivetrain(guest.drivetrain, v)) {
+        return false;
+      }
+    }
+    if (guest.transmission && guest.transmission !== 'Any') {
+      if (!doesVehicleMatchTransmission(guest.transmission, v)) {
         return false;
       }
     }
@@ -215,6 +222,7 @@ function storedMatchToCandidate(m = {}) {
     location: m.location || '',
     mileage: typeof m.mileage === 'number' ? m.mileage : m.mileage != null ? Number(m.mileage) : null,
     drivetrain: m.drivetrain || '',
+    transmission: m.transmission || '',
     engine: m.engine || '',
     doors: inferredDoors,
     bedLength: inferredBed,
@@ -291,6 +299,15 @@ export function doesStoredMatchSatisfyTarget(matchObj, rawTarget) {
       Boolean(v.drivetrain) ||
       /\b(?:4wd|4x4|awd|fwd|rwd|2wd)\b/i.test(`${v.title} ${v.highlights.join(' ')}`);
     if (hasDtSignal && !doesVehicleMatchDrivetrain(spec.drivetrain, v)) {
+      return false;
+    }
+  }
+
+  if (spec.transmission && spec.transmission !== 'Any') {
+    const hasTransSignal =
+      Boolean(String(v.transmission || '').trim()) ||
+      Boolean(classifyVehicleTransmission(v));
+    if (hasTransSignal && !doesVehicleMatchTransmission(spec.transmission, v)) {
       return false;
     }
   }
@@ -420,12 +437,20 @@ export function deterministicEvaluate(rawGuest, candidates) {
       score += 3;
     }
 
-    // 4. Drivetrain badge
+    // 4. Drivetrain & Transmission badges
     if (guest.drivetrain && guest.drivetrain !== 'Any') {
       matchedFeatures.push(`${v.drivetrain || guest.drivetrain} Drivetrain`);
       score += 4;
     } else if (v.drivetrain) {
       matchedFeatures.push(`${v.drivetrain} Drivetrain`);
+    }
+
+    const vTransClass = classifyVehicleTransmission(v);
+    if (guest.transmission && guest.transmission !== 'Any') {
+      matchedFeatures.push(`${vTransClass || guest.transmission} Transmission`);
+      score += 5;
+    } else if (vTransClass === 'Manual') {
+      matchedFeatures.push('Manual Transmission');
     }
 
     // 5. Make / Model / Condition badge
@@ -530,6 +555,7 @@ export function deterministicEvaluate(rawGuest, candidates) {
       guest.doors ? formatDoorsLabel(guest.doors) : null,
       guest.bedLength ? formatBedLengthLabel(guest.bedLength) : null,
       guest.cabStyle || null,
+      guest.transmission && guest.transmission !== 'Any' ? `${guest.transmission} transmission` : null,
       guest.drivetrain && guest.drivetrain !== 'Any' ? guest.drivetrain : null,
       guest.maxPrice ? `under $${Number(guest.maxPrice).toLocaleString()} budget` : null,
     ].filter(Boolean);

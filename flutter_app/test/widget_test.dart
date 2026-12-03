@@ -6447,7 +6447,311 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  test(
+      'Manual vs Automatic transmission parser classifies OEM strings accurately and LocalScoutEngine filters & prunes by transmission',
+      () async {
+    LocalScoutEngine.resetForTest();
+
+    // 1. OEM string classification (including Automatic w/Manual Shift and Auto-Shift Manual)
+    expect(
+      NaturalLanguageVehicleParser.normalizeTransmissionSpec('manual'),
+      'Manual',
+    );
+    expect(
+      NaturalLanguageVehicleParser.normalizeTransmissionSpec('Automatic'),
+      'Automatic',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyTransmissionString(
+        '6-SPEED MANUAL (NSG370)',
+      ),
+      'Manual',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyTransmissionString(
+        'Automatic w/Manual Shift',
+      ),
+      'Automatic',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyTransmissionString(
+        'Auto-Shift Manual',
+      ),
+      'Automatic',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyTransmissionString(
+        'Electronically controlled Continuously Variable Transmission (ECVT)',
+      ),
+      'Automatic',
+    );
+
+    // 2. Natural-language extraction ignores non-transmission uses of "manual"
+    expect(
+      NaturalLanguageVehicleParser.extractTransmissionFromText(
+        'Looking for a Ford Mustang GT 6-speed manual under 55k',
+      ),
+      'Manual',
+    );
+    expect(
+      NaturalLanguageVehicleParser.extractTransmissionFromText(
+        'Ford Explorer with manual folding mirrors and owner\'s manual included',
+      ),
+      '',
+    );
+
+    // 3. LocalScoutEngine strictly filters Manual vs Automatic and prunes on criteria edit
+    final mustangCandidates = <Map<String, dynamic>>[
+      {
+        'vin': '1FA6P8CF0R5400101',
+        'stockNumber': 'M2401',
+        'title': '2024 Ford Mustang GT Premium',
+        'year': 2024,
+        'make': 'Ford',
+        'model': 'Mustang',
+        'trim': 'GT Premium',
+        'condition': 'New',
+        'price': 51990.0,
+        'location': 'Preston Ford of Denton',
+        'drivetrain': 'RWD',
+        'transmission': '6-SPEED MANUAL GETRAG TRANSMISSION',
+        'highlights': ['Manual Transmission', '5.0L Coyote V8'],
+      },
+      {
+        'vin': '1FA6P8CF2R5400102',
+        'stockNumber': 'M2402',
+        'title': '2024 Ford Mustang GT',
+        'year': 2024,
+        'make': 'Ford',
+        'model': 'Mustang',
+        'trim': 'GT',
+        'condition': 'New',
+        'price': 49450.0,
+        'location': 'Preston Ford of Hurlock',
+        'drivetrain': 'RWD',
+        'transmission': '10-Speed Shiftable Automatic',
+        'highlights': ['Remote Start'],
+      },
+      {
+        'vin': '1FA6P8CF4R5400103',
+        'stockNumber': 'M2403',
+        'title': '2024 Ford Mustang EcoBoost',
+        'year': 2024,
+        'make': 'Ford',
+        'model': 'Mustang',
+        'trim': 'EcoBoost',
+        'condition': 'New',
+        'price': 36995.0,
+        'location': 'Boulevard Ford of Lewes',
+        'drivetrain': 'RWD',
+        'transmission': 'Automatic w/Manual Shift',
+        'highlights': ['Paddle Shifters'],
+      },
+    ];
+
+    final manualRes = await LocalScoutEngine.createGuest(
+      name: 'Carter Brooks',
+      make: 'Ford',
+      model: 'Mustang',
+      transmission: 'Manual',
+      mockCandidatesOverride: mustangCandidates,
+    );
+    expect(manualRes.guest.transmission, 'Manual');
+    expect(manualRes.guest.targetVehicleLabel, contains('Manual'));
+    expect(manualRes.matchesFound, 1);
+
+    final initialLoaded =
+        await LocalScoutEngine.getGuestWithMatches(manualRes.guest.id);
+    expect(initialLoaded.matches.length, 1);
+    expect(initialLoaded.matches.single.vin, '1FA6P8CF0R5400101');
+    expect(
+      initialLoaded.matches.single.transmission,
+      '6-SPEED MANUAL GETRAG TRANSMISSION',
+    );
+    expect(
+      initialLoaded.matches.single.matchedFeatures,
+      contains('Manual Transmission'),
+    );
+
+    // Editing target from Manual -> Automatic prunes the manual car and returns the 2 automatics
+    final targetId = initialLoaded.guest.effectiveTargets.single.id;
+    final autoRes = await LocalScoutEngine.updateVehicleTargetOnGuest(
+      guestId: manualRes.guest.id,
+      targetId: targetId,
+      make: 'Ford',
+      model: 'Mustang',
+      transmission: 'Automatic',
+      mockCandidatesOverride: mustangCandidates,
+    );
+    expect(autoRes.guest.transmission, 'Automatic');
+    expect(autoRes.matches.length, 2);
+    expect(
+      autoRes.matches.map((m) => m.vin).toSet(),
+      {'1FA6P8CF2R5400102', '1FA6P8CF4R5400103'},
+    );
+
+    LocalScoutEngine.resetForTest();
+  });
+
+  testWidgets(
+      'Guest & Vehicle page (HomeIntakeScreen) lets user choose Manual or Automatic transmission and syncs with Vehicle Specs & Edit Search',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedJson = jsonEncode({'schemaVersion': 2, 'guests': [], 'matches': []});
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedJson;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['json'] is String) {
+            persistedJson = args['json'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 1100);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    int createdCount = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeIntakeScreen(
+            status: const SystemStatus(geminiConfigured: true),
+            onGuestCreated: () => createdCount++,
+            onOpenGuestMatches: (_) {},
+            onOpenSettings: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Primary Transmission dropdown is visible immediately on the Guest & Vehicle page
+    final primaryTransDropdown =
+        find.byKey(const ValueKey('transmission_dropdown_field'));
+    expect(primaryTransDropdown, findsOneWidget);
+    expect(find.text('Any Transmission'), findsOneWidget);
+
+    // Choose Manual transmission
+    await tester.tap(primaryTransDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manual').last);
+    await tester.pumpAndSettle();
+
+    // Understood Search Criteria banner immediately confirms Transmission: Manual
+    expect(
+      find.byKey(const ValueKey('parsed_natural_language_summary')),
+      findsOneWidget,
+    );
+    expect(find.text('Transmission: Manual'), findsOneWidget);
+
+    // 2. Expand Vehicle Specs dropdown and verify synced Transmission dropdown reflects Manual
+    await tester.tap(find.byKey(const ValueKey('dropdown_vehicle_specs')));
+    await tester.pumpAndSettle();
+    final specsTransDropdown =
+        find.byKey(const ValueKey('specs_transmission_dropdown_field'));
+    expect(specsTransDropdown, findsOneWidget);
+
+    // Switch to Automatic via Vehicle Specs dropdown and verify banner updates to Automatic
+    await tester.ensureVisible(specsTransDropdown);
+    await tester.tap(specsTransDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Transmission: Automatic'), findsOneWidget);
+
+    // Switch back to Manual via primary Quick Search dropdown and submit Guest & Vehicle form
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('transmission_dropdown_field')),
+    );
+    await tester.tap(find.byKey(const ValueKey('transmission_dropdown_field')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manual').last);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Guest Full Name *'),
+      'Jordan Miles',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Make'),
+      'Ford',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Model'),
+      'Bronco',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(
+      find.text('Save Guest & Start Twice-Daily Search'),
+    );
+    await tester.tap(find.text('Save Guest & Start Twice-Daily Search'));
+    await tester.pumpAndSettle();
+
+    expect(createdCount, 1);
+    final allGuests = await LocalScoutEngine.getAllGuests();
+    final savedGuest =
+        allGuests.firstWhere((g) => g.name == 'Jordan Miles');
+    expect(savedGuest.transmission, 'Manual');
+    expect(savedGuest.effectiveTargets.single.transmission, 'Manual');
+
+    // 3. Render GuestMatchesScreen and verify Manual Trans. chip & Edit Search dialog
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          guestId: savedGuest.id,
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Manual Trans.'), findsOneWidget);
+    expect(find.text('Ford Bronco • Manual'), findsOneWidget);
+
+    final editTargetBtn = find.byKey(
+      ValueKey('edit_vehicle_target_${savedGuest.effectiveTargets.single.id}'),
+    );
+    await tester.tap(editTargetBtn);
+    await tester.pumpAndSettle();
+
+    final dialogTransDropdown =
+        find.byKey(const ValueKey('dialog_transmission_dropdown'));
+    expect(dialogTransDropdown, findsOneWidget);
+    await tester.ensureVisible(dialogTransDropdown);
+    await tester.tap(dialogTransDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byKey(const ValueKey('submit_vehicle_criteria_button')),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('Automatic Trans.'), findsOneWidget);
+    expect(find.text('Ford Bronco • Automatic'), findsOneWidget);
+
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
+
 
 
 

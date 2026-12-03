@@ -1,5 +1,6 @@
 import {
   bedLengthToCosmosFacetValues,
+  classifyTransmissionString,
   expandPrestonModelVariants,
   extractBedLengthFromVehicle,
   extractCabStyleFromText,
@@ -197,8 +198,15 @@ function parseVehicleCard(vc, { facetBedLength = '' } = {}) {
     `${bodyStyle} ${vc.VehicleName || ''} ${commentsClean}`
   );
   const doors = extractDoorsFromVehicle(vc, commentsClean);
+  const transmission = String(vc.VehicleTransmission || vc.VehicleTrans || '').trim();
 
   const highlights = [...rawHighlights];
+  if (
+    classifyTransmissionString(transmission) === 'Manual' &&
+    !highlights.some((h) => String(h).toLowerCase().includes('manual'))
+  ) {
+    highlights.unshift('Manual Transmission');
+  }
   if (bedLength) {
     const bedLabel = formatBedLengthLabel(bedLength);
     if (bedLabel && !highlights.some((h) => h.toLowerCase().includes(bedLabel.toLowerCase()))) {

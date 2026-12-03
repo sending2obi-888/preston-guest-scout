@@ -444,6 +444,14 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
                                 if (_match.drivetrain.isNotEmpty)
                                   _metaBadge(Icons.settings_outlined,
                                       _match.drivetrain, scheme),
+                                if (_match.transmission.trim().isNotEmpty &&
+                                    _match.transmission.trim().toUpperCase() !=
+                                        'N/A')
+                                  _metaBadge(
+                                    Icons.settings_input_component_outlined,
+                                    _match.transmission.trim(),
+                                    scheme,
+                                  ),
                                 if (_match.exteriorColor.isNotEmpty)
                                   _metaBadge(Icons.palette_outlined,
                                       _match.exteriorColor, scheme),

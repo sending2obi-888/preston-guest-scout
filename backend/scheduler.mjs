@@ -91,7 +91,7 @@ export function getScheduleStatus() {
 const upsertMatchStmt = db.prepare(`
   INSERT INTO matches (
     id, guest_id, vin, stock_number, title, year, make, model, trim, condition,
-    price, msrp, dealer_fee, location, mileage, drivetrain, engine,
+    price, msrp, dealer_fee, location, mileage, drivetrain, transmission, engine,
     doors, bed_length, body_style, comments_summary,
     exterior_color, interior_color, photo_url, listing_url,
     matched_features_json, all_highlights_json, agent_summary, match_score,
@@ -99,7 +99,7 @@ const upsertMatchStmt = db.prepare(`
     is_selected_candidate, selected_at, selected_updated_at
   ) VALUES (
     @id, @guest_id, @vin, @stock_number, @title, @year, @make, @model, @trim, @condition,
-    @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @engine,
+    @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @transmission, @engine,
     @doors, @bed_length, @body_style, @comments_summary,
     @exterior_color, @interior_color, @photo_url, @listing_url,
     @matched_features_json, @all_highlights_json, @agent_summary, @match_score,
@@ -112,6 +112,7 @@ const upsertMatchStmt = db.prepare(`
     dealer_fee = excluded.dealer_fee,
     location = excluded.location,
     mileage = excluded.mileage,
+    transmission = CASE WHEN excluded.transmission != '' THEN excluded.transmission ELSE matches.transmission END,
     doors = CASE WHEN excluded.doors != '' THEN excluded.doors ELSE matches.doors END,
     bed_length = CASE WHEN excluded.bed_length != '' THEN excluded.bed_length ELSE matches.bed_length END,
     body_style = CASE WHEN excluded.body_style != '' THEN excluded.body_style ELSE matches.body_style END,
@@ -260,6 +261,7 @@ export async function reconcileWebsiteMatches({ guestId = null, force = false } 
            dealer_fee = ?,
            location = ?,
            mileage = ?,
+           transmission = CASE WHEN ? != '' THEN ? ELSE transmission END,
            photo_url = CASE WHEN ? != '' THEN ? ELSE photo_url END,
            listing_url = CASE WHEN ? != '' THEN ? ELSE listing_url END,
            last_seen_at = ?
@@ -288,6 +290,8 @@ export async function reconcileWebsiteMatches({ guestId = null, force = false } 
         v.dealerFee ?? null,
         v.location || 'Preston Automotive Group',
         v.mileage ?? 0,
+        v.transmission || '',
+        v.transmission || '',
         v.photoUrl || '',
         v.photoUrl || '',
         v.listingUrl || '',
@@ -395,6 +399,7 @@ async function evaluateTargetsForGuest(guest, targetsToRun) {
       maxPrice: target.maxPrice,
       maxMileage: target.maxMileage,
       drivetrain: target.drivetrain || 'Any',
+      transmission: target.transmission || 'Any',
       exteriorColor: target.exteriorColor || '',
       features: Array.isArray(target.features) ? target.features : [],
       notes: target.notes || '',
@@ -581,6 +586,7 @@ function persistEvaluatedMatchesAndNotifications({
         location: v.location || 'Preston Automotive Group',
         mileage: v.mileage ?? 0,
         drivetrain: v.drivetrain || '',
+        transmission: String(v.transmission || ''),
         engine: v.engine || '',
         doors: String(v.doors || ''),
         bed_length: String(v.bedLength || ''),

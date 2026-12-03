@@ -361,6 +361,7 @@ class LocalScoutEngine {
       'maxPrice': parsed['maxPrice'],
       'maxMileage': parsed['maxMileage'],
       'drivetrain': parsed['drivetrain'],
+      'transmission': parsed['transmission'],
       'exteriorColor': parsed['exteriorColor'],
       'features': parsed['features'],
       'notes': parsed['notes'],
@@ -480,6 +481,7 @@ class LocalScoutEngine {
       'maxPrice': primary['maxPrice'],
       'maxMileage': primary['maxMileage'],
       'drivetrain': primary['drivetrain'],
+      'transmission': primary['transmission'],
       'exteriorColor': primary['exteriorColor'],
       'features': primary['features'],
       'notes': primary['notes'],
@@ -734,6 +736,7 @@ class LocalScoutEngine {
         'location': m['location']?.toString() ?? '',
         'mileage': m.containsKey('mileage') ? _asInt(m['mileage']) : null,
         'drivetrain': m['drivetrain']?.toString() ?? '',
+        'transmission': m['transmission']?.toString() ?? '',
         'engine': m['engine']?.toString() ?? '',
         'doors': inferredDoors,
         'bedLength': inferredBed,
@@ -767,6 +770,7 @@ class LocalScoutEngine {
     final targetCab = (spec['cabStyle']?.toString() ?? '').trim();
     final targetEngine = (spec['engineSpec']?.toString() ?? '').trim();
     final targetDt = (spec['drivetrain']?.toString() ?? 'Any').trim();
+    final targetTrans = (spec['transmission']?.toString() ?? 'Any').trim();
     final targetColor = (spec['exteriorColor']?.toString() ?? '').trim();
     final targetCondition = (spec['condition']?.toString() ?? 'Any').trim();
     final minYear = _asInt(spec['minYear']);
@@ -857,6 +861,20 @@ class LocalScoutEngine {
       if ((hasDtSignal || strictMissingSpecs) &&
           !NaturalLanguageVehicleParser.doesVehicleMatchDrivetrain(
             targetDt,
+            v,
+          )) {
+        return false;
+      }
+    }
+
+    if (targetTrans.isNotEmpty && targetTrans != 'Any') {
+      final hasTransSignal =
+          (v['transmission']?.toString() ?? '').trim().isNotEmpty ||
+              NaturalLanguageVehicleParser.classifyVehicleTransmission(v)
+                  .isNotEmpty;
+      if ((hasTransSignal || strictMissingSpecs) &&
+          !NaturalLanguageVehicleParser.doesVehicleMatchTransmission(
+            targetTrans,
             v,
           )) {
         return false;
@@ -1114,6 +1132,7 @@ class LocalScoutEngine {
     double? maxPrice,
     int? maxMileage,
     String drivetrain = 'Any',
+    String transmission = 'Any',
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
@@ -1138,6 +1157,7 @@ class LocalScoutEngine {
       'maxPrice': maxPrice,
       'maxMileage': maxMileage,
       'drivetrain': drivetrain,
+      'transmission': transmission,
       'exteriorColor': exteriorColor,
       'features': features,
       'notes': notes,
@@ -1328,6 +1348,7 @@ class LocalScoutEngine {
               : fetched.dealershipName,
           mileage: _asInt(v['mileage']) ?? 0,
           drivetrain: v['drivetrain']?.toString() ?? '',
+          transmission: v['transmission']?.toString() ?? '',
           engine: v['engine']?.toString() ?? '',
           doors: v['doors']?.toString() ?? '',
           bedLength: v['bedLength']?.toString() ?? '',
@@ -1656,6 +1677,7 @@ class LocalScoutEngine {
       maxPrice: target.maxPrice,
       maxMileage: target.maxMileage,
       drivetrain: target.drivetrain,
+      transmission: target.transmission,
       exteriorColor: target.exteriorColor,
       features: target.features,
       notes: target.notes,
@@ -1683,6 +1705,7 @@ class LocalScoutEngine {
     double? maxPrice,
     int? maxMileage,
     String drivetrain = 'Any',
+    String transmission = 'Any',
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
@@ -1711,6 +1734,7 @@ class LocalScoutEngine {
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,
+        'transmission': transmission,
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
@@ -1733,7 +1757,8 @@ class LocalScoutEngine {
         newTargetModel.notes.isNotEmpty ||
         newTargetModel.features.isNotEmpty ||
         newTargetModel.condition != 'Any' ||
-        newTargetModel.drivetrain != 'Any';
+        newTargetModel.drivetrain != 'Any' ||
+        newTargetModel.transmission != 'Any';
     if (!hasAnyCriteria) {
       throw Exception(
         'Please enter at least a make, model, budget, color, or requirement for the vehicle.',
@@ -1801,6 +1826,7 @@ class LocalScoutEngine {
     double? maxPrice,
     int? maxMileage,
     String drivetrain = 'Any',
+    String transmission = 'Any',
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
@@ -1852,6 +1878,7 @@ class LocalScoutEngine {
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,
+        'transmission': transmission,
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
@@ -1875,7 +1902,8 @@ class LocalScoutEngine {
         updatedTargetModel.notes.isNotEmpty ||
         updatedTargetModel.features.isNotEmpty ||
         updatedTargetModel.condition != 'Any' ||
-        updatedTargetModel.drivetrain != 'Any';
+        updatedTargetModel.drivetrain != 'Any' ||
+        updatedTargetModel.transmission != 'Any';
     if (!hasAnyCriteria) {
       throw Exception(
         'Please enter at least a make, model, budget, color, or requirement for the vehicle.',
@@ -2500,6 +2528,8 @@ class LocalScoutEngine {
               ? liveCard['location']
               : _matches[i]['location'],
           'mileage': liveCard['mileage'] ?? _matches[i]['mileage'],
+          if ((liveCard['transmission']?.toString() ?? '').isNotEmpty)
+            'transmission': liveCard['transmission'],
           if ((liveCard['photoUrl']?.toString() ?? '').isNotEmpty)
             'photoUrl': liveCard['photoUrl'],
           if ((liveCard['listingUrl']?.toString() ?? '').isNotEmpty)
@@ -2769,6 +2799,7 @@ class LocalScoutEngine {
           'location': v['location'] ?? 'Preston Automotive Group',
           'mileage': v['mileage'] ?? 0,
           'drivetrain': v['drivetrain'] ?? '',
+          'transmission': v['transmission'] ?? '',
           'engine': v['engine'] ?? '',
           'doors': v['doors'] ?? '',
           'bedLength': v['bedLength'] ?? '',
@@ -3092,6 +3123,7 @@ class LocalScoutEngine {
       'maxPrice': guest.maxPrice,
       'maxMileage': guest.maxMileage,
       'drivetrain': guest.drivetrain,
+      'transmission': guest.transmission,
       'exteriorColor': guest.exteriorColor,
       'features': guest.features,
       'notes': guest.notes,
@@ -3550,7 +3582,16 @@ class LocalScoutEngine {
       fullCommentsClean: comments,
     );
 
+    final transmission =
+        (vc['VehicleTransmission'] ?? vc['VehicleTrans'] ?? '')
+            .toString()
+            .trim();
     final highlights = <String>[...rawHighlights];
+    if (NaturalLanguageVehicleParser.classifyTransmissionString(transmission) ==
+            'Manual' &&
+        !highlights.any((h) => h.toLowerCase().contains('manual'))) {
+      highlights.insert(0, 'Manual Transmission');
+    }
     if (bedLength.isNotEmpty) {
       final bedLabel = NaturalLanguageVehicleParser.formatBedLengthLabel(bedLength);
       if (bedLabel.isNotEmpty &&
@@ -3641,6 +3682,7 @@ class LocalScoutEngine {
         'dealerState': (vc['DealerLocatedAtState']?.toString() ?? '').trim(),
         'mileage': _asInt(vc['VehicleMileage']) ?? 0,
         'drivetrain': drivetrain,
+        'transmission': transmission,
         'engine': vc['VehicleEngine']?.toString() ?? '',
         'fuelType': vc['VehicleFuelType']?.toString() ?? '',
         'exteriorColor': vc['ExteriorColorLabel']?.toString() ?? '',
@@ -3764,6 +3806,7 @@ class LocalScoutEngine {
       'maxPrice': guest.maxPrice,
       'maxMileage': guest.maxMileage,
       'drivetrain': guest.drivetrain,
+      'transmission': guest.transmission,
       'exteriorColor': guest.exteriorColor,
       'features': guest.features,
       'notes': guest.notes,
@@ -3781,6 +3824,7 @@ class LocalScoutEngine {
     final targetCab = (spec['cabStyle']?.toString() ?? '').trim();
     final targetEngine = (spec['engineSpec']?.toString() ?? '').trim();
     final targetDt = (spec['drivetrain']?.toString() ?? 'Any').trim();
+    final targetTrans = (spec['transmission']?.toString() ?? 'Any').trim();
     final targetColor = (spec['exteriorColor']?.toString() ?? '').trim();
     final targetCondition = (spec['condition']?.toString() ?? 'Any').trim();
     final minYear = _asInt(spec['minYear']);
@@ -3850,6 +3894,15 @@ class LocalScoutEngine {
           targetDt != 'Any' &&
           !NaturalLanguageVehicleParser.doesVehicleMatchDrivetrain(
             targetDt,
+            v,
+          )) {
+        return false;
+      }
+
+      if (targetTrans.isNotEmpty &&
+          targetTrans != 'Any' &&
+          !NaturalLanguageVehicleParser.doesVehicleMatchTransmission(
+            targetTrans,
             v,
           )) {
         return false;
@@ -3926,6 +3979,7 @@ class LocalScoutEngine {
     final targetCab = (spec['cabStyle']?.toString() ?? '').trim();
     final targetEngine = (spec['engineSpec']?.toString() ?? '').trim();
     final targetDt = (spec['drivetrain']?.toString() ?? 'Any').trim();
+    final targetTrans = (spec['transmission']?.toString() ?? 'Any').trim();
     final targetColor = (spec['exteriorColor']?.toString() ?? '').trim();
     final maxPrice = _asDouble(spec['maxPrice']);
     final strictPackages =
@@ -3985,6 +4039,16 @@ class LocalScoutEngine {
         score += 4;
       } else if (vDt.isNotEmpty) {
         matched.add('$vDt Drivetrain');
+      }
+
+      final vTransClass =
+          NaturalLanguageVehicleParser.classifyVehicleTransmission(v);
+      if (targetTrans.isNotEmpty && targetTrans != 'Any') {
+        matched.add(
+            '${vTransClass.isNotEmpty ? vTransClass : targetTrans} Transmission');
+        score += 5;
+      } else if (vTransClass == 'Manual') {
+        matched.add('Manual Transmission');
       }
 
       if (targetMake.isNotEmpty && (v['make']?.toString() ?? '').isNotEmpty) {
@@ -4122,6 +4186,7 @@ class LocalScoutEngine {
                   'location': v['location'],
                   'mileage': v['mileage'],
                   'drivetrain': v['drivetrain'],
+                  'transmission': v['transmission'],
                   'exteriorColor': v['exteriorColor'],
                   'highlights': v['highlights'],
                   'comments': v['commentsSummary'],
@@ -4139,7 +4204,7 @@ class LocalScoutEngine {
                   'parts': [
                     {
                       'text':
-                          'Evaluate live prestonmotor.com vehicles against the guest\'s exact requirements (make, exact model, exact trim, doors, bedLength, cabStyle, drivetrain, exteriorColors — matching ANY listed color when multiple colors are chosen — and budget). Only include vehicles that satisfy every specified criterion. Return JSON with overallSummary and matches (array of {vin, matchScore, matchedFeatures, agentSummary}).'
+                          'Evaluate live prestonmotor.com vehicles against the guest\'s exact requirements (make, exact model, exact trim, doors, bedLength, cabStyle, drivetrain, transmission, exteriorColors — matching ANY listed color when multiple colors are chosen — and budget). Only include vehicles that satisfy every specified criterion. Return JSON with overallSummary and matches (array of {vin, matchScore, matchedFeatures, agentSummary}).'
                     }
                   ]
                 },
@@ -4159,6 +4224,7 @@ class LocalScoutEngine {
                             'bedLength': guest.bedLength,
                             'cabStyle': guest.cabStyle,
                             'drivetrain': guest.drivetrain,
+                            'transmission': guest.transmission,
                             'exteriorColor': guest.exteriorColor,
                             'exteriorColors': NaturalLanguageVehicleParser
                                 .parseExteriorColors(guest.exteriorColor),
@@ -5020,7 +5086,7 @@ class LocalScoutEngine {
               .whereType<Map>()
               .map(
                 (t) =>
-                    '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
+                    '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
               )
               .join(';;');
           final notes = (norm['clientNotes'] as List<dynamic>? ?? [])
@@ -5052,7 +5118,7 @@ class LocalScoutEngine {
         .whereType<Map>()
         .map(
           (t) =>
-              '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
+              '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
         )
         .join(';;');
     final notes = (g['clientNotes'] as List<dynamic>? ?? [])

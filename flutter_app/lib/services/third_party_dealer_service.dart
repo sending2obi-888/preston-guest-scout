@@ -627,6 +627,10 @@ class ThirdPartyDealerService {
       'dealerState': state,
       'mileage': _asInt(vc['VehicleMileage']) ?? 0,
       'drivetrain': drivetrain,
+      'transmission':
+          (vc['VehicleTransmission'] ?? vc['VehicleTrans'] ?? '')
+              .toString()
+              .trim(),
       'engine': vc['VehicleEngine']?.toString() ?? '',
       'fuelType': vc['VehicleFuelType']?.toString() ?? '',
       'exteriorColor': vc['ExteriorColorLabel']?.toString() ?? '',
@@ -722,6 +726,7 @@ class ThirdPartyDealerService {
       trim,
       bodyStyle,
       item['driveLine'] ?? '',
+      item['transmission'] ?? '',
       item['engine'] ?? '',
       item['doors'] ?? '',
       pkgText,
@@ -759,6 +764,7 @@ class ThirdPartyDealerService {
       'drivetrain': _normalizeDrivetrainString(
         '${item['driveLine'] ?? ''} $title'.toUpperCase(),
       ),
+      'transmission': (item['transmission']?.toString() ?? '').trim(),
       'engine': (item['engine']?.toString() ?? '').trim(),
       'exteriorColor': (item['exteriorColor']?.toString() ?? '').trim(),
       'interiorColor': (item['interiorColor']?.toString() ?? '').trim(),
@@ -892,6 +898,8 @@ class ThirdPartyDealerService {
         'location': dealerName,
         'mileage': 0,
         'drivetrain': _normalizeDrivetrainString(cleanText.toUpperCase()),
+        'transmission':
+            NaturalLanguageVehicleParser.extractTransmissionFromText(cleanText),
         'doors': NaturalLanguageVehicleParser.extractDoorsFromVehicle(
           {'VehicleName': title},
           fullCommentsClean: cleanText,
@@ -1056,6 +1064,12 @@ class ThirdPartyDealerService {
                 title)
             .toString()
             .toUpperCase();
+        final transRaw = (node['vehicleTransmission'] ??
+                node['transmission'] ??
+                node['VehicleTransmission'] ??
+                '')
+            .toString()
+            .trim();
         final desc =
             '$title ${node['description'] ?? ''} ${node['bodyType'] ?? ''}';
 
@@ -1086,6 +1100,7 @@ class ThirdPartyDealerService {
           'location': loc.trim().isNotEmpty ? loc.trim() : dealerName,
           'mileage': mileage,
           'drivetrain': _normalizeDrivetrainString(dtRaw),
+          'transmission': transRaw,
           'engine': (node['vehicleEngine'] is Map
                   ? (node['vehicleEngine'] as Map)['name']
                   : (node['engine'] ?? ''))
@@ -1155,6 +1170,7 @@ Return ONLY valid JSON (no markdown fences) with this exact structure:
       "price": 45995,
       "mileage": 12,
       "drivetrain": "4WD / AWD / FWD / RWD",
+      "transmission": "Automatic or Manual",
       "exteriorColor": "Exterior Color",
       "doors": "2-Door or 4-Door if known",
       "bedLength": "5.5 / 6.5 / 8.0 if pickup",
@@ -1246,6 +1262,7 @@ Only include real vehicles currently listed on `$cleanDomain`. If none are found
           'drivetrain': _normalizeDrivetrainString(
             (rawV['drivetrain']?.toString() ?? title).toUpperCase(),
           ),
+          'transmission': (rawV['transmission']?.toString() ?? '').trim(),
           'exteriorColor': (rawV['exteriorColor']?.toString() ?? '').trim(),
           'doors': (rawV['doors']?.toString() ?? '').trim(),
           'bedLength': (rawV['bedLength']?.toString() ?? '').trim(),
