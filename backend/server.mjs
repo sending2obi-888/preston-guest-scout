@@ -467,6 +467,22 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // List ALL guests bundled with their current matches (for Read-Only Share Link generation)
+    if (pathname === '/api/guests/with-matches' && req.method === 'GET') {
+      const guestRows = db
+        .prepare('SELECT * FROM guests ORDER BY created_at DESC')
+        .all();
+      const matchStmt = db.prepare(
+        'SELECT * FROM matches WHERE guest_id = ? ORDER BY match_score DESC, price ASC'
+      );
+      const items = guestRows.map((gRow) => {
+        const guest = mapGuestRow(gRow);
+        const matches = matchStmt.all(guest.id).map(mapMatchRow);
+        return { guest, matches };
+      });
+      return sendJson(res, 200, { ok: true, items });
+    }
+
     // Create new guest + trigger initial Gemini Agent search on prestonmotor.com + auto-save to Drive
     if (pathname === '/api/guests' && req.method === 'POST') {
       const body = await readJsonBody(req);

@@ -48,6 +48,7 @@ class CalendarService extends ChangeNotifier {
       return;
     }
 
+    await LocalScoutEngine.ensureInitialized();
     _channel.setMethodCallHandler(_handleNativeMethodCall);
 
     try {

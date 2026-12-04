@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../widgets/edit_client_contact_dialog.dart';
+import '../widgets/share_read_only_link_dialog.dart';
 
 class GuestListScreen extends StatefulWidget {
   final List<GuestProfile> guests;
@@ -28,6 +29,7 @@ class _GuestListScreenState extends State<GuestListScreen> {
   final _searchCtrl = TextEditingController();
   String _query = '';
   bool _isSearchingAll = false;
+  bool _isPreparingShareLink = false;
   final Set<String> _searchingGuestIds = {};
 
   @override
@@ -41,6 +43,34 @@ class _GuestListScreenState extends State<GuestListScreen> {
     final dt = DateTime.tryParse(iso)?.toLocal();
     if (dt == null) return iso;
     return DateFormat('MMM d • h:mm a').format(dt);
+  }
+
+  Future<void> _openShareReadOnlyListDialog(
+    List<GuestProfile> currentlyFiltered,
+  ) async {
+    if (_isPreparingShareLink) return;
+    setState(() => _isPreparingShareLink = true);
+    try {
+      final items = await ApiService.fetchAllGuestsWithMatches();
+      if (!mounted) return;
+      setState(() => _isPreparingShareLink = false);
+      final filteredIds = _query.trim().isNotEmpty
+          ? currentlyFiltered.map((g) => g.id).toSet()
+          : null;
+      await showDialog<void>(
+        context: context,
+        builder: (_) => ShareReadOnlyLinkDialog.forGuestList(
+          items: items,
+          filteredGuestIds: filteredIds,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isPreparingShareLink = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to prepare share link: $e')),
+      );
+    }
   }
 
   Future<void> _runAllSearches() async {
@@ -176,7 +206,24 @@ class _GuestListScreenState extends State<GuestListScreen> {
                   ),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 8,
                     children: [
+                      OutlinedButton.icon(
+                        key: const ValueKey('share_guest_list_readonly_button'),
+                        onPressed:
+                            (widget.guests.isEmpty || _isPreparingShareLink)
+                                ? null
+                                : () => _openShareReadOnlyListDialog(filtered),
+                        icon: _isPreparingShareLink
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.share_outlined, size: 18),
+                        label: const Text('Share Read-Only Link'),
+                      ),
                       FilledButton.tonalIcon(
                         onPressed: _isSearchingAll ? null : _runAllSearches,
                         icon: _isSearchingAll

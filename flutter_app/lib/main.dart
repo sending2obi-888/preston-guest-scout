@@ -7,6 +7,7 @@ import 'screens/guest_matches_screen.dart';
 import 'screens/home_intake_screen.dart';
 import 'screens/inventory_search_screen.dart';
 import 'screens/match_detail_screen.dart';
+import 'screens/read_only_shared_list_screen.dart';
 import 'screens/vin_recall_screen.dart';
 import 'screens/window_sticker_screen.dart';
 import 'services/api_service.dart';
@@ -14,6 +15,7 @@ import 'services/calendar_service.dart';
 import 'services/google_drive_sync_service.dart';
 import 'services/local_engine.dart';
 import 'services/match_notification_service.dart';
+import 'services/read_only_share_service.dart';
 import 'services/widget_sync_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/calendar_events_dialog.dart';
@@ -37,6 +39,7 @@ class PrestonGuestScoutApp extends StatefulWidget {
 class _PrestonGuestScoutAppState extends State<PrestonGuestScoutApp> {
   final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   ThemeMode _themeMode = ThemeMode.light;
+  ReadOnlySharedListPayload? _initialReadOnlyPayload;
 
   void _toggleTheme() {
     setState(() {
@@ -71,6 +74,12 @@ class _PrestonGuestScoutAppState extends State<PrestonGuestScoutApp> {
   @override
   void initState() {
     super.initState();
+    _initialReadOnlyPayload = ReadOnlyShareService.resolveInitialPayload();
+    if (_initialReadOnlyPayload != null) {
+      // Zero-login read-only view: do not initialize auth, notifications, or calendar prompts
+      return;
+    }
+
     WidgetSyncService.initialize(onSelectGuest: _navigateToGuestMatches);
     unawaited(
       MatchNotificationService.instance.initialize(
@@ -98,6 +107,36 @@ class _PrestonGuestScoutAppState extends State<PrestonGuestScoutApp> {
 
   @override
   Widget build(BuildContext context) {
+    final readOnlyPayload =
+        _initialReadOnlyPayload ?? ReadOnlyShareService.resolveInitialPayload();
+
+    if (readOnlyPayload != null) {
+      return MaterialApp(
+        navigatorKey: _navKey,
+        title: '${readOnlyPayload.title} • Read-Only',
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: _themeMode,
+        onGenerateInitialRoutes: (_) => [
+          MaterialPageRoute(
+            builder: (_) => ReadOnlySharedListScreen(
+              payload: readOnlyPayload,
+              themeMode: _themeMode,
+              onToggleTheme: _toggleTheme,
+            ),
+          ),
+        ],
+        onGenerateRoute: (_) => MaterialPageRoute(
+          builder: (_) => ReadOnlySharedListScreen(
+            payload: readOnlyPayload,
+            themeMode: _themeMode,
+            onToggleTheme: _toggleTheme,
+          ),
+        ),
+      );
+    }
+
     return MaterialApp(
       navigatorKey: _navKey,
       title: 'Preston Guest Scout • Gemini Inventory Agent',

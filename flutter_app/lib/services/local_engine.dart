@@ -10,6 +10,7 @@ import 'document_picker_service.dart';
 import 'match_notification_service.dart';
 import 'natural_language_parser.dart';
 import 'nhtsa_recall_service.dart';
+import 'read_only_share_service.dart';
 import 'third_party_dealer_service.dart';
 import 'web_local_store.dart';
 import 'widget_sync_service.dart';
@@ -1123,6 +1124,26 @@ class LocalScoutEngine {
         .toString()
         .compareTo((a['createdAt'] ?? '').toString()));
     return sorted.map(_hydrateGuest).toList();
+  }
+
+  static Future<List<({GuestProfile guest, List<VehicleMatch> matches})>>
+      getAllGuestsWithMatches() async {
+    await ensureInitialized();
+    final sorted = [..._guests]..sort((a, b) => (b['createdAt'] ?? '')
+        .toString()
+        .compareTo((a['createdAt'] ?? '').toString()));
+    final out = <({GuestProfile guest, List<VehicleMatch> matches})>[];
+    for (final raw in sorted) {
+      final gid = raw['id']?.toString() ?? '';
+      final guest = _hydrateGuest(raw);
+      final rawMatches = _matches
+          .where((m) => m['guestId']?.toString() == gid)
+          .map(VehicleMatch.fromJson)
+          .toList();
+      final qualified = filterMatchesForGuest(guest, rawMatches);
+      out.add((guest: guest, matches: qualified));
+    }
+    return out;
   }
 
   static Future<List<WidgetGuestEntry>> getRecentTenWidgetGuests() async {
@@ -6390,6 +6411,7 @@ class LocalScoutEngine {
     WindowStickerService.resetMocksAndCacheForTest();
     ThirdPartyDealerService.resetMocksForTest();
     NhtsaRecallService.resetMocksForTest();
+    ReadOnlyShareService.resetForTest();
     MatchNotificationService.instance.resetForTest();
     CalendarService.instance.resetForTest();
   }

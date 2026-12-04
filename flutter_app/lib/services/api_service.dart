@@ -276,6 +276,44 @@ class ApiService {
     );
   }
 
+  static Future<List<({GuestProfile guest, List<VehicleMatch> matches})>>
+      fetchAllGuestsWithMatches() async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.getAllGuestsWithMatches();
+    }
+    final res = await http.get(
+      Uri.parse('$baseUrl/api/guests/with-matches'),
+      headers: _headers(),
+    );
+    if (res.statusCode != 200) {
+      final guests = await fetchAllGuests();
+      final out = <({GuestProfile guest, List<VehicleMatch> matches})>[];
+      for (final g in guests) {
+        try {
+          out.add(await fetchGuestWithMatches(g.id));
+        } catch (_) {
+          out.add((guest: g, matches: const <VehicleMatch>[]));
+        }
+      }
+      return out;
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final rawItems = data['items'] as List<dynamic>? ?? const [];
+    return rawItems.whereType<Map>().map((raw) {
+      final map = Map<String, dynamic>.from(raw);
+      return (
+        guest: GuestProfile.fromJson(
+          Map<String, dynamic>.from(map['guest'] as Map),
+        ),
+        matches: (map['matches'] as List<dynamic>? ?? const [])
+            .whereType<Map>()
+            .map((e) => VehicleMatch.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+    }).toList();
+  }
+
   static Future<
           ({GuestProfile guest, List<VehicleMatch> matches, VehicleMatch match})>
       setMatchSelectedCandidate({

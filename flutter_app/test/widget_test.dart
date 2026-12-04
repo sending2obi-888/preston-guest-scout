@@ -9,6 +9,7 @@ import 'package:preston_guest_scout/screens/guest_list_screen.dart';
 import 'package:preston_guest_scout/screens/guest_matches_screen.dart';
 import 'package:preston_guest_scout/screens/home_intake_screen.dart';
 import 'package:preston_guest_scout/screens/match_detail_screen.dart';
+import 'package:preston_guest_scout/screens/read_only_shared_list_screen.dart';
 import 'package:preston_guest_scout/screens/vin_recall_screen.dart';
 import 'package:preston_guest_scout/screens/window_sticker_screen.dart';
 import 'package:preston_guest_scout/services/api_service.dart';
@@ -20,6 +21,7 @@ import 'package:preston_guest_scout/services/local_engine.dart';
 import 'package:preston_guest_scout/services/match_notification_service.dart';
 import 'package:preston_guest_scout/services/natural_language_parser.dart';
 import 'package:preston_guest_scout/services/nhtsa_recall_service.dart';
+import 'package:preston_guest_scout/services/read_only_share_service.dart';
 import 'package:preston_guest_scout/services/third_party_dealer_service.dart';
 import 'package:preston_guest_scout/services/window_sticker_service.dart';
 import 'package:preston_guest_scout/widgets/calendar_events_dialog.dart';
@@ -7026,7 +7028,334 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  test(
+      'ReadOnlyShareService encodes and decodes compact zero-login URLs with privacy toggles and Marked Vehicles scope',
+      () {
+    const sampleGuest = GuestProfile(
+      id: 'g-share-1',
+      name: 'Rhonda Vanvorst',
+      phone: '(302) 555-0148',
+      email: 'rhonda@example.com',
+      condition: 'Pre-Owned',
+      minYear: 2022,
+      maxYear: 2024,
+      make: 'Lincoln',
+      model: 'Nautilus',
+      trim: 'Reserve II',
+      drivetrain: 'AWD',
+      transmission: 'Automatic',
+      maxPrice: 42000,
+      notes: 'Internal target note: prefers Vista Roof',
+      clientNotes: [
+        GuestNote(
+          id: 'n-1',
+          text: 'Spoke on Tuesday — ready to test drive Saturday.',
+          createdAt: '2026-12-02T14:00:00Z',
+        ),
+      ],
+      createdAt: '2026-12-01T12:00:00Z',
+    );
+
+    const sampleMatches = <VehicleMatch>[
+      VehicleMatch(
+        id: 'm-1',
+        guestId: 'g-share-1',
+        vin: '5LMPJ8K40TJ088101',
+        stockNumber: 'L26042',
+        title: '2024 Lincoln Nautilus Reserve II',
+        year: 2024,
+        make: 'Lincoln',
+        model: 'Nautilus',
+        trim: 'Reserve II',
+        condition: 'Certified Pre-Owned',
+        price: 39850,
+        msrp: 44900,
+        location: 'Preston Lincoln',
+        mileage: 14200,
+        drivetrain: 'AWD',
+        transmission: 'Automatic',
+        exteriorColor: 'Infinite Black',
+        listingUrl: 'https://www.prestonmotor.com/certified/Lincoln/5LMPJ8K40TJ088101.htm',
+        foundAt: '2026-12-02T14:00:00Z',
+        lastSeenAt: '2026-12-02T14:00:00Z',
+        isSelectedCandidate: true,
+      ),
+      VehicleMatch(
+        id: 'm-2',
+        guestId: 'g-share-1',
+        vin: '5LMPJ8K49RJ044220',
+        stockNumber: 'L25911',
+        title: '2023 Lincoln Nautilus Reserve I',
+        year: 2023,
+        make: 'Lincoln',
+        model: 'Nautilus',
+        trim: 'Reserve I',
+        condition: 'Pre-Owned',
+        price: 36400,
+        location: 'Boulevard Ford Lincoln of Millsboro',
+        mileage: 24100,
+        drivetrain: 'AWD',
+        transmission: 'Automatic',
+        listingUrl: 'https://www.prestonmotor.com/used/Lincoln/5LMPJ8K49RJ044220.htm',
+        foundAt: '2026-12-02T14:00:00Z',
+        lastSeenAt: '2026-12-02T14:00:00Z',
+        isSelectedCandidate: false,
+      ),
+    ];
+
+    // 1. Privacy OFF: strips phone, email, target notes, and client notes
+    final privatePayload = ReadOnlyShareService.buildGuestListPayload(
+      items: [(guest: sampleGuest, matches: sampleMatches)],
+      includeContactInfo: false,
+      includeNotes: false,
+    );
+    final privateUrl = ReadOnlyShareService.buildPublicReadOnlyUrl(privatePayload);
+    expect(privateUrl, startsWith(ReadOnlyShareService.publicWebAppBaseUrl));
+    expect(privateUrl.contains('555-0148'), isFalse);
+    expect(privateUrl.contains('rhonda@example.com'), isFalse);
+
+    final decodedPrivate = ReadOnlyShareService.decodeTokenToPayload(privateUrl);
+    expect(decodedPrivate, isNotNull);
+    expect(decodedPrivate!.mode, 'guest_list');
+    expect(decodedPrivate.includeContactInfo, isFalse);
+    expect(decodedPrivate.includeNotes, isFalse);
+    expect(decodedPrivate.guests.single.name, 'Rhonda Vanvorst');
+    expect(decodedPrivate.guests.single.phone, isEmpty);
+    expect(decodedPrivate.guests.single.email, isEmpty);
+    expect(decodedPrivate.guests.single.notes, isEmpty);
+    expect(decodedPrivate.guests.single.targets.single.notes, isEmpty);
+    expect(decodedPrivate.guests.single.vehicles.length, 2);
+    // Relative prestonmotor.com URL restored cleanly
+    expect(
+      decodedPrivate.guests.single.vehicles.first.listingUrl,
+      'https://www.prestonmotor.com/certified/Lincoln/5LMPJ8K40TJ088101.htm',
+    );
+
+    // 2. Single Guest Marked-Only + Contact & Notes ON + #readonly= fragment support
+    final markedPayload = ReadOnlyShareService.buildSingleGuestPayload(
+      guest: sampleGuest,
+      matches: sampleMatches,
+      includeContactInfo: true,
+      includeNotes: true,
+      markedOnly: true,
+    );
+    final token = ReadOnlyShareService.encodePayloadToToken(markedPayload);
+    final hashUrl = '${ReadOnlyShareService.publicWebAppBaseUrl}#readonly=$token';
+    final decodedMarked = ReadOnlyShareService.decodeTokenToPayload(hashUrl);
+    expect(decodedMarked, isNotNull);
+    expect(decodedMarked!.isSingleGuest, isTrue);
+    expect(decodedMarked.markedOnly, isTrue);
+    expect(decodedMarked.includeContactInfo, isTrue);
+    expect(decodedMarked.includeNotes, isTrue);
+    expect(decodedMarked.guests.single.phone, '(302) 555-0148');
+    expect(decodedMarked.guests.single.email, 'rhonda@example.com');
+    expect(decodedMarked.guests.single.notes.single.text,
+        contains('ready to test drive Saturday'));
+    expect(decodedMarked.guests.single.vehicles.length, 1);
+    expect(decodedMarked.guests.single.vehicles.single.vin, '5LMPJ8K40TJ088101');
+  });
+
+  testWidgets(
+      'Share Read-Only Link works on Monitored Guests list and Guest Vehicle Matches page, supports privacy toggles, and opens ReadOnlySharedListScreen with zero login required',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String? lastClipboardText;
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map?;
+          lastClipboardText = args?['text']?.toString();
+          return null;
+        }
+        if (call.method == 'Clipboard.getData') {
+          return <String, dynamic>{'text': lastClipboardText ?? ''};
+        }
+        return null;
+      },
+    );
+
+    final seededStore = jsonEncode({
+      'guests': [
+        {
+          'id': 'g-ro-1',
+          'name': 'Devon Brooks',
+          'phone': '(410) 555-0192',
+          'email': 'dbrooks@example.com',
+          'condition': 'New',
+          'make': 'Ford',
+          'model': 'Bronco',
+          'trim': 'Big Bend',
+          'drivetrain': '4WD',
+          'transmission': 'Manual',
+          'clientNotes': [
+            {
+              'id': 'cn-1',
+              'text': 'Wants 7-speed manual crawler gear.',
+              'createdAt': '2026-12-03T15:00:00Z',
+            },
+          ],
+          'active': true,
+          'createdAt': '2026-12-03T14:00:00Z',
+        },
+      ],
+      'matches': [
+        {
+          'id': 'm-ro-1',
+          'guestId': 'g-ro-1',
+          'vin': '1FMDE5AH4SLA70001',
+          'stockNumber': 'F26501',
+          'title': '2025 Ford Bronco Big Bend',
+          'year': 2025,
+          'make': 'Ford',
+          'model': 'Bronco',
+          'trim': 'Big Bend',
+          'condition': 'New',
+          'price': 42990.0,
+          'location': 'Preston Ford of Denton',
+          'drivetrain': '4WD',
+          'transmission': '7-Speed Manual',
+          'foundAt': '2026-12-03T14:05:00Z',
+          'lastSeenAt': '2026-12-03T14:05:00Z',
+          'isSelectedCandidate': true,
+        },
+        {
+          'id': 'm-ro-2',
+          'guestId': 'g-ro-1',
+          'vin': '1FMDE5AH6SLA70002',
+          'stockNumber': 'F26502',
+          'title': '2025 Ford Bronco Big Bend Sasquatch',
+          'year': 2025,
+          'make': 'Ford',
+          'model': 'Bronco',
+          'trim': 'Big Bend',
+          'condition': 'New',
+          'price': 47850.0,
+          'location': 'Boulevard Ford of Georgetown',
+          'drivetrain': '4WD',
+          'transmission': '7-Speed Manual',
+          'foundAt': '2026-12-03T14:05:00Z',
+          'lastSeenAt': '2026-12-03T14:05:00Z',
+          'isSelectedCandidate': false,
+        },
+      ],
+      'settings': {'calendarPromptDismissed': true},
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return seededStore;
+        return true;
+      },
+    );
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((_) async => null);
+
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 900);
+
+    // 1. Open Monitored Guests list & share read-only guest list link (privacy OFF by default)
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Monitored Guests'));
+    await tester.pumpAndSettle();
+
+    final shareListBtn =
+        find.byKey(const ValueKey('share_guest_list_readonly_button'));
+    expect(shareListBtn, findsOneWidget);
+    await tester.tap(shareListBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('no Google login or account required'),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('copy_readonly_link_button')));
+    await tester.pumpAndSettle();
+    expect(lastClipboardText, isNotNull);
+    final guestListReadOnlyUrl = lastClipboardText!;
+    expect(guestListReadOnlyUrl, contains('readonly=z1_'));
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    // 2. Open Devon Brooks's Vehicle Matches page & share Marked Vehicles Only with Contact + Notes toggled ON
+    await tester.tap(find.text('Devon Brooks'));
+    await tester.pumpAndSettle();
+
+    final shareMatchesBtn =
+        find.byKey(const ValueKey('share_guest_matches_readonly_button'));
+    expect(shareMatchesBtn, findsOneWidget);
+    await tester.tap(shareMatchesBtn);
+    await tester.pumpAndSettle();
+
+    // Switch scope to Marked Vehicles Only (1) and enable Contact Info + Client Notes
+    await tester.tap(find.byKey(const ValueKey('share_scope_marked_only')));
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('share_toggle_include_contact')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('share_toggle_include_notes')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('copy_readonly_link_button')));
+    await tester.pumpAndSettle();
+    final markedSingleGuestUrl = lastClipboardText!;
+    expect(markedSingleGuestUrl, isNot(equals(guestListReadOnlyUrl)));
+
+    // 3. Simulate an unauthenticated recipient opening the Monitored Guests read-only URL (privacy OFF)
+    ReadOnlyShareService.testInitialReadOnlyUrlOrToken = guestListReadOnlyUrl;
+    await tester.pumpWidget(
+      const PrestonGuestScoutApp(key: ValueKey('recipient_list_view')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ReadOnlySharedListScreen), findsOneWidget);
+    expect(
+      find.text('Read-Only Shared List • No Login Required'),
+      findsOneWidget,
+    );
+    // Zero login / edit buttons shown
+    expect(find.text('Sign in with Google'), findsNothing);
+    expect(find.text('Sign in'), findsNothing);
+    expect(find.text('Add Guest'), findsNothing);
+    // Guest & matched vehicles visible, while private phone/email/notes are hidden
+    expect(find.text('Devon Brooks'), findsOneWidget);
+    expect(find.text('2025 Ford Bronco Big Bend'), findsOneWidget);
+    expect(find.text('(410) 555-0192'), findsNothing);
+    expect(find.textContaining('Wants 7-speed manual crawler gear'), findsNothing);
+
+    // 4. Simulate opening the Single Guest Marked-Only URL (with Contact + Notes toggled ON)
+    ReadOnlyShareService.testInitialReadOnlyUrlOrToken = markedSingleGuestUrl;
+    await tester.pumpWidget(
+      const PrestonGuestScoutApp(key: ValueKey('recipient_marked_view')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Devon Brooks • Marked Vehicles'), findsOneWidget);
+    expect(find.text('(410) 555-0192'), findsOneWidget);
+    expect(find.text('dbrooks@example.com'), findsOneWidget);
+    expect(find.textContaining('Wants 7-speed manual crawler gear'), findsOneWidget);
+    // Marked vehicle included, unmarked vehicle excluded
+    expect(find.text('2025 Ford Bronco Big Bend'), findsOneWidget);
+    expect(find.text('2025 Ford Bronco Big Bend Sasquatch'), findsNothing);
+
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
 }
+
 
 
 

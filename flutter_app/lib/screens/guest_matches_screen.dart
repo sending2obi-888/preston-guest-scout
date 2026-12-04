@@ -9,6 +9,7 @@ import '../services/natural_language_parser.dart';
 import '../widgets/add_vehicle_criteria_dialog.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/edit_client_contact_dialog.dart';
+import '../widgets/share_read_only_link_dialog.dart';
 import '../widgets/third_party_matches_overlay.dart';
 
 class GuestMatchesScreen extends StatefulWidget {
@@ -719,6 +720,19 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     return filtered;
   }
 
+  Future<void> _openShareReadOnlyDialog({bool markedOnly = false}) async {
+    final g = _guest;
+    if (g == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ShareReadOnlyLinkDialog.forSingleGuest(
+        guest: g,
+        matches: _matches,
+        initialMarkedOnly: markedOnly || _onlySelectedCandidates,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -736,45 +750,66 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
             ? '${_guest!.name} • Vehicle Matches'
             : 'Guest Vehicle Matches'),
         actions: [
-          if (_guest != null) ...[
-            IconButton(
-              key: const ValueKey('appbar_edit_contact_button'),
-              tooltip: 'Edit Client Contact Info',
-              onPressed: _openEditContactDialog,
-              icon: const Icon(Icons.contact_phone_outlined),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: OutlinedButton.icon(
-                key: const ValueKey('appbar_edit_search_button'),
-                onPressed: _searchingNow ? null : () => _openEditVehicleDialog(),
-                icon: const Icon(Icons.edit_outlined, size: 17),
-                label: const Text('Edit Search'),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_guest != null) ...[
+                    IconButton(
+                      key: const ValueKey(
+                        'share_guest_matches_readonly_button',
+                      ),
+                      tooltip: 'Share Read-Only Link',
+                      onPressed: () => _openShareReadOnlyDialog(),
+                      icon: const Icon(Icons.share_outlined),
+                    ),
+                    IconButton(
+                      key: const ValueKey('appbar_edit_contact_button'),
+                      tooltip: 'Edit Client Contact Info',
+                      onPressed: _openEditContactDialog,
+                      icon: const Icon(Icons.contact_phone_outlined),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('appbar_edit_search_button'),
+                        onPressed: _searchingNow
+                            ? null
+                            : () => _openEditVehicleDialog(),
+                        icon: const Icon(Icons.edit_outlined, size: 17),
+                        label: const Text('Edit Search'),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: OutlinedButton.icon(
+                        onPressed: _searchingNow ? null : _openAddVehicleDialog,
+                        icon: const Icon(Icons.add_road_rounded, size: 18),
+                        label: const Text('Add Vehicle'),
+                      ),
+                    ),
+                  ],
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: FilledButton.tonalIcon(
+                      onPressed: _searchingNow ? null : _runLiveGeminiSearch,
+                      icon: _searchingNow
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.auto_awesome, size: 18),
+                      label: Text(_searchingNow
+                          ? 'Searching All Pages...'
+                          : 'Search Now'),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: OutlinedButton.icon(
-                onPressed: _searchingNow ? null : _openAddVehicleDialog,
-                icon: const Icon(Icons.add_road_rounded, size: 18),
-                label: const Text('Add Vehicle'),
-              ),
-            ),
-          ],
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.tonalIcon(
-              onPressed: _searchingNow ? null : _runLiveGeminiSearch,
-              icon: _searchingNow
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.auto_awesome, size: 18),
-              label: Text(_searchingNow
-                  ? 'Searching All Pages...'
-                  : 'Search Now'),
             ),
           ),
         ],
@@ -1294,14 +1329,30 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                           ),
                         ),
                       )
-                    : ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 340),
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: markedMatches.length,
-                          separatorBuilder: (_, _) =>
-                              const Divider(height: 16),
-                          itemBuilder: (context, idx) {
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton.icon(
+                              key: const ValueKey(
+                                'share_marked_vehicles_readonly_button',
+                              ),
+                              onPressed: () =>
+                                  _openShareReadOnlyDialog(markedOnly: true),
+                              icon: const Icon(Icons.share_outlined, size: 17),
+                              label: const Text('Share Marked List (Read-Only)'),
+                            ),
+                          ),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 320),
+                            child: ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: markedMatches.length,
+                              separatorBuilder: (_, _) =>
+                                  const Divider(height: 16),
+                              itemBuilder: (context, idx) {
                             final m = markedMatches[idx];
                             final key = m.vin.isNotEmpty ? m.vin : m.id;
                             final isToggling =
@@ -1442,8 +1493,10 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                                 ),
                               ),
                             );
-                          },
-                        ),
+                              },
+                            ),
+                          ),
+                        ],
                       ),
               ),
             ],
