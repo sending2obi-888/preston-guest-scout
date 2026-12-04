@@ -6750,7 +6750,284 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  test(
+      'LocalScoutEngine.lookupInventoryByVinOrStock matches full VIN, partial last-8 VIN, and Stock Number across Preston inventory and external dealer websites',
+      () async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, (call) async {
+      if (call.method == 'readLocalStore') {
+        return jsonEncode({
+          'guests': [],
+          'matches': [],
+          'settings': {'calendarPromptDismissed': true},
+        });
+      }
+      return true;
+    });
+
+    final mockPrestonCatalog = <Map<String, dynamic>>[
+      {
+        'vin': 'KMHLL4DG3TU311479',
+        'stockNumber': 'H261095',
+        'title': '2026 Hyundai Elantra SE',
+        'year': 2026,
+        'make': 'Hyundai',
+        'model': 'Elantra',
+        'trim': 'SE',
+        'condition': 'New',
+        'price': 23490.0,
+        'msrp': 24890.0,
+        'location': 'Preston Hyundai of Hurlock',
+        'drivetrain': 'FWD',
+        'transmission': 'Automatic',
+        'exteriorColor': 'Fluid Metal',
+      },
+      {
+        'vin': '5LMPJ8K40TJ088101',
+        'stockNumber': 'L26042',
+        'title': '2026 Lincoln Nautilus Reserve',
+        'year': 2026,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve II',
+        'condition': 'New',
+        'price': 64250.0,
+        'location': 'Preston Lincoln',
+        'drivetrain': 'AWD',
+        'transmission': 'Automatic',
+      },
+    ];
+    LocalScoutEngine.setMockPrestonCatalogForTest(mockPrestonCatalog);
+
+    // 1. Exact 17-character VIN on Preston
+    final byVin = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      query: 'KMHLL4DG3TU311479',
+    );
+    expect(byVin.isExternalDealer, isFalse);
+    expect(byVin.dealershipName, 'Preston Automotive Group');
+    expect(byVin.queryType, 'vin');
+    expect(byVin.vehicles.length, 1);
+    expect(byVin.vehicles.single.stockNumber, 'H261095');
+
+    // 2. Last-8 partial VIN suffix on Preston
+    final bySuffix = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      query: 'TU311479',
+    );
+    expect(bySuffix.vehicles.length, 1);
+    expect(bySuffix.vehicles.single.vin, 'KMHLL4DG3TU311479');
+
+    // 3. Stock Number with "# / Stock #" prefix and lowercase on Preston
+    final byStock = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      query: 'Stock #h26-1095',
+    );
+    expect(byStock.queryType, 'stock');
+    expect(byStock.vehicles.length, 1);
+    expect(byStock.vehicles.single.vin, 'KMHLL4DG3TU311479');
+
+    // 4. Non-existent Stock Number on Preston -> 0 results
+    final miss = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      query: 'NOPE9999',
+    );
+    expect(miss.vehicles, isEmpty);
+
+    // 5. External dealer lookup via dealerWebsiteUrl modifier
+    ThirdPartyDealerService.mockInventoryFetcher = (url, guest) async {
+      return (
+        dealershipName: 'Koons Ford of Annapolis',
+        vehicles: <Map<String, dynamic>>[
+          {
+            'vin': '1FT8W2BM6VED11696',
+            'stockNumber': 'KF7788',
+            'title': '2026 Ford F-250 XL SuperCab',
+            'year': 2026,
+            'make': 'Ford',
+            'model': 'F-250',
+            'trim': 'XL',
+            'condition': 'New',
+            'price': 54210.0,
+            'location': 'Koons Ford of Annapolis',
+            'drivetrain': '4WD',
+            'transmission': 'Automatic',
+          },
+          {
+            'vin': '1FTFW3L87SFA10001',
+            'stockNumber': 'KF1001',
+            'title': '2025 Ford F-150 XLT',
+            'year': 2025,
+            'make': 'Ford',
+            'model': 'F-150',
+            'trim': 'XLT',
+            'condition': 'New',
+            'price': 49900.0,
+            'location': 'Koons Ford of Annapolis',
+          },
+        ],
+      );
+    };
+
+    final extByStock = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      query: '#KF7788',
+      dealerWebsiteUrl: 'koonsford.com',
+    );
+    expect(extByStock.isExternalDealer, isTrue);
+    expect(extByStock.dealershipName, 'Koons Ford of Annapolis');
+    expect(extByStock.websiteHostLabel, 'koonsford.com');
+    expect(extByStock.vehicles.length, 1);
+    expect(extByStock.vehicles.single.vin, '1FT8W2BM6VED11696');
+
+    LocalScoutEngine.resetForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  testWidgets(
+      'MainShellScreen exposes Page 5 (Inventory Search) and searches Preston inventory or a different dealer website via modifier button',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') return true;
+        return true;
+      },
+    );
+
+    LocalScoutEngine.setMockPrestonCatalogForTest(<Map<String, dynamic>>[
+      {
+        'vin': 'KMHLL4DG3TU311479',
+        'stockNumber': 'H261095',
+        'title': '2026 Hyundai Elantra SE',
+        'year': 2026,
+        'make': 'Hyundai',
+        'model': 'Elantra',
+        'trim': 'SE',
+        'condition': 'New',
+        'price': 23490.0,
+        'msrp': 24890.0,
+        'location': 'Preston Hyundai of Hurlock',
+        'drivetrain': 'FWD',
+        'transmission': 'Automatic',
+        'exteriorColor': 'Fluid Metal',
+      },
+    ]);
+
+    ThirdPartyDealerService.mockInventoryFetcher = (url, guest) async {
+      return (
+        dealershipName: 'Sheehy Lincoln of Gaithersburg',
+        vehicles: <Map<String, dynamic>>[
+          {
+            'vin': '5LMPJ8K40TJ088101',
+            'stockNumber': 'H261095',
+            'title': '2026 Lincoln Nautilus Reserve II',
+            'year': 2026,
+            'make': 'Lincoln',
+            'model': 'Nautilus',
+            'trim': 'Reserve II',
+            'condition': 'New',
+            'price': 65995.0,
+            'location': 'Sheehy Lincoln of Gaithersburg',
+            'drivetrain': 'AWD',
+            'transmission': 'Automatic',
+            'exteriorColor': 'Diamond Red',
+          },
+        ],
+      );
+    };
+
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    // First verify mobile 390x844 bottom NavigationBar renders all 5 tabs cleanly with zero overflow
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Inventory Search'), findsOneWidget);
+    await tester.tap(find.text('Inventory Search'));
+    await tester.pumpAndSettle();
+    expect(find.text('Simple Inventory Search'), findsOneWidget);
+
+    // Switch to wide desktop/Googlebook layout and run full Preston + Modifier workflow
+    tester.view.physicalSize = const Size(1180, 860);
+    await tester.pumpAndSettle();
+
+    final queryField =
+        find.byKey(const ValueKey('inventory_search_query_input'));
+    final modifierBtn =
+        find.byKey(const ValueKey('other_dealer_modifier_button'));
+    final submitBtn =
+        find.byKey(const ValueKey('inventory_search_submit_button'));
+
+    expect(queryField, findsOneWidget);
+    expect(modifierBtn, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('other_dealer_website_input')),
+      findsNothing,
+    );
+    expect(find.text("Search Preston's Inventory"), findsOneWidget);
+
+    // 1. Search Preston's inventory by Stock Number H261095
+    await tester.enterText(queryField, 'H261095');
+    await tester.pumpAndSettle();
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('inventory_result_card_KMHLL4DG3TU311479')),
+      findsOneWidget,
+    );
+    expect(find.text('2026 Hyundai Elantra SE'), findsOneWidget);
+    expect(find.text('Preston Hyundai of Hurlock'), findsOneWidget);
+
+    // 2. Select the "Search Different Dealer Website" modifier button & search same Stock # on Sheehy Lincoln
+    await tester.tap(modifierBtn);
+    await tester.pumpAndSettle();
+
+    final dealerUrlField =
+        find.byKey(const ValueKey('other_dealer_website_input'));
+    expect(dealerUrlField, findsOneWidget);
+    expect(find.text('Search Dealer Website'), findsOneWidget);
+
+    await tester.enterText(dealerUrlField, 'sheehylincoln.com');
+    await tester.pumpAndSettle();
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('inventory_result_card_5LMPJ8K40TJ088101')),
+      findsOneWidget,
+    );
+    expect(find.text('2026 Lincoln Nautilus Reserve II'), findsOneWidget);
+    expect(find.text('Sheehy Lincoln of Gaithersburg'), findsOneWidget);
+
+    // 3. Unselect modifier button -> hides external URL field & switches back to Preston's Inventory
+    await tester.tap(modifierBtn);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('other_dealer_website_input')),
+      findsNothing,
+    );
+    expect(find.text("Search Preston's Inventory"), findsOneWidget);
+
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
+
 
 
 

@@ -12,7 +12,10 @@ import {
   mapNotificationRow,
   formatVehicleTargetLabel,
 } from './db.mjs';
-import { normalizeGuestSpecs } from './preston_scraper.mjs';
+import {
+  normalizeGuestSpecs,
+  lookupPrestonVehicleByVinOrStock,
+} from './preston_scraper.mjs';
 import {
   queryAndSyncWithGoogleDrive,
   scheduleAutoSaveToGoogleDrive,
@@ -53,7 +56,10 @@ import {
   getStickerPullCredentials,
   updateStickerPullCredentials,
 } from './window_sticker_service.mjs';
-import { searchThirdPartyDealershipForGuest } from './third_party_scraper.mjs';
+import {
+  searchThirdPartyDealershipForGuest,
+  lookupThirdPartyVehicleByVinOrStock,
+} from './third_party_scraper.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_BUILD_DIR = path.resolve(__dirname, '../flutter_app/build/web');
@@ -1576,6 +1582,42 @@ const server = http.createServer(async (req, res) => {
         });
       }
     }
+
+    // Simple Inventory Search by VIN or Stock Number (Preston by default, or external dealership URL modifier)
+    if (
+      pathname === '/api/inventory-lookup' &&
+      (req.method === 'POST' || req.method === 'GET')
+    ) {
+      const body = req.method === 'POST' ? await readJsonBody(req) : {};
+      const query = String(
+        body.query ||
+          body.q ||
+          parsedUrl.searchParams.get('query') ||
+          parsedUrl.searchParams.get('q') ||
+          ''
+      ).trim();
+      const websiteUrl = String(
+        body.websiteUrl ||
+          body.dealerWebsiteUrl ||
+          parsedUrl.searchParams.get('websiteUrl') ||
+          ''
+      ).trim();
+      try {
+        const result = websiteUrl
+          ? await lookupThirdPartyVehicleByVinOrStock({
+              rawQuery: query,
+              rawWebsiteUrl: websiteUrl,
+            })
+          : await lookupPrestonVehicleByVinOrStock(query);
+        return sendJson(res, 200, { ok: true, result, ...result });
+      } catch (err) {
+        const code = Number(err.statusCode) || 500;
+        return sendJson(res, code, {
+          error: err.message || 'Unable to search inventory by VIN or Stock Number.',
+        });
+      }
+    }
+
 
     // Upload a guest/vehicle document & find closest equivalent vehicles across entire prestonmotor.com inventory
     if (pathname === '/api/intake/document-equivalents' && req.method === 'POST') {

@@ -868,3 +868,252 @@ export async function searchThirdPartyDealershipForGuest({
     summary,
   };
 }
+
+export async function lookupThirdPartyVehicleByVinOrStock({
+  rawQuery,
+  rawWebsiteUrl,
+}) {
+  const {
+    normalizeInventoryLookupQuery,
+    matchTypeForVehicleLookup,
+    formatLookupVehicleMatch,
+  } = await import('./preston_scraper.mjs');
+
+  const norm = normalizeDealershipWebsiteUrl(rawWebsiteUrl);
+  const q = normalizeInventoryLookupQuery(rawQuery);
+  const nowIso = new Date().toISOString();
+
+  let resolvedType = q.queryType === 'vin' ? 'vin' : 'stock';
+  const collected = new Map();
+  let detectedDealerName = '';
+  let scannedCount = 0;
+
+  const mergeCandidate = (rawItem) => {
+    if (!rawItem) return;
+    const item = upgradeLincolnVehicleTrimAndTitle(rawItem);
+    const vin = String(item.vin || '').trim().toUpperCase();
+    const stock = String(item.stockNumber || '').trim().toUpperCase();
+    const key = vin || (stock ? `STK:${stock}` : String(item.listingUrl || ''));
+    if (!key) return;
+    scannedCount += 1;
+    const prev = collected.get(key);
+    if (
+      !prev ||
+      (prev.price == null && item.price != null) ||
+      (!prev.stockNumber && stock)
+    ) {
+      collected.set(key, item);
+    }
+    if (!detectedDealerName && item.location && item.location !== norm.fallbackDealerName) {
+      detectedDealerName = item.location;
+    }
+  };
+
+  const filterStrict = () => {
+    const out = [];
+    const seen = new Set();
+    for (const item of collected.values()) {
+      const mType = matchTypeForVehicleLookup({
+        vin: item.vin,
+        stockNumber: item.stockNumber,
+        cleanAlnum: q.cleanAlnum,
+      });
+      if (!mType) continue;
+      resolvedType = mType;
+      const k = String(item.vin || item.stockNumber || item.title || '').toUpperCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  const hasCustomPath = norm.entryPathname && norm.entryPathname !== '/';
+  const probeUrls = [
+    ...(hasCustomPath ? [norm.entryUrl] : []),
+    `${norm.baseOrigin}/searchnew.aspx`,
+    `${norm.baseOrigin}/searchused.aspx`,
+    ...(!hasCustomPath ? [norm.baseOrigin] : []),
+  ].slice(0, 3);
+
+  const htmls = await Promise.all(probeUrls.map((u) => fetchTextSafe(u)));
+  const dealerOnConfigs = [];
+  for (const html of htmls) {
+    if (!html) continue;
+    if (!detectedDealerName) {
+      detectedDealerName = extractDealerNameFromHtml(html);
+    }
+    const dlronMatch = html.match(/id=["']dlron-srp-model["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (dlronMatch?.[1]) {
+      try {
+        const cfg = JSON.parse(dlronMatch[1].trim());
+        if (cfg?.DealerId && cfg?.PageId) {
+          if (
+            !dealerOnConfigs.some(
+              (c) => c.dealerId === cfg.DealerId && c.pageId === cfg.PageId
+            )
+          ) {
+            dealerOnConfigs.push({ dealerId: cfg.DealerId, pageId: cfg.PageId });
+          }
+          if (!detectedDealerName && cfg.DealerName) {
+            detectedDealerName = String(cfg.DealerName).trim();
+          }
+        }
+      } catch {}
+    }
+    for (const v of extractStructuredVehiclesFromHtml(
+      html,
+      norm.baseOrigin,
+      detectedDealerName || norm.fallbackDealerName
+    )) {
+      mergeCandidate(v);
+    }
+  }
+
+  if (dealerOnConfigs.length > 0) {
+    const paramSets = [
+      ...(q.queryType === 'vin' ? [{ Vin: q.cleanAlnum }] : []),
+      { Stock: q.cleanQuery },
+      { q: q.cleanQuery },
+    ];
+    const reqs = [];
+    for (const cfg of dealerOnConfigs) {
+      for (const extra of paramSets) {
+        const qs = new URLSearchParams({
+          host: norm.host,
+          displayCardsShown: '48',
+          pn: '1',
+          ...extra,
+        });
+        reqs.push(
+          fetchTextSafe(
+            `${norm.baseOrigin}/api/vhcliaa/vehicle-pages/cosmos/srp/vehicles/${cfg.dealerId}/${cfg.pageId}?${qs}`
+          )
+        );
+      }
+    }
+    const responses = await Promise.all(reqs);
+    for (const body of responses) {
+      if (!body) continue;
+      try {
+        const data = JSON.parse(body);
+        const cards = data?.DisplayCards || [];
+        for (const c of cards) {
+          if (c?.VehicleCard) {
+            const parsed = parseDealerOnCard(
+              c.VehicleCard,
+              norm.baseOrigin,
+              detectedDealerName || norm.fallbackDealerName
+            );
+            if (parsed) mergeCandidate(parsed);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  let matchedRaw = filterStrict();
+
+  // Dealer.com widget search
+  if (matchedRaw.length === 0 && dealerOnConfigs.length === 0) {
+    const qs = new URLSearchParams({
+      search: q.cleanQuery,
+      pageSize: '100',
+    });
+    const ddcText = await fetchTextSafe(
+      `${norm.baseOrigin}/apis/widget/INVENTORY_LISTING_DEFAULT_AUTO_ALL:inventory-data-bus1/getInventory?${qs}`
+    );
+    if (ddcText && ddcText.trim().startsWith('{')) {
+      try {
+        const data = JSON.parse(ddcText);
+        if (Array.isArray(data?.inventory)) {
+          for (const it of data.inventory) {
+            mergeCandidate(
+              parseDealerDotComItem(
+                it,
+                norm.baseOrigin,
+                detectedDealerName || norm.fallbackDealerName
+              )
+            );
+          }
+        }
+      } catch {}
+    }
+    matchedRaw = filterStrict();
+  }
+
+  // HTML search URLs
+  if (matchedRaw.length === 0 && dealerOnConfigs.length === 0) {
+    const enc = encodeURIComponent(q.cleanQuery);
+    const searchHtmls = await Promise.all([
+      fetchTextSafe(`${norm.baseOrigin}/new-inventory/index.htm?search=${enc}`),
+      fetchTextSafe(`${norm.baseOrigin}/used-inventory/index.htm?search=${enc}`),
+      fetchTextSafe(`${norm.baseOrigin}/?s=${enc}`),
+    ]);
+    for (const html of searchHtmls) {
+      if (!html) continue;
+      if (!detectedDealerName) {
+        detectedDealerName = extractDealerNameFromHtml(html);
+      }
+      for (const v of extractStructuredVehiclesFromHtml(
+        html,
+        norm.baseOrigin,
+        detectedDealerName || norm.fallbackDealerName
+      )) {
+        mergeCandidate(v);
+      }
+    }
+    matchedRaw = filterStrict();
+  }
+
+  // Fallback to broad dealer inventory scan
+  if (matchedRaw.length === 0) {
+    const broad = await fetchThirdPartyDealershipInventory({
+      rawWebsiteUrl,
+      targets: [{ condition: 'Any', notes: q.cleanQuery }],
+    });
+    if (!detectedDealerName && broad.dealershipName) {
+      detectedDealerName = broad.dealershipName;
+    }
+    for (const v of broad.vehicles || []) {
+      mergeCandidate(v);
+    }
+    matchedRaw = filterStrict();
+  }
+
+  const lincolns = matchedRaw.filter((c) => isLincolnContext(c));
+  if (lincolns.length > 0) {
+    await enrichLincolnVehiclesFromVdp(lincolns, { concurrency: 4 });
+  }
+
+  const dealershipName = detectedDealerName || norm.fallbackDealerName;
+  const vehicles = matchedRaw.map((v, idx) =>
+    formatLookupVehicleMatch(v, {
+      dealershipName,
+      websiteUrl: norm.entryUrl,
+      isExternalDealer: true,
+      nowIso,
+      seq: idx + 1,
+    })
+  );
+
+  const labelType = resolvedType === 'vin' ? 'VIN' : 'Stock Number';
+  const summary =
+    vehicles.length > 0
+      ? `Found ${vehicles.length} matching vehicle${vehicles.length === 1 ? '' : 's'} for ${labelType} ${q.cleanQuery} at ${dealershipName}.`
+      : `No in-stock vehicle matching ${q.cleanQuery} was found at ${dealershipName}.`;
+
+  return {
+    query: q.cleanQuery,
+    queryType: resolvedType,
+    isExternalDealer: true,
+    dealershipName,
+    websiteUrl: norm.entryUrl,
+    searchedAt: nowIso,
+    totalInventoryScanned: Math.max(collected.size, scannedCount),
+    vehicles,
+    summary,
+  };
+}
+

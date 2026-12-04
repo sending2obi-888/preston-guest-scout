@@ -1378,4 +1378,38 @@ class ApiService {
       username: data['username']?.toString() ?? username,
     );
   }
+
+  static Future<InventoryLookupResult> lookupInventoryByVinOrStock({
+    required String query,
+    String? dealerWebsiteUrl,
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.lookupInventoryByVinOrStock(
+        query: query,
+        dealerWebsiteUrl: dealerWebsiteUrl,
+      );
+    }
+    final cleanDealer = (dealerWebsiteUrl ?? '').trim();
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/inventory-lookup'),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode(<String, dynamic>{
+        'query': query.trim(),
+        if (cleanDealer.isNotEmpty) 'websiteUrl': cleanDealer,
+      }),
+    );
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200) {
+      throw Exception(
+        data['error']?.toString() ??
+            'Unable to search inventory (${res.statusCode})',
+      );
+    }
+    final payload = data['result'] is Map
+        ? Map<String, dynamic>.from(data['result'] as Map)
+        : data;
+    return InventoryLookupResult.fromJson(payload);
+  }
 }
+

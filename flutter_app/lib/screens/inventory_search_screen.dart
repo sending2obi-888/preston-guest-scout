@@ -1,0 +1,1152 @@
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../models/models.dart';
+import '../services/api_service.dart';
+import '../widgets/copyable_identifier_badge.dart';
+import 'vin_recall_screen.dart';
+import 'window_sticker_screen.dart';
+
+class _RecentInventoryLookup {
+  final String query;
+  final bool isExternalDealer;
+  final String dealerWebsiteUrl;
+  final String dealershipName;
+
+  const _RecentInventoryLookup({
+    required this.query,
+    required this.isExternalDealer,
+    required this.dealerWebsiteUrl,
+    required this.dealershipName,
+  });
+}
+
+class InventorySearchScreen extends StatefulWidget {
+  final SystemStatus status;
+  final VoidCallback? onOpenSettings;
+
+  const InventorySearchScreen({
+    super.key,
+    this.status = const SystemStatus(),
+    this.onOpenSettings,
+  });
+
+  @override
+  State<InventorySearchScreen> createState() => _InventorySearchScreenState();
+}
+
+class _InventorySearchScreenState extends State<InventorySearchScreen> {
+  final TextEditingController _queryController = TextEditingController();
+  final TextEditingController _dealerWebsiteController = TextEditingController();
+  final FocusNode _dealerWebsiteFocusNode = FocusNode();
+
+  bool _useOtherDealerWebsite = false;
+  bool _isSearching = false;
+  String? _errorMessage;
+  InventoryLookupResult? _result;
+  final List<_RecentInventoryLookup> _recentLookups = [];
+
+  final NumberFormat _currencyFmt = NumberFormat.currency(
+    symbol: r'$',
+    decimalDigits: 0,
+  );
+  final NumberFormat _mileageFmt = NumberFormat.decimalPattern();
+
+  @override
+  void initState() {
+    super.initState();
+    _queryController.addListener(_clearErrorOnInput);
+    _dealerWebsiteController.addListener(_clearErrorOnInput);
+  }
+
+  @override
+  void dispose() {
+    _queryController.removeListener(_clearErrorOnInput);
+    _dealerWebsiteController.removeListener(_clearErrorOnInput);
+    _queryController.dispose();
+    _dealerWebsiteController.dispose();
+    _dealerWebsiteFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _clearErrorOnInput() {
+    if (!mounted) return;
+    setState(() {
+      if (_errorMessage != null) _errorMessage = null;
+    });
+  }
+
+  void _toggleOtherDealerModifier([bool? nextValue]) {
+    final target = nextValue ?? !_useOtherDealerWebsite;
+    setState(() {
+      _useOtherDealerWebsite = target;
+      _errorMessage = null;
+    });
+    if (target) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _dealerWebsiteFocusNode.requestFocus();
+      });
+    }
+  }
+
+  Future<void> _pasteIntoQuery() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = (data?.text ?? '').trim();
+    if (raw.isEmpty) return;
+    _queryController.value = TextEditingValue(
+      text: raw,
+      selection: TextSelection.collapsed(offset: raw.length),
+    );
+  }
+
+  Future<void> _pasteIntoDealerUrl() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = (data?.text ?? '').trim();
+    if (raw.isEmpty) return;
+    _dealerWebsiteController.value = TextEditingValue(
+      text: raw,
+      selection: TextSelection.collapsed(offset: raw.length),
+    );
+  }
+
+  Future<void> _runInventorySearch() async {
+    final rawQuery = _queryController.text.trim();
+    if (rawQuery.isEmpty) {
+      setState(() {
+        _errorMessage =
+            'Please enter a VIN number or Stock Number to search.';
+      });
+      return;
+    }
+
+    final rawDealerUrl = _dealerWebsiteController.text.trim();
+    if (_useOtherDealerWebsite && rawDealerUrl.isEmpty) {
+      setState(() {
+        _errorMessage =
+            'Please enter a different dealership website link (for example: koonsford.com), or unselect the dealer website modifier to search Preston\'s inventory.';
+      });
+      _dealerWebsiteFocusNode.requestFocus();
+      return;
+    }
+
+    setState(() {
+      _isSearching = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final res = await ApiService.lookupInventoryByVinOrStock(
+        query: rawQuery,
+        dealerWebsiteUrl: _useOtherDealerWebsite ? rawDealerUrl : null,
+      );
+      if (!mounted) return;
+      setState(() {
+        _result = res;
+        _isSearching = false;
+        _recentLookups.removeWhere(
+          (item) =>
+              item.query.toUpperCase() == res.query.toUpperCase() &&
+              item.isExternalDealer == res.isExternalDealer &&
+              item.dealerWebsiteUrl.toLowerCase() ==
+                  (_useOtherDealerWebsite ? rawDealerUrl.toLowerCase() : ''),
+        );
+        _recentLookups.insert(
+          0,
+          _RecentInventoryLookup(
+            query: res.query,
+            isExternalDealer: res.isExternalDealer,
+            dealerWebsiteUrl: _useOtherDealerWebsite ? rawDealerUrl : '',
+            dealershipName: res.dealershipName,
+          ),
+        );
+        if (_recentLookups.length > 8) {
+          _recentLookups.removeRange(8, _recentLookups.length);
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSearching = false;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _openListingUrl(String url) async {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return;
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  void _openQuickRecallCheck(String vin) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => Scaffold(
+          appBar: AppBar(title: Text('VIN Recall Check • $vin')),
+          body: VinRecallScreen(
+            status: widget.status,
+            onOpenSettings: widget.onOpenSettings,
+            initialVin: vin,
+            autoCheckOnInit: true,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openQuickWindowSticker(String vin) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => Scaffold(
+          appBar: AppBar(title: Text('Window Sticker • $vin')),
+          body: WindowStickerScreen(
+            status: widget.status,
+            onOpenSettings: widget.onOpenSettings,
+            initialVin: vin,
+            autoPullOnInit: true,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 36),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1040),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildSearchFormCard(scheme, textTheme),
+              if (_recentLookups.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                _buildRecentLookupsCard(scheme, textTheme),
+              ],
+              if (_result != null) ...[
+                const SizedBox(height: 20),
+                _buildResultsSection(_result!, scheme, textTheme),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchFormCard(ColorScheme scheme, TextTheme textTheme) {
+    final submitLabel = _useOtherDealerWebsite
+        ? 'Search Dealer Website'
+        : "Search Preston's Inventory";
+
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.manage_search_rounded,
+                    color: scheme.onPrimaryContainer,
+                    size: 26,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Simple Inventory Search',
+                        style: textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Enter a VIN number or Stock Number to search Preston Automotive Group inventory — or select the dealer website modifier to search another dealership for that same VIN or Stock Number.',
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+
+            // VIN or Stock Number Input
+            TextField(
+              key: const ValueKey('inventory_search_query_input'),
+              controller: _queryController,
+              textCapitalization: TextCapitalization.characters,
+              textInputAction: _useOtherDealerWebsite
+                  ? TextInputAction.next
+                  : TextInputAction.search,
+              onSubmitted: (_) {
+                if (_useOtherDealerWebsite &&
+                    _dealerWebsiteController.text.trim().isEmpty) {
+                  _dealerWebsiteFocusNode.requestFocus();
+                } else {
+                  _runInventorySearch();
+                }
+              },
+              decoration: InputDecoration(
+                labelText: 'VIN or Stock Number',
+                hintText:
+                    'e.g. KMHLL4DG3TU311479, last 8 of VIN, or Stock #H261095',
+                prefixIcon: const Icon(Icons.tag_rounded),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Paste VIN or Stock Number',
+                      icon: const Icon(Icons.content_paste_rounded, size: 20),
+                      onPressed: _isSearching ? null : _pasteIntoQuery,
+                    ),
+                    if (_queryController.text.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Clear VIN / Stock Number',
+                        icon: const Icon(Icons.clear_rounded, size: 20),
+                        onPressed: _isSearching
+                            ? null
+                            : () {
+                                _queryController.clear();
+                                setState(() {});
+                              },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // Modifier Button Row: Preston Default vs. Different Dealer Website
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilterChip(
+                  key: const ValueKey('other_dealer_modifier_button'),
+                  selected: _useOtherDealerWebsite,
+                  onSelected: _isSearching ? null : _toggleOtherDealerModifier,
+                  showCheckmark: true,
+                  avatar: Icon(
+                    _useOtherDealerWebsite
+                        ? Icons.public_rounded
+                        : Icons.add_link_rounded,
+                    size: 18,
+                    color: _useOtherDealerWebsite
+                        ? scheme.onSecondaryContainer
+                        : scheme.primary,
+                  ),
+                  label: const Text(
+                    'Search Different Dealer Website',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _useOtherDealerWebsite
+                        ? scheme.tertiaryContainer.withValues(alpha: 0.65)
+                        : scheme.primaryContainer.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: _useOtherDealerWebsite
+                          ? scheme.tertiary.withValues(alpha: 0.45)
+                          : scheme.primary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _useOtherDealerWebsite
+                            ? Icons.travel_explore_rounded
+                            : Icons.storefront_rounded,
+                        size: 15,
+                        color: _useOtherDealerWebsite
+                            ? scheme.onTertiaryContainer
+                            : scheme.onPrimaryContainer,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _useOtherDealerWebsite
+                              ? 'Modifier Active: External Dealership'
+                              : 'Searching: Preston Inventory (prestonmotor.com)',
+                          style: textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: _useOtherDealerWebsite
+                                ? scheme.onTertiaryContainer
+                                : scheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+
+            // Expandable Different Dealer Website Input when Modifier is Selected
+            AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: _useOtherDealerWebsite
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 14),
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: scheme.primary.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.language_rounded,
+                                  size: 18,
+                                  color: scheme.primary,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Different Dealership Website Link',
+                                    style: textTheme.labelLarge?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: _isSearching
+                                      ? null
+                                      : () => _toggleOtherDealerModifier(false),
+                                  icon: const Icon(
+                                    Icons.undo_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Use Preston Instead'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            TextField(
+                              key: const ValueKey('other_dealer_website_input'),
+                              controller: _dealerWebsiteController,
+                              focusNode: _dealerWebsiteFocusNode,
+                              keyboardType: TextInputType.url,
+                              textInputAction: TextInputAction.search,
+                              onSubmitted: (_) => _runInventorySearch(),
+                              decoration: InputDecoration(
+                                labelText: 'Dealership Website URL',
+                                hintText:
+                                    'e.g. https://www.koonsford.com or sheehylincoln.com',
+                                prefixIcon: const Icon(Icons.link_rounded),
+                                filled: true,
+                                fillColor: scheme.surface,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                suffixIcon: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: 'Paste Website Link',
+                                      icon: const Icon(
+                                        Icons.content_paste_rounded,
+                                        size: 20,
+                                      ),
+                                      onPressed: _isSearching
+                                          ? null
+                                          : _pasteIntoDealerUrl,
+                                    ),
+                                    if (_dealerWebsiteController
+                                        .text.isNotEmpty)
+                                      IconButton(
+                                        tooltip: 'Clear Website Link',
+                                        icon: const Icon(
+                                          Icons.clear_rounded,
+                                          size: 20,
+                                        ),
+                                        onPressed: _isSearching
+                                            ? null
+                                            : () {
+                                                _dealerWebsiteController
+                                                    .clear();
+                                                setState(() {});
+                                              },
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Searches that dealership\'s live inventory for the exact same VIN or Stock Number entered above.',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.errorContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.error_outline_rounded,
+                      color: scheme.onErrorContainer,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _errorMessage!,
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: scheme.onErrorContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const ValueKey('inventory_search_submit_button'),
+                onPressed: _isSearching ? null : _runInventorySearch,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: _isSearching
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Icon(
+                        _useOtherDealerWebsite
+                            ? Icons.travel_explore_rounded
+                            : Icons.search_rounded,
+                      ),
+                label: Text(
+                  _isSearching ? 'Searching Live Inventory...' : submitLabel,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecentLookupsCard(ColorScheme scheme, TextTheme textTheme) {
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Recent VIN / Stock Searches',
+              style: textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _recentLookups.map((entry) {
+                final sourceTag = entry.isExternalDealer
+                    ? entry.dealershipName
+                    : 'Preston';
+                return ActionChip(
+                  avatar: Icon(
+                    entry.isExternalDealer
+                        ? Icons.public_rounded
+                        : Icons.storefront_rounded,
+                    size: 16,
+                  ),
+                  label: Text('${entry.query} • $sourceTag'),
+                  onPressed: _isSearching
+                      ? null
+                      : () {
+                          setState(() {
+                            _queryController.text = entry.query;
+                            _useOtherDealerWebsite = entry.isExternalDealer;
+                            if (entry.isExternalDealer) {
+                              _dealerWebsiteController.text =
+                                  entry.dealerWebsiteUrl;
+                            }
+                          });
+                          _runInventorySearch();
+                        },
+                );
+              }).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResultsSection(
+    InventoryLookupResult res,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final foundCount = res.vehicles.length;
+    final queryLabel = res.queryType == 'vin' ? 'VIN' : 'Stock #';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          key: const ValueKey('inventory_search_summary_banner'),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: foundCount > 0
+                ? const Color(0xFFE6F4EA)
+                : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: foundCount > 0
+                  ? const Color(0xFF1E8E3E).withValues(alpha: 0.45)
+                  : scheme.outlineVariant,
+            ),
+          ),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    foundCount > 0
+                        ? Icons.check_circle_rounded
+                        : Icons.search_off_rounded,
+                    color: foundCount > 0
+                        ? const Color(0xFF137333)
+                        : scheme.onSurfaceVariant,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          res.summary,
+                          style: textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: foundCount > 0
+                                ? const Color(0xFF0D652D)
+                                : scheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Source: ${res.dealershipName} (${res.websiteHostLabel}) • $queryLabel: ${res.query}',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: foundCount > 0
+                                ? const Color(0xFF137333)
+                                : scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (res.totalInventoryScanned > 0)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    'Scanned ${_mileageFmt.format(res.totalInventoryScanned)} vehicles',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (foundCount == 0)
+          _buildEmptyResultBanner(res, scheme, textTheme)
+        else
+          ...res.vehicles.map(
+            (v) => Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: _buildVehicleResultCard(v, res, scheme, textTheme),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildEmptyResultBanner(
+    InventoryLookupResult res,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    return Card(
+      key: const ValueKey('inventory_search_empty_banner'),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: [
+            Icon(
+              Icons.directions_car_outlined,
+              size: 42,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'No Matching Vehicle Found for "${res.query}"',
+              textAlign: TextAlign.center,
+              style: textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              res.isExternalDealer
+                  ? 'No active vehicle listing with VIN or Stock Number "${res.query}" was found on ${res.dealershipName} (${res.websiteHostLabel}).'
+                  : 'No active vehicle listing with VIN or Stock Number "${res.query}" is currently in stock at Preston Automotive Group.',
+              textAlign: TextAlign.center,
+              style: textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (!res.isExternalDealer)
+              OutlinedButton.icon(
+                onPressed: () => _toggleOtherDealerModifier(true),
+                icon: const Icon(Icons.add_link_rounded, size: 18),
+                label: const Text('Search a Different Dealer Website Instead'),
+              )
+            else
+              OutlinedButton.icon(
+                onPressed: () {
+                  setState(() => _useOtherDealerWebsite = false);
+                  _runInventorySearch();
+                },
+                icon: const Icon(Icons.storefront_rounded, size: 18),
+                label: const Text("Search Preston's Inventory Instead"),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVehicleResultCard(
+    VehicleMatch v,
+    InventoryLookupResult res,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final cardKeyId = v.vin.isNotEmpty ? v.vin : v.stockNumber;
+    final resolvedPhoto = ApiService.resolveVehiclePhotoUrl(v.photoUrl);
+
+    return Card(
+      key: ValueKey('inventory_result_card_$cardKeyId'),
+      elevation: 0,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wideCard = constraints.maxWidth >= 680;
+          final photoWidget = _buildVehiclePhoto(
+            resolvedPhoto: resolvedPhoto,
+            condition: v.condition,
+            isExternalDealer: res.isExternalDealer,
+            hostLabel: res.websiteHostLabel,
+            scheme: scheme,
+            wideCard: wideCard,
+          );
+          final detailsWidget = _buildVehicleDetailsBody(
+            v: v,
+            res: res,
+            scheme: scheme,
+            textTheme: textTheme,
+          );
+
+          if (wideCard) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(width: 280, child: photoWidget),
+                Expanded(child: detailsWidget),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              photoWidget,
+              detailsWidget,
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildVehiclePhoto({
+    required String resolvedPhoto,
+    required String condition,
+    required bool isExternalDealer,
+    required String hostLabel,
+    required ColorScheme scheme,
+    required bool wideCard,
+  }) {
+    return Stack(
+      children: [
+        Container(
+          height: wideCard ? 235 : 200,
+          width: double.infinity,
+          color: scheme.surfaceContainerHighest,
+          child: resolvedPhoto.isNotEmpty
+              ? Image.network(
+                  resolvedPhoto,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Center(
+                    child: Icon(
+                      Icons.directions_car_filled_rounded,
+                      size: 54,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              : Center(
+                  child: Icon(
+                    Icons.directions_car_filled_rounded,
+                    size: 54,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+        ),
+        if (condition.trim().isNotEmpty)
+          Positioned(
+            top: 10,
+            left: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.75),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                condition.trim(),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        if (isExternalDealer)
+          Positioned(
+            bottom: 10,
+            left: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: scheme.tertiaryContainer,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                hostLabel,
+                style: TextStyle(
+                  color: scheme.onTertiaryContainer,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildVehicleDetailsBody({
+    required VehicleMatch v,
+    required InventoryLookupResult res,
+    required ColorScheme scheme,
+    required TextTheme textTheme,
+  }) {
+    final specPills = <String>[
+      if (v.trim.trim().isNotEmpty) 'Trim: ${v.trim.trim()}',
+      if (v.mileage > 0) '${_mileageFmt.format(v.mileage)} mi',
+      if (v.drivetrain.trim().isNotEmpty) v.drivetrain.trim(),
+      if (v.transmission.trim().isNotEmpty) v.transmission.trim(),
+      if (v.engine.trim().isNotEmpty) v.engine.trim(),
+      if (v.exteriorColor.trim().isNotEmpty) 'Ext: ${v.exteriorColor.trim()}',
+      if (v.interiorColor.trim().isNotEmpty) 'Int: ${v.interiorColor.trim()}',
+      if (v.doors.trim().isNotEmpty) v.doors.trim(),
+      if (v.bedLength.trim().isNotEmpty) '${v.bedLength.trim()} Bed',
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.start,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      v.title.isNotEmpty
+                          ? v.title
+                          : '${v.year ?? ''} ${v.make} ${v.model} ${v.trim}'
+                              .trim(),
+                      style: textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.location_on_outlined,
+                          size: 16,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            v.location.isNotEmpty
+                                ? v.location
+                                : res.dealershipName,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    v.price != null && v.price! > 0
+                        ? _currencyFmt.format(v.price)
+                        : 'Call for Price',
+                    style: textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w900,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  if (v.msrp != null &&
+                      v.msrp! > 0 &&
+                      (v.price == null || v.msrp! > v.price!))
+                    Text(
+                      'MSRP ${_currencyFmt.format(v.msrp)}',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        decoration: TextDecoration.lineThrough,
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Copyable VIN & Stock # Badges
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (v.vin.trim().isNotEmpty)
+                CopyableIdentifierBadge.vin(v.vin),
+              if (v.stockNumber.trim().isNotEmpty)
+                CopyableIdentifierBadge.stock(v.stockNumber),
+            ],
+          ),
+
+          if (specPills.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: specPills.map((pill) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Text(
+                    pill,
+                    style: textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+
+          if (v.allHighlights.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: v.allHighlights.take(6).map((feat) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    feat,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onPrimaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              if (v.listingUrl.trim().isNotEmpty)
+                FilledButton.tonalIcon(
+                  onPressed: () => _openListingUrl(v.listingUrl),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                  label: const Text('Open Vehicle Listing'),
+                ),
+              if (v.vin.trim().length == 17) ...[
+                OutlinedButton.icon(
+                  onPressed: () => _openQuickRecallCheck(v.vin.trim()),
+                  icon: const Icon(Icons.verified_user_outlined, size: 17),
+                  label: const Text('Check VIN Recalls'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _openQuickWindowSticker(v.vin.trim()),
+                  icon: const Icon(Icons.receipt_long_outlined, size: 17),
+                  label: const Text('Window Sticker'),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

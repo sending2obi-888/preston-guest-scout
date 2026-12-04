@@ -5,6 +5,7 @@ import 'models/models.dart';
 import 'screens/guest_list_screen.dart';
 import 'screens/guest_matches_screen.dart';
 import 'screens/home_intake_screen.dart';
+import 'screens/inventory_search_screen.dart';
 import 'screens/match_detail_screen.dart';
 import 'screens/vin_recall_screen.dart';
 import 'screens/window_sticker_screen.dart';
@@ -412,11 +413,16 @@ class _MainShellScreenState extends State<MainShellScreen>
         status: _status,
         onOpenSettings: _openSettingsDialog,
       ),
+      InventorySearchScreen(
+        status: _status,
+        onOpenSettings: _openSettingsDialog,
+      ),
     ];
 
     return Scaffold(
       appBar: AppBar(
         title: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
@@ -449,138 +455,170 @@ class _MainShellScreenState extends State<MainShellScreen>
           ],
         ),
         actions: [
-          // Google Single Sign-On & Multi-Device Google Drive Sync Button
-          ListenableBuilder(
-            listenable: GoogleDriveSyncService.instance,
-            builder: (context, _) {
-              final sync = GoogleDriveSyncService.instance;
-              final signedIn = sync.isSignedIn;
-              final syncing = sync.isSyncing || sync.isSigningIn;
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: IconButtonTheme(
+                data: IconButtonThemeData(
+                  style: compactMobile
+                      ? IconButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          padding: const EdgeInsets.all(6),
+                          minimumSize: const Size(34, 34),
+                        )
+                      : null,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                // Google Single Sign-On & Multi-Device Google Drive Sync Button
+                ListenableBuilder(
+                  listenable: GoogleDriveSyncService.instance,
+                  builder: (context, _) {
+                    final sync = GoogleDriveSyncService.instance;
+                    final signedIn = sync.isSignedIn;
+                    final syncing = sync.isSyncing || sync.isSigningIn;
 
-              if (!signedIn) {
-                return Padding(
+                    if (!signedIn) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: screenWidth < 960
+                            ? IconButton.filledTonal(
+                                tooltip: 'Sign in with Google & Sync Drive',
+                                onPressed: _openGoogleAccountSyncDialog,
+                                icon:
+                                    const Icon(Icons.login_rounded, size: 18),
+                              )
+                            : OutlinedButton.icon(
+                                onPressed: _openGoogleAccountSyncDialog,
+                                icon: const Icon(Icons.account_circle_outlined,
+                                    size: 18),
+                                label: Text(
+                                  screenWidth >= 1320
+                                      ? 'Sign in with Google'
+                                      : 'Sign in',
+                                ),
+                              ),
+                      );
+                    }
+
+                    final shortName = sync.userDisplayName.trim().isNotEmpty
+                        ? sync.userDisplayName.trim().split(' ').first
+                        : 'Drive Synced';
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: FilledButton.tonalIcon(
+                        onPressed: _openGoogleAccountSyncDialog,
+                        icon: syncing
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.cloud_done_outlined, size: 18),
+                        label: Text(
+                          screenWidth >= 1320
+                              ? '$shortName • Drive Synced'
+                              : (compactMobile ? 'Synced' : shortName),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                SizedBox(width: compactMobile ? 2 : 6),
+                // Launcher Widget Preview Button (Strictly Last 10 Guests Input)
+                Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: compactMobile
                       ? IconButton.filledTonal(
-                          tooltip: 'Sign in with Google & Sync Drive',
-                          onPressed: _openGoogleAccountSyncDialog,
-                          icon: const Icon(Icons.login_rounded, size: 18),
+                          tooltip: 'Launcher Widget (Last 10 Guests)',
+                          onPressed: _openLauncherWidgetPreview,
+                          icon: const Icon(Icons.widgets_outlined, size: 18),
                         )
-                      : OutlinedButton.icon(
-                          onPressed: _openGoogleAccountSyncDialog,
-                          icon: const Icon(Icons.account_circle_outlined,
-                              size: 18),
-                          label: const Text('Sign in with Google'),
+                      : FilledButton.tonalIcon(
+                          onPressed: _openLauncherWidgetPreview,
+                          icon: const Icon(Icons.widgets_outlined, size: 18),
+                          label: Text(
+                            screenWidth >= 1320
+                                ? 'Launcher Widget (Last 10)'
+                                : 'Widget',
+                          ),
                         ),
-                );
-              }
-
-              final shortName = sync.userDisplayName.trim().isNotEmpty
-                  ? sync.userDisplayName.trim().split(' ').first
-                  : 'Drive Synced';
-
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: FilledButton.tonalIcon(
-                  onPressed: _openGoogleAccountSyncDialog,
-                  icon: syncing
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.cloud_done_outlined, size: 18),
-                  label: Text(
-                    wideChromebook
-                      ? '$shortName • Drive Synced'
-                      : (compactMobile ? 'Synced' : shortName),
+                ),
+                SizedBox(width: compactMobile ? 2 : 4),
+                // Same-Day Guest Call Calendar Button & Permission Status
+                ListenableBuilder(
+                  listenable: CalendarService.instance,
+                  builder: (context, _) {
+                    final cal = CalendarService.instance;
+                    final count = cal.events.length;
+                    return IconButton(
+                      tooltip: cal.permissionGranted
+                          ? (count > 0
+                              ? 'Same-Day Guest Call Calendar ($count scheduled)'
+                              : 'Same-Day Guest Call Calendar (Permission Active)')
+                          : 'Allow Calendar Access for Automatic Same-Day Guest Calls',
+                      onPressed: _openCalendarEventsDialog,
+                      icon: Badge(
+                        isLabelVisible: count > 0,
+                        label: Text('$count'),
+                        child: Icon(
+                          cal.permissionGranted
+                              ? Icons.event_available_rounded
+                              : Icons.calendar_today_outlined,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                // New Match Notifications Bell (Post-Initial-Search Alerts)
+                ListenableBuilder(
+                  listenable: MatchNotificationService.instance,
+                  builder: (context, _) {
+                    final unread = MatchNotificationService.instance.unreadCount;
+                    return IconButton(
+                      tooltip: unread > 0
+                          ? 'New Match Notifications ($unread unread)'
+                          : 'New Match Notifications',
+                      onPressed: _openMatchNotificationsDialog,
+                      icon: Badge(
+                        isLabelVisible: unread > 0,
+                        label: Text('$unread'),
+                        child: Icon(
+                          unread > 0
+                              ? Icons.notifications_active_rounded
+                              : Icons.notifications_outlined,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                IconButton(
+                  tooltip: 'Gemini Agent & Googlebook Startup Settings',
+                  onPressed: _openSettingsDialog,
+                  icon: const Icon(Icons.settings_outlined),
+                ),
+                IconButton(
+                  tooltip: widget.themeMode == ThemeMode.light
+                      ? 'Switch to Dark Mode'
+                      : 'Switch to Light Mode',
+                  onPressed: widget.onToggleTheme,
+                  icon: Icon(
+                    widget.themeMode == ThemeMode.light
+                        ? Icons.dark_mode_outlined
+                        : Icons.light_mode_outlined,
                   ),
                 ),
-              );
-            },
-          ),
-          const SizedBox(width: 6),
-          // Launcher Widget Preview Button (Strictly Last 10 Guests Input)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: compactMobile
-                ? IconButton.filledTonal(
-                    tooltip: 'Launcher Widget (Last 10 Guests)',
-                    onPressed: _openLauncherWidgetPreview,
-                    icon: const Icon(Icons.widgets_outlined, size: 18),
-                  )
-                : FilledButton.tonalIcon(
-                    onPressed: _openLauncherWidgetPreview,
-                    icon: const Icon(Icons.widgets_outlined, size: 18),
-                    label: Text(
-                        wideChromebook ? 'Launcher Widget (Last 10)' : 'Widget'),
-                  ),
-          ),
-          const SizedBox(width: 4),
-          // Same-Day Guest Call Calendar Button & Permission Status
-          ListenableBuilder(
-            listenable: CalendarService.instance,
-            builder: (context, _) {
-              final cal = CalendarService.instance;
-              final count = cal.events.length;
-              return IconButton(
-                tooltip: cal.permissionGranted
-                    ? (count > 0
-                        ? 'Same-Day Guest Call Calendar ($count scheduled)'
-                        : 'Same-Day Guest Call Calendar (Permission Active)')
-                    : 'Allow Calendar Access for Automatic Same-Day Guest Calls',
-                onPressed: _openCalendarEventsDialog,
-                icon: Badge(
-                  isLabelVisible: count > 0,
-                  label: Text('$count'),
-                  child: Icon(
-                    cal.permissionGranted
-                        ? Icons.event_available_rounded
-                        : Icons.calendar_today_outlined,
-                  ),
+                SizedBox(width: compactMobile ? 4 : 8),
+                  ],
                 ),
-              );
-            },
-          ),
-          // New Match Notifications Bell (Post-Initial-Search Alerts)
-          ListenableBuilder(
-            listenable: MatchNotificationService.instance,
-            builder: (context, _) {
-              final unread = MatchNotificationService.instance.unreadCount;
-              return IconButton(
-                tooltip: unread > 0
-                    ? 'New Match Notifications ($unread unread)'
-                    : 'New Match Notifications',
-                onPressed: _openMatchNotificationsDialog,
-                icon: Badge(
-                  isLabelVisible: unread > 0,
-                  label: Text('$unread'),
-                  child: Icon(
-                    unread > 0
-                        ? Icons.notifications_active_rounded
-                        : Icons.notifications_outlined,
-                  ),
-                ),
-              );
-            },
-          ),
-          IconButton(
-            tooltip: 'Gemini Agent & Googlebook Startup Settings',
-            onPressed: _openSettingsDialog,
-            icon: const Icon(Icons.settings_outlined),
-          ),
-          IconButton(
-            tooltip: widget.themeMode == ThemeMode.light
-                ? 'Switch to Dark Mode'
-                : 'Switch to Light Mode',
-            onPressed: widget.onToggleTheme,
-            icon: Icon(
-              widget.themeMode == ThemeMode.light
-                  ? Icons.dark_mode_outlined
-                  : Icons.light_mode_outlined,
+              ),
             ),
           ),
-          const SizedBox(width: 8),
         ],
       ),
       body: wideChromebook
@@ -624,6 +662,11 @@ class _MainShellScreenState extends State<MainShellScreen>
                       icon: Icon(Icons.receipt_long_outlined),
                       selectedIcon: Icon(Icons.receipt_long_rounded),
                       label: Text('Window Sticker'),
+                    ),
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.manage_search_outlined),
+                      selectedIcon: Icon(Icons.manage_search_rounded),
+                      label: Text('Inventory Search'),
                     ),
                   ],
                 ),
@@ -669,6 +712,11 @@ class _MainShellScreenState extends State<MainShellScreen>
                   icon: Icon(Icons.receipt_long_outlined),
                   selectedIcon: Icon(Icons.receipt_long_rounded),
                   label: 'Window Sticker',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.manage_search_outlined),
+                  selectedIcon: Icon(Icons.manage_search_rounded),
+                  label: 'Inventory Search',
                 ),
               ],
             ),

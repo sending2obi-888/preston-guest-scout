@@ -327,6 +327,470 @@ class ThirdPartyDealerService {
     );
   }
 
+  /// Searches an external dealership's website specifically for a VIN or Stock Number,
+  /// probing DealerOn (`Vin`, `Stock`, `q`), Dealer.com (`search`), HTML search pages,
+  /// full SRP pagination, and Gemini Web Grounding (`site:<domain> "<query>"`).
+  static Future<
+      ({
+        String websiteUrl,
+        String dealershipName,
+        int totalScanned,
+        String resolvedQueryType,
+        List<Map<String, dynamic>> vehicles,
+      })> lookupVehiclesByVinOrStock({
+    required String rawWebsiteUrl,
+    required String rawQuery,
+    String geminiApiKey = '',
+    String geminiModel = 'gemini-2.5-flash',
+  }) async {
+    final norm = normalizeDealershipWebsiteUrl(rawWebsiteUrl);
+    final q = InventoryQueryHelper.normalizeQuery(rawQuery);
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final syntheticGuest = GuestProfile(
+      id: 'inventory-lookup',
+      name: 'Inventory Search',
+      createdAt: nowIso,
+      condition: 'Any',
+    );
+
+    List<Map<String, dynamic>> filterStrictMatches(
+      Iterable<Map<String, dynamic>> items,
+      void Function(String) onMatchType,
+    ) {
+      final matched = <Map<String, dynamic>>[];
+      final seenKeys = <String>{};
+      for (final rawItem in items) {
+        final item =
+            NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+          rawItem,
+        );
+        final vin = (item['vin']?.toString() ?? '').trim();
+        final stock = (item['stockNumber']?.toString() ?? '').trim();
+        final mType = InventoryQueryHelper.matchTypeForVehicle(
+          vin: vin,
+          stockNumber: stock,
+          cleanAlnum: q.cleanAlnum,
+        );
+        if (mType == null) continue;
+        onMatchType(mType);
+        final dedupKey = vin.isNotEmpty
+            ? vin.toUpperCase()
+            : '${stock.toUpperCase()}|${item['title'] ?? ''}';
+        if (seenKeys.add(dedupKey)) {
+          matched.add(item);
+        }
+      }
+      return matched;
+    }
+
+    String resolvedType = q.queryType == 'vin' ? 'vin' : 'stock';
+    void recordType(String mt) {
+      resolvedType = mt;
+    }
+
+    if (mockInventoryFetcher != null) {
+      final mocked =
+          await mockInventoryFetcher!(norm.entryUri.toString(), syntheticGuest);
+      final dealerName = mocked.dealershipName.trim().isNotEmpty
+          ? mocked.dealershipName.trim()
+          : norm.fallbackDealerName;
+      final matched = filterStrictMatches(mocked.vehicles, recordType);
+      await _enrichThirdPartyLincolnVehiclesFromVdp(matched);
+      return (
+        websiteUrl: norm.entryUri.toString(),
+        dealershipName: dealerName,
+        totalScanned: mocked.vehicles.length,
+        resolvedQueryType: resolvedType,
+        vehicles: matched,
+      );
+    }
+
+    final collected = <String, Map<String, dynamic>>{};
+    String detectedDealerName = '';
+    int scannedCount = 0;
+
+    void mergeCandidate(Map<String, dynamic> rawItem) {
+      final item =
+          NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+        rawItem,
+      );
+      final vin = (item['vin']?.toString() ?? '').trim().toUpperCase();
+      final stock =
+          (item['stockNumber']?.toString() ?? '').trim().toUpperCase();
+      final key = vin.isNotEmpty
+          ? vin
+          : (stock.isNotEmpty
+              ? 'STK:$stock'
+              : (item['listingUrl']?.toString() ?? ''));
+      if (key.isEmpty) return;
+      scannedCount++;
+      final existing = collected[key];
+      if (existing == null ||
+          (existing['price'] == null && item['price'] != null) ||
+          ((existing['stockNumber']?.toString() ?? '').isEmpty &&
+              stock.isNotEmpty)) {
+        collected[key] = item;
+      }
+      if (detectedDealerName.isEmpty) {
+        final loc = (item['location']?.toString() ?? '').trim();
+        if (loc.isNotEmpty && loc != norm.fallbackDealerName) {
+          detectedDealerName = loc;
+        }
+      }
+    }
+
+    // 1. Probe entry & DealerOn / HTML SRP endpoints to detect platform & dealer name
+    final entryHasCustomPath =
+        norm.entryUri.path.isNotEmpty && norm.entryUri.path != '/';
+    final probeUrls = <String>[
+      if (entryHasCustomPath) norm.entryUri.toString(),
+      '${norm.baseOrigin}/searchnew.aspx',
+      '${norm.baseOrigin}/searchused.aspx',
+      if (!entryHasCustomPath) norm.baseOrigin,
+    ];
+    final probedHtmls = await Future.wait(
+      probeUrls.take(3).map((u) => _fetchUrlText(u)),
+    );
+
+    final dealerOnPages =
+        <({int dealerId, int pageId, String type, String dealerName})>[];
+    for (final html in probedHtmls) {
+      if (html == null || html.isEmpty) continue;
+      if (detectedDealerName.isEmpty) {
+        detectedDealerName = _extractDealerNameFromHtml(html);
+      }
+      final srpCfg = _extractDealerOnConfig(html);
+      if (srpCfg != null) {
+        final exists = dealerOnPages.any(
+          (p) => p.dealerId == srpCfg.dealerId && p.pageId == srpCfg.pageId,
+        );
+        if (!exists) dealerOnPages.add(srpCfg);
+        if (srpCfg.dealerName.isNotEmpty && detectedDealerName.isEmpty) {
+          detectedDealerName = srpCfg.dealerName;
+        }
+      }
+      for (final v in _extractStructuredAndHtmlVehicles(
+        html,
+        baseOrigin: norm.baseOrigin,
+        dealerName: detectedDealerName.isNotEmpty
+            ? detectedDealerName
+            : norm.fallbackDealerName,
+      )) {
+        mergeCandidate(v);
+      }
+    }
+
+    // 2. Targeted DealerOn Cosmos SRP lookup by `Vin`, `Stock`, and `q`
+    if (dealerOnPages.isNotEmpty) {
+      final paramSets = <Map<String, String>>[
+        if (q.queryType == 'vin') {'Vin': q.cleanAlnum},
+        {'Stock': q.cleanQuery},
+        {'q': q.cleanQuery},
+      ];
+      final queryFutures = <Future<String?>>[];
+      for (final cfg in dealerOnPages) {
+        for (final extra in paramSets) {
+          final qp = <String, String>{
+            'host': norm.host,
+            'displayCardsShown': '48',
+            'pn': '1',
+            ...extra,
+          };
+          final cosmosUrl = Uri.parse(
+            '${norm.baseOrigin}/api/vhcliaa/vehicle-pages/cosmos/srp/vehicles/${cfg.dealerId}/${cfg.pageId}',
+          ).replace(queryParameters: qp);
+          queryFutures.add(_fetchUrlText(cosmosUrl.toString()));
+        }
+      }
+      final responses = await Future.wait(queryFutures);
+      for (final body in responses) {
+        if (body == null || body.isEmpty) continue;
+        try {
+          final decoded = jsonDecode(body);
+          if (decoded is Map && decoded['DisplayCards'] is List) {
+            for (final item in (decoded['DisplayCards'] as List)) {
+              final vc = (item as Map?)?['VehicleCard'];
+              if (vc is Map) {
+                final parsed = _parseDealerOnVehicleCard(
+                  Map<String, dynamic>.from(vc),
+                  baseOrigin: norm.baseOrigin,
+                  fallbackDealerName: detectedDealerName.isNotEmpty
+                      ? detectedDealerName
+                      : norm.fallbackDealerName,
+                );
+                if (parsed != null) mergeCandidate(parsed);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    var matched = filterStrictMatches(collected.values, recordType);
+
+    // 3. Targeted Dealer.com Widget API search (`?search=<query>`) if not found yet
+    if (matched.isEmpty && dealerOnPages.isEmpty) {
+      final ddcUri = Uri.parse(
+        '${norm.baseOrigin}/apis/widget/INVENTORY_LISTING_DEFAULT_AUTO_ALL:inventory-data-bus1/getInventory',
+      ).replace(queryParameters: {
+        'search': q.cleanQuery,
+        'pageSize': '100',
+      });
+      final ddcText = await _fetchUrlText(ddcUri.toString());
+      if (ddcText != null && ddcText.trim().startsWith('{')) {
+        try {
+          final data = jsonDecode(ddcText);
+          if (data is Map && data['inventory'] is List) {
+            for (final rawItem in (data['inventory'] as List)) {
+              if (rawItem is Map) {
+                final parsed = _parseDealerDotComVehicle(
+                  Map<String, dynamic>.from(rawItem),
+                  baseOrigin: norm.baseOrigin,
+                  fallbackDealerName: detectedDealerName.isNotEmpty
+                      ? detectedDealerName
+                      : norm.fallbackDealerName,
+                );
+                if (parsed != null) mergeCandidate(parsed);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      matched = filterStrictMatches(collected.values, recordType);
+    }
+
+    // 4. Targeted HTML search endpoints (`?search=` / `?s=`) for DealerInspire / CDK / Algolia sites
+    if (matched.isEmpty && dealerOnPages.isEmpty) {
+      final enc = Uri.encodeQueryComponent(q.cleanQuery);
+      final searchHtmlUrls = <String>[
+        '${norm.baseOrigin}/new-inventory/index.htm?search=$enc',
+        '${norm.baseOrigin}/used-inventory/index.htm?search=$enc',
+        '${norm.baseOrigin}/?s=$enc',
+      ];
+      final searchHtmls = await Future.wait(
+        searchHtmlUrls.map((u) => _fetchUrlText(u)),
+      );
+      for (final html in searchHtmls) {
+        if (html == null || html.isEmpty) continue;
+        if (detectedDealerName.isEmpty) {
+          detectedDealerName = _extractDealerNameFromHtml(html);
+        }
+        for (final v in _extractStructuredAndHtmlVehicles(
+          html,
+          baseOrigin: norm.baseOrigin,
+          dealerName: detectedDealerName.isNotEmpty
+              ? detectedDealerName
+              : norm.fallbackDealerName,
+        )) {
+          mergeCandidate(v);
+        }
+      }
+      matched = filterStrictMatches(collected.values, recordType);
+    }
+
+    // 5. Broad dealership inventory scan fallback (scans paginated SRP pages)
+    if (matched.isEmpty) {
+      final broad = await fetchDealershipInventory(
+        rawWebsiteUrl: rawWebsiteUrl,
+        guest: syntheticGuest,
+      );
+      if (broad.dealershipName.isNotEmpty && detectedDealerName.isEmpty) {
+        detectedDealerName = broad.dealershipName;
+      }
+      for (final v in broad.vehicles) {
+        mergeCandidate(v);
+      }
+      matched = filterStrictMatches(collected.values, recordType);
+    }
+
+    // 6. Gemini Google Search Grounding fallback specifically for this VIN / Stock Number
+    if (matched.isEmpty && geminiApiKey.trim().isNotEmpty) {
+      final grounded = await _lookupSpecificVehicleViaGeminiGrounding(
+        host: norm.host,
+        baseOrigin: norm.baseOrigin,
+        fallbackDealerName: detectedDealerName.isNotEmpty
+            ? detectedDealerName
+            : norm.fallbackDealerName,
+        cleanQuery: q.cleanQuery,
+        apiKey: geminiApiKey.trim(),
+        model: geminiModel.trim().isEmpty
+            ? 'gemini-2.5-flash'
+            : geminiModel.trim(),
+      );
+      if (grounded.dealershipName.isNotEmpty && detectedDealerName.isEmpty) {
+        detectedDealerName = grounded.dealershipName;
+      }
+      for (final v in grounded.vehicles) {
+        mergeCandidate(v);
+      }
+      matched = filterStrictMatches(collected.values, recordType);
+    }
+
+    await _enrichThirdPartyLincolnVehiclesFromVdp(matched);
+
+    final finalDealerName = detectedDealerName.trim().isNotEmpty
+        ? detectedDealerName.trim()
+        : norm.fallbackDealerName;
+
+    return (
+      websiteUrl: norm.entryUri.toString(),
+      dealershipName: finalDealerName,
+      totalScanned: collected.length > scannedCount
+          ? collected.length
+          : scannedCount,
+      resolvedQueryType: resolvedType,
+      vehicles: matched,
+    );
+  }
+
+  static Future<
+      ({
+        String dealershipName,
+        List<Map<String, dynamic>> vehicles,
+      })> _lookupSpecificVehicleViaGeminiGrounding({
+    required String host,
+    required String baseOrigin,
+    required String fallbackDealerName,
+    required String cleanQuery,
+    required String apiKey,
+    required String model,
+  }) async {
+    final cleanDomain = host.startsWith('www.') ? host.substring(4) : host;
+    final prompt = '''
+Search live in-stock vehicle inventory strictly on the dealership website `$cleanDomain` (`$baseOrigin`) for the specific vehicle with VIN or Stock Number `$cleanQuery`.
+
+Return ONLY valid JSON (no markdown fences) with this exact structure:
+{
+  "dealershipName": "Official Dealership Name",
+  "vehicles": [
+    {
+      "vin": "17-character VIN",
+      "stockNumber": "Stock # listed on the page",
+      "title": "Year Make Model Trim",
+      "year": 2025,
+      "make": "Make",
+      "model": "Model",
+      "trim": "Trim",
+      "condition": "New or Pre-Owned",
+      "price": 45995,
+      "mileage": 12,
+      "drivetrain": "4WD / AWD / FWD / RWD",
+      "transmission": "Automatic or Manual",
+      "exteriorColor": "Exterior Color",
+      "location": "Dealership Name & City, State",
+      "listingUrl": "Direct VDP URL on $cleanDomain",
+      "photoUrl": "Direct vehicle photo URL if available",
+      "highlights": ["Feature 1", "Feature 2"]
+    }
+  ]
+}
+Only include a real vehicle currently listed on `$cleanDomain` whose VIN or Stock Number matches `$cleanQuery`. If not found on `$cleanDomain`, return `{"dealershipName": "$fallbackDealerName", "vehicles": []}`.
+''';
+
+    try {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
+      );
+      final res = await http
+          .post(
+            uri,
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'tools': [
+                {'google_search': <String, dynamic>{}},
+              ],
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': prompt},
+                  ],
+                },
+              ],
+              'generationConfig': {
+                'temperature': 0.1,
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (res.statusCode != 200) {
+        return (
+          dealershipName: fallbackDealerName,
+          vehicles: const <Map<String, dynamic>>[],
+        );
+      }
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final parts = (((data['candidates'] as List?)?.firstOrNull as Map?)?[
+              'content'] as Map?)?['parts'] as List? ??
+          const [];
+      final textBuf = StringBuffer();
+      for (final p in parts) {
+        if (p is Map && p['text'] != null) {
+          textBuf.write(p['text'].toString());
+        }
+      }
+      final rawText = textBuf.toString().trim();
+      final jsonStart = rawText.indexOf('{');
+      final jsonEnd = rawText.lastIndexOf('}');
+      if (jsonStart == -1 || jsonEnd <= jsonStart) {
+        return (
+          dealershipName: fallbackDealerName,
+          vehicles: const <Map<String, dynamic>>[],
+        );
+      }
+      final parsed =
+          jsonDecode(rawText.substring(jsonStart, jsonEnd + 1)) as Map;
+      final dName =
+          (parsed['dealershipName']?.toString() ?? fallbackDealerName).trim();
+      final list = <Map<String, dynamic>>[];
+      for (final rawV in (parsed['vehicles'] as List? ?? const [])) {
+        if (rawV is! Map) continue;
+        final vin = (rawV['vin']?.toString() ?? '').trim().toUpperCase();
+        final stock = (rawV['stockNumber']?.toString() ?? '').trim();
+        final title = (rawV['title']?.toString() ?? '').trim();
+        if (vin.isEmpty && stock.isEmpty && title.isEmpty) continue;
+        list.add({
+          'vin': vin,
+          'stockNumber': stock,
+          'title': title,
+          'year': _asInt(rawV['year']) ?? _extractYearFromTitle(title),
+          'make': (rawV['make']?.toString() ?? '').trim(),
+          'model': (rawV['model']?.toString() ?? '').trim(),
+          'trim': (rawV['trim']?.toString() ?? '').trim(),
+          'condition': (rawV['condition']?.toString() ?? 'New').trim(),
+          'price': _asDouble(rawV['price']),
+          'mileage': _asInt(rawV['mileage']) ?? 0,
+          'drivetrain': _normalizeDrivetrainString(
+            (rawV['drivetrain']?.toString() ?? title).toUpperCase(),
+          ),
+          'transmission': (rawV['transmission']?.toString() ?? '').trim(),
+          'exteriorColor': (rawV['exteriorColor']?.toString() ?? '').trim(),
+          'location': (rawV['location']?.toString() ?? dName).trim(),
+          'listingUrl': _resolveRelativeUrl(
+            rawV['listingUrl']?.toString() ?? baseOrigin,
+            baseOrigin,
+          ),
+          'photoUrl': _resolveRelativeUrl(
+            rawV['photoUrl']?.toString() ?? '',
+            baseOrigin,
+          ),
+          'highlights': (rawV['highlights'] as List? ?? const [])
+              .map((e) => e.toString())
+              .toList(),
+          'commentsSummary': title,
+          'fullCommentsSearchText': title,
+        });
+      }
+      return (dealershipName: dName, vehicles: list);
+    } catch (_) {
+      return (
+        dealershipName: fallbackDealerName,
+        vehicles: const <Map<String, dynamic>>[],
+      );
+    }
+  }
+
+
   static Future<void> _enrichThirdPartyLincolnVehiclesFromVdp(
     List<Map<String, dynamic>> vehicles,
   ) async {
@@ -884,10 +1348,16 @@ class ThirdPartyDealerService {
               ? 'Pre-Owned'
               : 'New');
 
+      final stockMatch = RegExp(
+        r'\b(?:Stock|Stk)\s*(?:#|No\.?|Number)?\s*[:\-]?\s*([A-Za-z0-9\-]{3,16})\b',
+        caseSensitive: false,
+      ).firstMatch(cleanText);
+      final extractedStock = (stockMatch?.group(1) ?? '').trim();
+
       seenVins.add(vin);
       results.add({
         'vin': vin,
-        'stockNumber': '',
+        'stockNumber': extractedStock,
         'title': title,
         'year': year,
         'make': make,

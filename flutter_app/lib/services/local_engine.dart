@@ -54,6 +54,11 @@ class LocalScoutEngine {
   static Future<Map<String, Map<String, dynamic>>?> Function(
     List<String> vins,
   )? _mockWebsiteVinsVerifier;
+  static Future<InventoryLookupResult> Function({
+    required String query,
+    String? dealerWebsiteUrl,
+  })? _mockInventoryLookupHandler;
+  static List<Map<String, dynamic>>? _mockPrestonCatalogForTest;
   static Map<String, dynamic> _settings = {
     'geminiApiKey': '',
     'geminiModel': 'gemini-2.5-flash',
@@ -72,6 +77,23 @@ class LocalScoutEngine {
         handler,
   ) {
     _mockWebsiteVinsVerifier = handler;
+  }
+
+  @visibleForTesting
+  static void setMockInventoryLookupHandlerForTest(
+    Future<InventoryLookupResult> Function({
+      required String query,
+      String? dealerWebsiteUrl,
+    })? handler,
+  ) {
+    _mockInventoryLookupHandler = handler;
+  }
+
+  @visibleForTesting
+  static void setMockPrestonCatalogForTest(
+    List<Map<String, dynamic>>? catalog,
+  ) {
+    _mockPrestonCatalogForTest = catalog;
   }
 
   static void _capDelistedWebsiteVinsSync() {
@@ -6102,6 +6124,233 @@ class LocalScoutEngine {
     );
   }
 
+  static VehicleMatch _rawVehicleMapToLookupMatch(
+    Map<String, dynamic> v, {
+    required String dealershipName,
+    required String websiteUrl,
+    required bool isExternalDealer,
+    required String nowIso,
+    required int seq,
+  }) {
+    final upgraded =
+        NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(v);
+    final vin = (upgraded['vin']?.toString() ?? '').trim().toUpperCase();
+    final stock = (upgraded['stockNumber']?.toString() ?? '').trim();
+    final rawHighlights = (upgraded['highlights'] ??
+            upgraded['allHighlights']) as List<dynamic>? ??
+        const [];
+    return VehicleMatch(
+      id: 'inv-lookup-$seq-${vin.isNotEmpty ? vin : stock}',
+      guestId: 'inventory-lookup',
+      vin: vin,
+      stockNumber: stock,
+      title: upgraded['title']?.toString() ?? '',
+      year: _asInt(upgraded['year']),
+      make: upgraded['make']?.toString() ?? '',
+      model: upgraded['model']?.toString() ?? '',
+      trim: upgraded['trim']?.toString() ?? '',
+      condition: upgraded['condition']?.toString() ?? '',
+      price: _asDouble(upgraded['price']),
+      msrp: _asDouble(upgraded['msrp']),
+      dealerFee: _asDouble(upgraded['dealerFee']),
+      location: (upgraded['location']?.toString() ?? '').trim().isNotEmpty
+          ? upgraded['location'].toString().trim()
+          : dealershipName,
+      mileage: _asInt(upgraded['mileage']) ?? 0,
+      drivetrain: upgraded['drivetrain']?.toString() ?? '',
+      transmission: upgraded['transmission']?.toString() ?? '',
+      engine: upgraded['engine']?.toString() ?? '',
+      doors: upgraded['doors']?.toString() ?? '',
+      bedLength: upgraded['bedLength']?.toString() ?? '',
+      bodyStyle: upgraded['bodyStyle']?.toString() ?? '',
+      commentsSummary: upgraded['commentsSummary']?.toString() ?? '',
+      exteriorColor: upgraded['exteriorColor']?.toString() ?? '',
+      interiorColor: upgraded['interiorColor']?.toString() ?? '',
+      photoUrl: upgraded['photoUrl']?.toString() ?? '',
+      listingUrl: (upgraded['listingUrl']?.toString() ?? '').trim().isNotEmpty
+          ? upgraded['listingUrl'].toString().trim()
+          : websiteUrl,
+      matchedFeatures: const [],
+      allHighlights: rawHighlights
+          .map((e) => e.toString().trim())
+          .where((s) => s.isNotEmpty)
+          .toList(),
+      agentSummary: 'Live inventory lookup at $dealershipName',
+      matchScore: 100,
+      foundAt: nowIso,
+      searchSlot: 'Simple Inventory Search • $dealershipName',
+      lastSeenAt: nowIso,
+      isThirdPartyCandidate: isExternalDealer,
+      sourceWebsite: websiteUrl,
+    );
+  }
+
+  /// Searches Preston Automotive Group (`prestonmotor.com`) by default — or an external
+  /// dealership website when [dealerWebsiteUrl] is provided — for a matching VIN or Stock Number.
+  static Future<InventoryLookupResult> lookupInventoryByVinOrStock({
+    required String query,
+    String? dealerWebsiteUrl,
+    @visibleForTesting List<Map<String, dynamic>>? mockPrestonCatalogOverride,
+  }) async {
+    if (_mockInventoryLookupHandler != null) {
+      return _mockInventoryLookupHandler!(
+        query: query,
+        dealerWebsiteUrl: dealerWebsiteUrl,
+      );
+    }
+
+    await ensureInitialized();
+    final q = InventoryQueryHelper.normalizeQuery(query);
+    final rawDealerUrl = (dealerWebsiteUrl ?? '').trim();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    if (rawDealerUrl.isNotEmpty) {
+      final apiKey = (_settings['geminiApiKey']?.toString() ?? '').trim();
+      final geminiModel =
+          (_settings['geminiModel']?.toString() ?? 'gemini-2.5-flash').trim();
+      final res = await ThirdPartyDealerService.lookupVehiclesByVinOrStock(
+        rawWebsiteUrl: rawDealerUrl,
+        rawQuery: query,
+        geminiApiKey: apiKey,
+        geminiModel: geminiModel.isNotEmpty ? geminiModel : 'gemini-2.5-flash',
+      );
+      int seq = 0;
+      final vehicles = res.vehicles.map((v) {
+        seq++;
+        return _rawVehicleMapToLookupMatch(
+          v,
+          dealershipName: res.dealershipName,
+          websiteUrl: res.websiteUrl,
+          isExternalDealer: true,
+          nowIso: nowIso,
+          seq: seq,
+        );
+      }).toList();
+
+      final labelType =
+          res.resolvedQueryType == 'vin' ? 'VIN' : 'Stock Number';
+      final summary = vehicles.isNotEmpty
+          ? 'Found ${vehicles.length} matching vehicle${vehicles.length == 1 ? '' : 's'} for $labelType ${q.cleanQuery} at ${res.dealershipName}.'
+          : 'No in-stock vehicle matching ${q.cleanQuery} was found at ${res.dealershipName}.';
+
+      return InventoryLookupResult(
+        query: q.cleanQuery,
+        queryType: res.resolvedQueryType,
+        isExternalDealer: true,
+        dealershipName: res.dealershipName,
+        websiteUrl: res.websiteUrl,
+        searchedAt: nowIso,
+        totalInventoryScanned: res.totalScanned,
+        vehicles: vehicles,
+        summary: summary,
+      );
+    }
+
+    // Default: Search Preston Automotive Group (`prestonmotor.com`)
+    String resolvedType = q.queryType == 'vin' ? 'vin' : 'stock';
+    List<Map<String, dynamic>> filterCatalog(List<Map<String, dynamic>> list) {
+      final out = <Map<String, dynamic>>[];
+      final seen = <String>{};
+      for (final item in list) {
+        final vin = (item['vin']?.toString() ?? '').trim();
+        final stock = (item['stockNumber']?.toString() ?? '').trim();
+        final mType = InventoryQueryHelper.matchTypeForVehicle(
+          vin: vin,
+          stockNumber: stock,
+          cleanAlnum: q.cleanAlnum,
+        );
+        if (mType == null) continue;
+        resolvedType = mType;
+        final key = vin.isNotEmpty ? vin.toUpperCase() : stock.toUpperCase();
+        if (seen.add(key)) {
+          out.add(item);
+        }
+      }
+      return out;
+    }
+
+    List<Map<String, dynamic>> matchedRaw = [];
+    int totalScanned = 0;
+
+    final injectedCatalog =
+        mockPrestonCatalogOverride ?? _mockPrestonCatalogForTest;
+    if (injectedCatalog != null) {
+      totalScanned = injectedCatalog.length;
+      matchedRaw = filterCatalog(injectedCatalog);
+    } else if (kIsWeb || _cachedFullCatalog.isNotEmpty) {
+      final catalog = await fetchEntirePrestonCatalog();
+      totalScanned = catalog.length;
+      matchedRaw = filterCatalog(catalog);
+    } else {
+      // Native IO with cold catalog cache: run targeted fast Cosmos SRP query first
+      final client = http.Client();
+      try {
+        await _refreshPrestonConfig(client);
+        final paramSets = <Map<String, String>>[
+          if (q.queryType == 'vin') {'Vin': q.cleanAlnum},
+          {'Stock': q.cleanQuery},
+          {'q': q.cleanQuery},
+        ];
+        final futures =
+            <Future<({List<Map<String, dynamic>> vehicles, int totalPages})>>[];
+        for (final pid in <int>[_newPageId, _usedPageId]) {
+          for (final extra in paramSets) {
+            futures.add(_querySingleCosmosPage(client, pid, extra, 1));
+          }
+        }
+        final pages = await Future.wait(futures);
+        final combined = <Map<String, dynamic>>[];
+        for (final p in pages) {
+          combined.addAll(p.vehicles);
+        }
+        totalScanned = combined.length;
+        matchedRaw = filterCatalog(combined);
+        if (matchedRaw.isNotEmpty) {
+          await _enrichLincolnVehiclesFromVdp(client, matchedRaw);
+        }
+      } finally {
+        client.close();
+      }
+
+      // Fallback to full Preston catalog if targeted query returned 0 (e.g., partial VIN suffix)
+      if (matchedRaw.isEmpty) {
+        final catalog = await fetchEntirePrestonCatalog();
+        totalScanned = catalog.length;
+        matchedRaw = filterCatalog(catalog);
+      }
+    }
+
+    int seq = 0;
+    final vehicles = matchedRaw.map((v) {
+      seq++;
+      return _rawVehicleMapToLookupMatch(
+        v,
+        dealershipName: 'Preston Automotive Group',
+        websiteUrl: _prestonBase,
+        isExternalDealer: false,
+        nowIso: nowIso,
+        seq: seq,
+      );
+    }).toList();
+
+    final labelType = resolvedType == 'vin' ? 'VIN' : 'Stock Number';
+    final summary = vehicles.isNotEmpty
+        ? 'Found ${vehicles.length} matching vehicle${vehicles.length == 1 ? '' : 's'} for $labelType ${q.cleanQuery} in Preston Automotive Group inventory.'
+        : 'No in-stock vehicle matching ${q.cleanQuery} was found in Preston Automotive Group inventory.';
+
+    return InventoryLookupResult(
+      query: q.cleanQuery,
+      queryType: resolvedType,
+      isExternalDealer: false,
+      dealershipName: 'Preston Automotive Group',
+      websiteUrl: _prestonBase,
+      searchedAt: nowIso,
+      totalInventoryScanned: totalScanned,
+      vehicles: vehicles,
+      summary: summary,
+    );
+  }
+
   @visibleForTesting
   static void cancelSchedulerForTest() {
     _scheduleTimer?.cancel();
@@ -6117,6 +6366,8 @@ class LocalScoutEngine {
     _configFetchedAt = null;
     _lastGlobalWebsiteReconcileAt = null;
     _mockWebsiteVinsVerifier = null;
+    _mockInventoryLookupHandler = null;
+    _mockPrestonCatalogForTest = null;
     _cachedFullCatalog = [];
     _cachedFullCatalogAt = null;
     _cachedNautilusHybridScan = null;

@@ -2853,5 +2853,157 @@ class ThirdPartySearchResult {
       };
 }
 
+class InventoryQueryHelper {
+  InventoryQueryHelper._();
+
+  static final RegExp _leadingLabelRegex = RegExp(
+    r'^\s*(?:vin\s*(?:number|#|no\.?)?|stock\s*(?:number|#|no\.?)?|stk\s*(?:number|#|no\.?)?)\s*[:#\-]?\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _embeddedVinRegex = RegExp(r'\b([A-HJ-NPR-Z0-9]{17})\b');
+
+  /// Normalizes a raw VIN or Stock Number input (stripping prefixes like `VIN:`,
+  /// `Stock #`, `#`, spaces, and extracting an embedded 17-character VIN if pasted).
+  static ({String cleanQuery, String cleanAlnum, String queryType})
+      normalizeQuery(String rawQuery) {
+    var trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) {
+      throw Exception('Please enter a VIN number or Stock Number to search.');
+    }
+
+    final upperRaw = trimmed.toUpperCase();
+    final embeddedVin = _embeddedVinRegex.firstMatch(upperRaw)?.group(1);
+    if (embeddedVin != null &&
+        RegExp(r'[A-Z]').hasMatch(embeddedVin) &&
+        RegExp(r'[0-9]').hasMatch(embeddedVin)) {
+      return (
+        cleanQuery: embeddedVin,
+        cleanAlnum: embeddedVin,
+        queryType: 'vin',
+      );
+    }
+
+    var stripped = trimmed.replaceFirst(_leadingLabelRegex, '').trim();
+    stripped = stripped.replaceFirst(RegExp(r'^#+'), '').trim();
+    final cleanQuery =
+        stripped.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    final cleanAlnum =
+        cleanQuery.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+    if (cleanAlnum.length < 2) {
+      throw Exception(
+        'Please enter a valid VIN or Stock Number (at least 2 alphanumeric characters).',
+      );
+    }
+
+    final isFullVin = cleanAlnum.length == 17 &&
+        RegExp(r'^[A-HJ-NPR-Z0-9]{17}$').hasMatch(cleanAlnum) &&
+        RegExp(r'[A-Z]').hasMatch(cleanAlnum) &&
+        RegExp(r'[0-9]').hasMatch(cleanAlnum);
+
+    return (
+      cleanQuery: isFullVin ? cleanAlnum : cleanQuery,
+      cleanAlnum: cleanAlnum,
+      queryType: isFullVin ? 'vin' : 'stock_or_vin',
+    );
+  }
+
+  /// Checks whether a candidate vehicle's `vin` or `stockNumber` matches [cleanAlnum].
+  /// Returns `'vin'`, `'stock'`, or `null` if not a match.
+  static String? matchTypeForVehicle({
+    required String vin,
+    required String stockNumber,
+    required String cleanAlnum,
+  }) {
+    if (cleanAlnum.isEmpty) return null;
+    final normVin =
+        vin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    final normStock =
+        stockNumber.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+    if (normVin.isNotEmpty && normVin == cleanAlnum) {
+      return 'vin';
+    }
+    if (normStock.isNotEmpty && normStock == cleanAlnum) {
+      return 'stock';
+    }
+    // Support last-6-to-16 VIN suffix lookup (common lot shorthand: last 8 of VIN)
+    if (cleanAlnum.length >= 6 &&
+        cleanAlnum.length < 17 &&
+        normVin.length == 17 &&
+        normVin.endsWith(cleanAlnum)) {
+      return 'vin';
+    }
+    return null;
+  }
+}
+
+class InventoryLookupResult {
+  final String query;
+  final String queryType;
+  final bool isExternalDealer;
+  final String dealershipName;
+  final String websiteUrl;
+  final String searchedAt;
+  final int totalInventoryScanned;
+  final List<VehicleMatch> vehicles;
+  final String summary;
+
+  const InventoryLookupResult({
+    required this.query,
+    required this.queryType,
+    required this.isExternalDealer,
+    required this.dealershipName,
+    required this.websiteUrl,
+    required this.searchedAt,
+    required this.totalInventoryScanned,
+    required this.vehicles,
+    required this.summary,
+  });
+
+  String get websiteHostLabel {
+    final uri = Uri.tryParse(websiteUrl.trim());
+    final host = (uri?.host ?? '').trim().toLowerCase();
+    if (host.isEmpty) {
+      return isExternalDealer ? websiteUrl.trim() : 'prestonmotor.com';
+    }
+    return host.startsWith('www.') ? host.substring(4) : host;
+  }
+
+  factory InventoryLookupResult.fromJson(Map<String, dynamic> json) {
+    final rawVehicles = (json['vehicles'] ?? json['matches']) as List<dynamic>? ?? const [];
+    return InventoryLookupResult(
+      query: json['query']?.toString() ?? '',
+      queryType: json['queryType']?.toString() ?? 'vin',
+      isExternalDealer: json['isExternalDealer'] == true,
+      dealershipName:
+          json['dealershipName']?.toString() ?? 'Preston Automotive Group',
+      websiteUrl:
+          json['websiteUrl']?.toString() ?? 'https://www.prestonmotor.com',
+      searchedAt: json['searchedAt']?.toString() ?? '',
+      totalInventoryScanned:
+          (json['totalInventoryScanned'] as num?)?.toInt() ?? 0,
+      vehicles: rawVehicles
+          .whereType<Map>()
+          .map((e) => VehicleMatch.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      summary: json['summary']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'query': query,
+        'queryType': queryType,
+        'isExternalDealer': isExternalDealer,
+        'dealershipName': dealershipName,
+        'websiteUrl': websiteUrl,
+        'searchedAt': searchedAt,
+        'totalInventoryScanned': totalInventoryScanned,
+        'vehicles': vehicles.map((v) => v.toJson()).toList(),
+        'summary': summary,
+      };
+}
+
+
 
 

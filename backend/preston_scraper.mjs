@@ -739,3 +739,238 @@ export async function fetchEntirePrestonInventory({ forceRefresh = false } = {})
   }
   return merged;
 }
+
+export function normalizeInventoryLookupQuery(rawQuery) {
+  const trimmed = String(rawQuery || '').trim();
+  if (!trimmed) {
+    const err = new Error('Please enter a VIN number or Stock Number to search.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const upperRaw = trimmed.toUpperCase();
+  const embeddedMatch = upperRaw.match(/\b([A-HJ-NPR-Z0-9]{17})\b/);
+  if (
+    embeddedMatch?.[1] &&
+    /[A-Z]/.test(embeddedMatch[1]) &&
+    /[0-9]/.test(embeddedMatch[1])
+  ) {
+    return {
+      cleanQuery: embeddedMatch[1],
+      cleanAlnum: embeddedMatch[1],
+      queryType: 'vin',
+    };
+  }
+
+  let stripped = trimmed
+    .replace(
+      /^\s*(?:vin\s*(?:number|#|no\.?)?|stock\s*(?:number|#|no\.?)?|stk\s*(?:number|#|no\.?)?)\s*[:#\-]?\s*/i,
+      ''
+    )
+    .replace(/^#+/, '')
+    .trim();
+
+  const cleanQuery = stripped.replace(/\s+/g, '').toUpperCase();
+  const cleanAlnum = cleanQuery.replace(/[^A-Z0-9]/g, '');
+  if (cleanAlnum.length < 2) {
+    const err = new Error(
+      'Please enter a valid VIN or Stock Number (at least 2 alphanumeric characters).'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const isFullVin =
+    cleanAlnum.length === 17 &&
+    /^[A-HJ-NPR-Z0-9]{17}$/.test(cleanAlnum) &&
+    /[A-Z]/.test(cleanAlnum) &&
+    /[0-9]/.test(cleanAlnum);
+
+  return {
+    cleanQuery: isFullVin ? cleanAlnum : cleanQuery,
+    cleanAlnum,
+    queryType: isFullVin ? 'vin' : 'stock_or_vin',
+  };
+}
+
+export function matchTypeForVehicleLookup({ vin, stockNumber, cleanAlnum }) {
+  if (!cleanAlnum) return null;
+  const normVin = String(vin || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  const normStock = String(stockNumber || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+
+  if (normVin && normVin === cleanAlnum) return 'vin';
+  if (normStock && normStock === cleanAlnum) return 'stock';
+  if (
+    cleanAlnum.length >= 6 &&
+    cleanAlnum.length < 17 &&
+    normVin.length === 17 &&
+    normVin.endsWith(cleanAlnum)
+  ) {
+    return 'vin';
+  }
+  return null;
+}
+
+export function formatLookupVehicleMatch(
+  v,
+  {
+    dealershipName = 'Preston Automotive Group',
+    websiteUrl = 'https://www.prestonmotor.com',
+    isExternalDealer = false,
+    nowIso = new Date().toISOString(),
+    seq = 1,
+  } = {}
+) {
+  const upgraded = upgradeLincolnVehicleTrimAndTitle(v || {});
+  const vin = String(upgraded.vin || '').trim().toUpperCase();
+  const stockNumber = String(upgraded.stockNumber || '').trim();
+  return {
+    id: `inv-lookup-${seq}-${vin || stockNumber || seq}`,
+    guestId: 'inventory-lookup',
+    vin,
+    stockNumber,
+    title: String(upgraded.title || ''),
+    year: upgraded.year ?? null,
+    make: String(upgraded.make || ''),
+    model: String(upgraded.model || ''),
+    trim: String(upgraded.trim || ''),
+    condition: String(upgraded.condition || ''),
+    price: upgraded.price ?? null,
+    msrp: upgraded.msrp ?? null,
+    dealerFee: upgraded.dealerFee ?? null,
+    location: String(upgraded.location || dealershipName),
+    mileage: Number(upgraded.mileage || 0),
+    drivetrain: String(upgraded.drivetrain || ''),
+    transmission: String(upgraded.transmission || ''),
+    engine: String(upgraded.engine || ''),
+    doors: String(upgraded.doors || ''),
+    bedLength: String(upgraded.bedLength || ''),
+    bodyStyle: String(upgraded.bodyStyle || ''),
+    commentsSummary: String(upgraded.commentsSummary || ''),
+    exteriorColor: String(upgraded.exteriorColor || ''),
+    interiorColor: String(upgraded.interiorColor || ''),
+    photoUrl: String(upgraded.photoUrl || ''),
+    listingUrl: String(upgraded.listingUrl || websiteUrl),
+    matchedFeatures: [],
+    allHighlights: Array.isArray(upgraded.highlights)
+      ? upgraded.highlights.map(String)
+      : [],
+    agentSummary: `Live inventory lookup at ${dealershipName}`,
+    matchScore: 100,
+    foundAt: nowIso,
+    searchSlot: `Simple Inventory Search • ${dealershipName}`,
+    lastSeenAt: nowIso,
+    targetId: '',
+    targetLabel: '',
+    isSelectedCandidate: false,
+    selectedAt: null,
+    selectedUpdatedAt: null,
+    isThirdPartyCandidate: Boolean(isExternalDealer),
+    sourceWebsite: websiteUrl,
+  };
+}
+
+export async function lookupPrestonVehicleByVinOrStock(rawQuery) {
+  const q = normalizeInventoryLookupQuery(rawQuery);
+  const nowIso = new Date().toISOString();
+  let resolvedType = q.queryType === 'vin' ? 'vin' : 'stock';
+
+  const filterList = (items) => {
+    const out = [];
+    const seen = new Set();
+    for (const item of items) {
+      if (!item) continue;
+      const mType = matchTypeForVehicleLookup({
+        vin: item.vin,
+        stockNumber: item.stockNumber,
+        cleanAlnum: q.cleanAlnum,
+      });
+      if (!mType) continue;
+      resolvedType = mType;
+      const key = String(item.vin || item.stockNumber || '').toUpperCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  let matchedRaw = [];
+  let totalInventoryScanned = 0;
+
+  // Fast path if full catalog is warm in 5-min TTL cache
+  if (
+    cachedFullCatalog.vehicles.length > 0 &&
+    Date.now() - cachedFullCatalog.fetchedAt < 5 * 60 * 1000
+  ) {
+    totalInventoryScanned = cachedFullCatalog.vehicles.length;
+    matchedRaw = filterList(cachedFullCatalog.vehicles);
+  } else {
+    const cfg = await refreshDealerOnConfig();
+    const paramSets = [
+      ...(q.queryType === 'vin' ? [{ Vin: q.cleanAlnum }] : []),
+      { Stock: q.cleanQuery },
+      { q: q.cleanQuery },
+    ];
+    const queries = [];
+    for (const pageId of [cfg.newPageId, cfg.usedPageId]) {
+      for (const extra of paramSets) {
+        queries.push(
+          fetchSingleCosmosPage(cfg.dealerId, pageId, extra, 1, 1).catch(() => ({
+            vehicles: [],
+            totalPages: 1,
+          }))
+        );
+      }
+    }
+    const pages = await Promise.all(queries);
+    const combined = pages.flatMap((p) => p.vehicles || []);
+    totalInventoryScanned = combined.length;
+    matchedRaw = filterList(combined);
+    if (matchedRaw.length > 0) {
+      matchedRaw = await enrichLincolnVehiclesFromVdp(matchedRaw);
+    }
+
+    if (matchedRaw.length === 0) {
+      const fullCatalog = await fetchEntirePrestonInventory();
+      totalInventoryScanned = fullCatalog.length;
+      matchedRaw = filterList(fullCatalog);
+    }
+  }
+
+  const vehicles = matchedRaw.map((v, idx) =>
+    formatLookupVehicleMatch(v, {
+      dealershipName: 'Preston Automotive Group',
+      websiteUrl: 'https://www.prestonmotor.com',
+      isExternalDealer: false,
+      nowIso,
+      seq: idx + 1,
+    })
+  );
+
+  const labelType = resolvedType === 'vin' ? 'VIN' : 'Stock Number';
+  const summary =
+    vehicles.length > 0
+      ? `Found ${vehicles.length} matching vehicle${vehicles.length === 1 ? '' : 's'} for ${labelType} ${q.cleanQuery} in Preston Automotive Group inventory.`
+      : `No in-stock vehicle matching ${q.cleanQuery} was found in Preston Automotive Group inventory.`;
+
+  return {
+    query: q.cleanQuery,
+    queryType: resolvedType,
+    isExternalDealer: false,
+    dealershipName: 'Preston Automotive Group',
+    websiteUrl: 'https://www.prestonmotor.com',
+    searchedAt: nowIso,
+    totalInventoryScanned,
+    vehicles,
+    summary,
+  };
+}
+
