@@ -839,7 +839,16 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
       if (t.transmission != 'Any' && t.transmission.isNotEmpty) {
         chips.add('${t.transmission} Trans.');
       }
-      if (t.maxPrice != null && t.maxPrice! > 0) {
+      if (t.minPrice != null &&
+          t.minPrice! > 0 &&
+          t.maxPrice != null &&
+          t.maxPrice! > 0) {
+        chips.add(
+          '${_currencyFmt.format(t.minPrice)}–${_currencyFmt.format(t.maxPrice)}',
+        );
+      } else if (t.minPrice != null && t.minPrice! > 0) {
+        chips.add('From ${_currencyFmt.format(t.minPrice)}');
+      } else if (t.maxPrice != null && t.maxPrice! > 0) {
         chips.add('Up to ${_currencyFmt.format(t.maxPrice)}');
       }
       if (t.maxMileage != null && t.maxMileage! > 0) {

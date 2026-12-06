@@ -251,6 +251,7 @@ class ReadOnlySharedTarget {
   final String condition;
   final String drivetrain;
   final String transmission;
+  final double? minPrice;
   final double? maxPrice;
   final int? maxMileage;
   final String exteriorColor;
@@ -264,6 +265,7 @@ class ReadOnlySharedTarget {
     this.condition = 'Any',
     this.drivetrain = 'Any',
     this.transmission = 'Any',
+    this.minPrice,
     this.maxPrice,
     this.maxMileage,
     this.exteriorColor = '',
@@ -282,6 +284,7 @@ class ReadOnlySharedTarget {
       condition: t.condition,
       drivetrain: t.drivetrain,
       transmission: t.transmission,
+      minPrice: t.minPrice,
       maxPrice: t.maxPrice,
       maxMileage: t.maxMileage,
       exteriorColor: t.exteriorColor,
@@ -298,6 +301,7 @@ class ReadOnlySharedTarget {
         if (drivetrain != 'Any' && drivetrain.isNotEmpty) 'dt': drivetrain,
         if (transmission != 'Any' && transmission.isNotEmpty)
           'tr': transmission,
+        if (minPrice != null) 'mnp': minPrice!.round(),
         if (maxPrice != null) 'mp': maxPrice!.round(),
         if (maxMileage != null) 'mm': maxMileage,
         if (exteriorColor.isNotEmpty) 'ec': exteriorColor,
@@ -313,6 +317,7 @@ class ReadOnlySharedTarget {
       condition: (m['c']?.toString() ?? 'Any').trim(),
       drivetrain: (m['dt']?.toString() ?? 'Any').trim(),
       transmission: (m['tr']?.toString() ?? 'Any').trim(),
+      minPrice: (m['mnp'] as num?)?.toDouble(),
       maxPrice: (m['mp'] as num?)?.toDouble(),
       maxMileage: (m['mm'] as num?)?.toInt(),
       exteriorColor: (m['ec']?.toString() ?? '').trim(),

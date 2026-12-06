@@ -2495,32 +2495,31 @@ class NaturalLanguageVehicleParser {
         ? explicitEngine
         : extractEngineSpecFromText(strictNotes);
 
+    double? minPrice = _parseSafeDouble(raw['minPrice']);
+    if (minPrice != null && minPrice <= 0) minPrice = null;
+    if (minPrice != null && minPrice > 0 && minPrice < 500) {
+      minPrice = minPrice * 1000.0;
+    }
+
     double? maxPrice = _parseSafeDouble(raw['maxPrice']);
     if (maxPrice != null && maxPrice <= 0) maxPrice = null;
     if (maxPrice != null && maxPrice > 0 && maxPrice < 500) {
       maxPrice = maxPrice * 1000.0;
     }
-    if (maxPrice == null && combinedRaw.isNotEmpty) {
-      final budgetReg = RegExp(
-        r'(?:under|below|max|up\s+to|less\s+than|around|budget(?:\s+of)?|<=?)\s*\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b|\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)\b|\$\s*(\d{1,3}(?:,\d{3})+)\b',
-        caseSensitive: false,
-      );
-      final m = budgetReg.firstMatch(combinedRaw);
-      if (m != null) {
-        if (m.group(1) != null) {
-          var val = double.tryParse(m.group(1)!.replaceAll(',', '')) ?? 0.0;
-          if (m.group(2) != null || (val > 0 && val < 500)) val *= 1000.0;
-          if (val >= 1000) maxPrice = val;
-        } else if (m.group(3) != null) {
-          final val =
-              (double.tryParse(m.group(3)!.replaceAll(',', '')) ?? 0.0) *
-                  1000.0;
-          if (val >= 1000) maxPrice = val;
-        } else if (m.group(5) != null) {
-          final val = double.tryParse(m.group(5)!.replaceAll(',', '')) ?? 0.0;
-          if (val >= 1000) maxPrice = val;
-        }
+
+    if ((minPrice == null || maxPrice == null) && combinedRaw.isNotEmpty) {
+      final bounds = extractPriceBoundsFromText(combinedRaw);
+      if (minPrice == null && bounds.minPrice != null) {
+        minPrice = bounds.minPrice;
       }
+      if (maxPrice == null && bounds.maxPrice != null) {
+        maxPrice = bounds.maxPrice;
+      }
+    }
+    if (minPrice != null && maxPrice != null && minPrice > maxPrice) {
+      final tmp = minPrice;
+      minPrice = maxPrice;
+      maxPrice = tmp;
     }
 
     int? minYear = _parseSafeInt(raw['minYear']);
@@ -2629,6 +2628,7 @@ class NaturalLanguageVehicleParser {
       'bedLength': bedLength,
       'cabStyle': cabStyle,
       'engineSpec': engineSpec,
+      'minPrice': minPrice,
       'maxPrice': maxPrice,
       'maxMileage': maxMileage,
       'drivetrain': drivetrain,
@@ -2641,6 +2641,141 @@ class NaturalLanguageVehicleParser {
       'strictPackages': strictPackages,
       'preferenceClauses': preferenceClauses,
     };
+  }
+
+  static double? _parsePriceCandidateValue(
+    String? rawNumStr,
+    String? kSuffix,
+    bool hasDollarSign,
+  ) {
+    if (rawNumStr == null || rawNumStr.trim().isEmpty) return null;
+    final cleanStr = rawNumStr.trim();
+    final hasComma = cleanStr.contains(',');
+    var val = double.tryParse(cleanStr.replaceAll(',', ''));
+    if (val == null || !val.isFinite || val <= 0) return null;
+    final hasK = kSuffix != null && kSuffix.trim().isNotEmpty;
+    if (hasK) {
+      val *= 1000.0;
+    } else if (hasDollarSign && val < 500) {
+      val *= 1000.0;
+    }
+    if (val < 1000) return null;
+    if (!hasDollarSign && !hasK && !hasComma && val >= 1900 && val <= 2100) {
+      return null;
+    }
+    return val;
+  }
+
+  /// Extracts `minPrice` and/or `maxPrice` from natural-language search queries
+  /// (e.g. `"over $35k"`, `"between $25,000 and $40,000"`, `"$30k - $50k"`, `"under $60k"`).
+  static ({double? minPrice, double? maxPrice}) extractPriceBoundsFromText(
+    String text,
+  ) {
+    final s = text.trim();
+    if (s.isEmpty) return (minPrice: null, maxPrice: null);
+
+    double? extractedMin;
+    double? extractedMax;
+
+    final rangeReg = RegExp(
+      r'(?:between\s+|from\s+)?(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\s*(?:to|and|through|thru|[-–—])\s*(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b(?![\d]|,\d|\.\d|\s*(?:k\b|thousand\b|mi\b|miles?\b|km\b|doors?\b|dr\b|ft\b|feet\b|foot\b|speed\b))',
+      caseSensitive: false,
+    );
+    for (final rm in rangeReg.allMatches(s)) {
+      final d1 = rm.group(1) != null;
+      final n1 = rm.group(2) ?? '';
+      final k1 = rm.group(3) ?? '';
+      final d2 = rm.group(4) != null;
+      final n2 = rm.group(5) ?? '';
+      final k2 = rm.group(6) ?? '';
+      final fullMatch = (rm.group(0) ?? '').trim();
+      final hasPriceSignal = d1 ||
+          d2 ||
+          k1.isNotEmpty ||
+          k2.isNotEmpty ||
+          n1.contains(',') ||
+          n2.contains(',') ||
+          RegExp(r'^(?:between|from)', caseSensitive: false).hasMatch(fullMatch);
+      if (!hasPriceSignal) continue;
+      final rawFirst = double.tryParse(n1.replaceAll(',', '')) ?? 0.0;
+      final effectiveK1 =
+          k1.isNotEmpty ? k1 : (k2.isNotEmpty && rawFirst < 500 ? 'k' : '');
+      final v1 = _parsePriceCandidateValue(n1, effectiveK1, d1 || d2);
+      final v2 = _parsePriceCandidateValue(n2, k2, d2 || d1);
+      if (v1 != null && v2 != null && v1 >= 1000 && v2 >= 1000) {
+        extractedMin = v1 < v2 ? v1 : v2;
+        extractedMax = v1 > v2 ? v1 : v2;
+        break;
+      }
+    }
+
+    if (extractedMin == null) {
+      final minReg = RegExp(
+        r'(?:\b(?:over|above|minimum(?:\s+price)?(?:\s+of)?|min(?:\s+price)?(?:\s+of)?|at\s+least|more\s+than|starting\s+(?:at|from)|priced?\s+from)|>=?)\s*(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b(?![\d]|,\d|\.\d|\s*(?:k\b|thousand\b|mi\b|miles?\b|km\b))|(\$\s*)(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\s*\+',
+        caseSensitive: false,
+      );
+      final minM = minReg.firstMatch(s);
+      if (minM != null) {
+        if (minM.group(2) != null) {
+          final hasDollar = minM.group(1) != null;
+          final numStr = minM.group(2)!;
+          final numVal = double.tryParse(numStr.replaceAll(',', '')) ?? 0.0;
+          final kStr = minM.group(3);
+          final impliedK =
+              (kStr == null || kStr.isEmpty) && numVal > 0 && numVal < 500
+                  ? 'k'
+                  : kStr;
+          final v = _parsePriceCandidateValue(numStr, impliedK, hasDollar);
+          if (v != null) extractedMin = v;
+        } else if (minM.group(5) != null) {
+          final v = _parsePriceCandidateValue(
+            minM.group(5),
+            minM.group(6),
+            minM.group(4) != null,
+          );
+          if (v != null) extractedMin = v;
+        }
+      }
+    }
+
+    if (extractedMax == null) {
+      final maxReg = RegExp(
+        r'(?:\b(?:under|below|max(?:\s+price)?(?:\s+of)?|maximum(?:\s+price)?(?:\s+of)?|up\s+to|less\s+than|no\s+more\s+than|around|budget(?:\s+of)?)|<=?)\s*(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b(?![\d]|,\d|\.\d|\s*(?:k\b|thousand\b|mi\b|miles?\b|km\b))',
+        caseSensitive: false,
+      );
+      final maxM = maxReg.firstMatch(s);
+      if (maxM != null && maxM.group(2) != null) {
+        final hasDollar = maxM.group(1) != null;
+        final numStr = maxM.group(2)!;
+        final numVal = double.tryParse(numStr.replaceAll(',', '')) ?? 0.0;
+        final kStr = maxM.group(3);
+        final impliedK =
+            (kStr == null || kStr.isEmpty) && numVal > 0 && numVal < 500
+                ? 'k'
+                : kStr;
+        final v = _parsePriceCandidateValue(numStr, impliedK, hasDollar);
+        if (v != null) extractedMax = v;
+      }
+    }
+
+    if (extractedMin == null && extractedMax == null) {
+      final standaloneReg = RegExp(
+        r'\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)\b(?!\s*\+)|\$\s*(\d{1,3}(?:,\d{3})+)\b(?!\s*\+)',
+        caseSensitive: false,
+      );
+      final sm = standaloneReg.firstMatch(s);
+      if (sm != null) {
+        if (sm.group(1) != null) {
+          final v = _parsePriceCandidateValue(sm.group(1), sm.group(2), true);
+          if (v != null) extractedMax = v;
+        } else if (sm.group(3) != null) {
+          final v = _parsePriceCandidateValue(sm.group(3), '', true);
+          if (v != null) extractedMax = v;
+        }
+      }
+    }
+
+    return (minPrice: extractedMin, maxPrice: extractedMax);
   }
 
   /// Builds human-readable chips describing what criteria the app understood
@@ -2699,9 +2834,18 @@ class NaturalLanguageVehicleParser {
       chips.add('Colors: ${colorsList.join(', ')}');
     }
 
+    String fmtDollars(double v) => v
+        .round()
+        .toString()
+        .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+    final minP = parsed['minPrice'] as double?;
     final maxP = parsed['maxPrice'] as double?;
-    if (maxP != null && maxP > 0) {
-      chips.add('Max Price: \$${maxP.toStringAsFixed(0)}');
+    if (minP != null && minP > 0 && maxP != null && maxP > 0) {
+      chips.add('Price: \$${fmtDollars(minP)}–\$${fmtDollars(maxP)}');
+    } else if (minP != null && minP > 0) {
+      chips.add('Min Price: \$${fmtDollars(minP)}');
+    } else if (maxP != null && maxP > 0) {
+      chips.add('Max Price: \$${fmtDollars(maxP)}');
     }
 
     final maxMi = parsed['maxMileage'] as int?;

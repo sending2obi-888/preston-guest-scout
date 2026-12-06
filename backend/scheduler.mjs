@@ -396,6 +396,7 @@ async function evaluateTargetsForGuest(guest, targetsToRun) {
       cabStyle: target.cabStyle || '',
       doors: target.doors || '',
       engineSpec: target.engineSpec || '',
+      minPrice: target.minPrice,
       maxPrice: target.maxPrice,
       maxMileage: target.maxMileage,
       drivetrain: target.drivetrain || 'Any',

@@ -1538,29 +1538,30 @@ export function parseNaturalLanguageCriteria(guest = {}) {
   const explicitEngine = String(guest.engineSpec || '').trim();
   const engineSpec = explicitEngine || extractEngineSpecFromText(strictNotes);
 
-  // 5. Max Price
+  // 5. Min & Max Price
+  let minPrice =
+    guest.minPrice != null && Number(guest.minPrice) > 0 ? Number(guest.minPrice) : null;
+  if (minPrice != null && minPrice > 0 && minPrice < 500) {
+    minPrice = minPrice * 1000;
+  }
+
   let maxPrice =
     guest.maxPrice != null && Number(guest.maxPrice) > 0 ? Number(guest.maxPrice) : null;
   if (maxPrice != null && maxPrice > 0 && maxPrice < 500) {
     maxPrice = maxPrice * 1000;
   }
-  if (maxPrice == null && combinedRaw) {
-    const budgetRegex =
-      /(?:under|below|max|up\s+to|less\s+than|around|budget(?:\s+of)?|<=?)\s*\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b|\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)\b|\$\s*(\d{1,3}(?:,\d{3})+)\b/i;
-    const m = combinedRaw.match(budgetRegex);
-    if (m) {
-      if (m[1]) {
-        let val = parseFloat(m[1].replace(/,/g, ''));
-        if (m[2] || (val > 0 && val < 500)) val *= 1000;
-        if (val >= 1000) maxPrice = val;
-      } else if (m[3]) {
-        const val = parseFloat(m[3].replace(/,/g, '')) * 1000;
-        if (val >= 1000) maxPrice = val;
-      } else if (m[5]) {
-        const val = parseFloat(m[5].replace(/,/g, ''));
-        if (val >= 1000) maxPrice = val;
-      }
+
+  if ((minPrice == null || maxPrice == null) && combinedRaw) {
+    const bounds = extractPriceBoundsFromText(combinedRaw);
+    if (minPrice == null && bounds.minPrice != null) {
+      minPrice = bounds.minPrice;
     }
+    if (maxPrice == null && bounds.maxPrice != null) {
+      maxPrice = bounds.maxPrice;
+    }
+  }
+  if (minPrice != null && maxPrice != null && minPrice > maxPrice) {
+    [minPrice, maxPrice] = [maxPrice, minPrice];
   }
 
   // 6. Min/Max Year & Max Mileage
@@ -1653,6 +1654,7 @@ export function parseNaturalLanguageCriteria(guest = {}) {
     transmission,
     minYear,
     maxYear,
+    minPrice,
     maxPrice,
     maxMileage,
     exteriorColor,
@@ -1664,6 +1666,113 @@ export function parseNaturalLanguageCriteria(guest = {}) {
     preferenceClauses,
   };
 }
+
+function parsePriceCandidateValue(rawNumStr, kSuffix, hasDollarSign) {
+  if (!rawNumStr) return null;
+  const cleanStr = String(rawNumStr).trim();
+  const hasComma = cleanStr.includes(',');
+  let val = parseFloat(cleanStr.replace(/,/g, ''));
+  if (!Number.isFinite(val) || val <= 0) return null;
+  const hasK = Boolean(kSuffix);
+  if (hasK) {
+    val *= 1000;
+  } else if (hasDollarSign && val < 500) {
+    val *= 1000;
+  }
+  if (val < 1000) return null;
+  if (!hasDollarSign && !hasK && !hasComma && val >= 1900 && val <= 2100) {
+    return null;
+  }
+  return val;
+}
+
+export function extractPriceBoundsFromText(text = '') {
+  const s = String(text || '');
+  if (!s.trim()) return { minPrice: null, maxPrice: null };
+
+  let extractedMin = null;
+  let extractedMax = null;
+
+  // 1. Price range: "between $25k and $40k", "$25,000 - $40,000", "from $30k to $45k", "25k-40k"
+  const rangeRegex =
+    /(?:between\s+|from\s+)?(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\s*(?:to|and|through|thru|[-–—])\s*(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b(?![\d]|,\d|\.\d|\s*(?:k\b|thousand\b|mi\b|miles?\b|km\b|doors?\b|dr\b|ft\b|feet\b|foot\b|speed\b))/gi;
+  for (const rm of s.matchAll(rangeRegex)) {
+    const d1 = Boolean(rm[1]);
+    const k1 = rm[3] || '';
+    const d2 = Boolean(rm[4]);
+    const k2 = rm[6] || '';
+    const hasPriceSignal =
+      d1 ||
+      d2 ||
+      Boolean(k1) ||
+      Boolean(k2) ||
+      rm[2].includes(',') ||
+      rm[5].includes(',') ||
+      /^(?:between|from)/i.test(rm[0].trim());
+    if (!hasPriceSignal) continue;
+    const effectiveK1 =
+      k1 || (!k1 && k2 && parseFloat(rm[2].replace(/,/g, '')) < 500 ? 'k' : '');
+    const v1 = parsePriceCandidateValue(rm[2], effectiveK1, d1 || d2);
+    const v2 = parsePriceCandidateValue(rm[5], k2, d2 || d1);
+    if (v1 != null && v2 != null && v1 >= 1000 && v2 >= 1000) {
+      extractedMin = Math.min(v1, v2);
+      extractedMax = Math.max(v1, v2);
+      break;
+    }
+  }
+
+  // 2. Explicit minimum price: "over $30k", "above $25,000", "at least 20k", "min price $35,000", "$30k+"
+  if (extractedMin == null) {
+    const minRegex =
+      /(?:\b(?:over|above|minimum(?:\s+price)?(?:\s+of)?|min(?:\s+price)?(?:\s+of)?|at\s+least|more\s+than|starting\s+(?:at|from)|priced?\s+from)|>=?)\s*(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b(?![\d]|,\d|\.\d|\s*(?:k\b|thousand\b|mi\b|miles?\b|km\b))|(\$\s*)(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\s*\+/i;
+    const minM = s.match(minRegex);
+    if (minM) {
+      if (minM[2]) {
+        const hasDollar = Boolean(minM[1]);
+        const numVal = parseFloat(minM[2].replace(/,/g, ''));
+        const impliedK = !minM[3] && numVal > 0 && numVal < 500 ? 'k' : minM[3];
+        const v = parsePriceCandidateValue(minM[2], impliedK, hasDollar);
+        if (v != null) extractedMin = v;
+      } else if (minM[5]) {
+        const v = parsePriceCandidateValue(minM[5], minM[6], Boolean(minM[4]));
+        if (v != null) extractedMin = v;
+      }
+    }
+  }
+
+  // 3. Explicit maximum price: "under $60k", "below $45,000", "max $50k", "up to $35,000", "budget $40k"
+  if (extractedMax == null) {
+    const maxRegex =
+      /(?:\b(?:under|below|max(?:\s+price)?(?:\s+of)?|maximum(?:\s+price)?(?:\s+of)?|up\s+to|less\s+than|no\s+more\s+than|around|budget(?:\s+of)?)|<=?)\s*(\$\s*)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)?\b(?![\d]|,\d|\.\d|\s*(?:k\b|thousand\b|mi\b|miles?\b|km\b))/i;
+    const maxM = s.match(maxRegex);
+    if (maxM && maxM[2]) {
+      const hasDollar = Boolean(maxM[1]);
+      const numVal = parseFloat(maxM[2].replace(/,/g, ''));
+      const impliedK = !maxM[3] && numVal > 0 && numVal < 500 ? 'k' : maxM[3];
+      const v = parsePriceCandidateValue(maxM[2], impliedK, hasDollar);
+      if (v != null) extractedMax = v;
+    }
+  }
+
+  // 4. Fallback standalone "$45k" or "$45,000" -> maxPrice only when no minPrice/range consumed it
+  if (extractedMin == null && extractedMax == null) {
+    const standaloneDollarRegex =
+      /\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(k|thousand)\b(?!\s*\+)|\$\s*(\d{1,3}(?:,\d{3})+)\b(?!\s*\+)/i;
+    const sm = s.match(standaloneDollarRegex);
+    if (sm) {
+      if (sm[1]) {
+        const v = parsePriceCandidateValue(sm[1], sm[2], true);
+        if (v != null) extractedMax = v;
+      } else if (sm[3]) {
+        const v = parsePriceCandidateValue(sm[3], '', true);
+        if (v != null) extractedMax = v;
+      }
+    }
+  }
+
+  return { minPrice: extractedMin, maxPrice: extractedMax };
+}
+
 
 export function expandPrestonModelVariants(make, model) {
   const m = String(model || '').trim();

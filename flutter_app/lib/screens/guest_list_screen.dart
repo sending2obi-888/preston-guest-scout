@@ -460,7 +460,17 @@ class _GuestListScreenState extends State<GuestListScreen> {
                                                                   .drivetrain !=
                                                               'Any')
                                                             guest.drivetrain,
-                                                          if (guest.maxPrice !=
+                                                          if (guest.minPrice !=
+                                                                  null &&
+                                                              guest.maxPrice !=
+                                                                  null)
+                                                            '${currencyFmt.format(guest.minPrice)}–${currencyFmt.format(guest.maxPrice)}'
+                                                          else if (guest
+                                                                  .minPrice !=
+                                                              null)
+                                                            'Min ${currencyFmt.format(guest.minPrice)}'
+                                                          else if (guest
+                                                                  .maxPrice !=
                                                               null)
                                                             'Max ${currencyFmt.format(guest.maxPrice)}',
                                                           if (guest

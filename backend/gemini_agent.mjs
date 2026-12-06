@@ -132,7 +132,20 @@ export function preFilterCandidates(rawGuest, candidates) {
       return false;
     }
 
-    // 11. Strict maxPrice cap
+    // 11. Strict minPrice floor & maxPrice cap
+    if (guest.minPrice != null && Number(guest.minPrice) > 0) {
+      const floor = Number(guest.minPrice);
+      const effectivePrice =
+        typeof v.price === 'number' && v.price > 0
+          ? v.price
+          : typeof v.msrp === 'number' && v.msrp > 0
+            ? v.msrp
+            : null;
+      if (effectivePrice == null || effectivePrice < floor) {
+        return false;
+      }
+    }
+
     if (guest.maxPrice != null && Number(guest.maxPrice) > 0) {
       const cap = Number(guest.maxPrice);
       const effectivePrice =
@@ -332,6 +345,19 @@ export function doesStoredMatchSatisfyTarget(matchObj, rawTarget) {
     return false;
   }
 
+  if (spec.minPrice != null && Number(spec.minPrice) > 0) {
+    const floor = Number(spec.minPrice);
+    const effectivePrice =
+      typeof v.price === 'number' && v.price > 0
+        ? v.price
+        : typeof v.msrp === 'number' && v.msrp > 0
+          ? v.msrp
+          : null;
+    if (effectivePrice != null && effectivePrice < floor) {
+      return false;
+    }
+  }
+
   if (spec.maxPrice != null && Number(spec.maxPrice) > 0) {
     const cap = Number(spec.maxPrice);
     const effectivePrice =
@@ -459,12 +485,22 @@ export function deterministicEvaluate(rawGuest, candidates) {
     }
 
     // 6. Price check
-    if (guest.maxPrice && v.price) {
+    if (guest.minPrice && guest.maxPrice && v.price) {
+      matchedFeatures.push(
+        `$${v.price.toLocaleString()} Preston Price (Within $${Number(guest.minPrice).toLocaleString()}–$${Number(guest.maxPrice).toLocaleString()} range)`
+      );
+      score += 4;
+    } else if (guest.maxPrice && v.price) {
       const savings = Math.round(Number(guest.maxPrice) - v.price);
       matchedFeatures.push(
         savings > 0
           ? `$${v.price.toLocaleString()} Preston Price ($${savings.toLocaleString()} under $${Number(guest.maxPrice).toLocaleString()} cap)`
           : `Meets $${Number(guest.maxPrice).toLocaleString()} Max Budget`
+      );
+      score += 4;
+    } else if (guest.minPrice && v.price) {
+      matchedFeatures.push(
+        `$${v.price.toLocaleString()} Preston Price (Meets $${Number(guest.minPrice).toLocaleString()}+ min price)`
       );
       score += 4;
     }
@@ -548,6 +584,15 @@ export function deterministicEvaluate(rawGuest, candidates) {
     const dedupedFeatures = Array.from(new Set(matchedFeatures)).slice(0, 8);
     const clampedScore = Math.min(99, score);
 
+    const priceSpecLabel =
+      guest.minPrice && guest.maxPrice
+        ? `$${Number(guest.minPrice).toLocaleString()}–$${Number(guest.maxPrice).toLocaleString()} price range`
+        : guest.minPrice
+          ? `$${Number(guest.minPrice).toLocaleString()}+ min price`
+          : guest.maxPrice
+            ? `under $${Number(guest.maxPrice).toLocaleString()} budget`
+            : null;
+
     const specSummaryParts = [
       guest.make || null,
       guest.model || null,
@@ -557,7 +602,7 @@ export function deterministicEvaluate(rawGuest, candidates) {
       guest.cabStyle || null,
       guest.transmission && guest.transmission !== 'Any' ? `${guest.transmission} transmission` : null,
       guest.drivetrain && guest.drivetrain !== 'Any' ? guest.drivetrain : null,
-      guest.maxPrice ? `under $${Number(guest.maxPrice).toLocaleString()} budget` : null,
+      priceSpecLabel,
     ].filter(Boolean);
 
     results.push({
@@ -670,6 +715,7 @@ export async function evaluateInventoryWithGeminiAgent(rawGuest, candidates) {
     bedLength: guest.bedLength || '',
     cabStyle: guest.cabStyle || '',
     engineSpec: guest.engineSpec || '',
+    minPrice: guest.minPrice,
     maxPrice: guest.maxPrice,
     maxMileage: guest.maxMileage,
     drivetrain: guest.drivetrain,

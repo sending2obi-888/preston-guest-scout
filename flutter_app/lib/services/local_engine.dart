@@ -381,6 +381,7 @@ class LocalScoutEngine {
       'bedLength': parsed['bedLength'],
       'cabStyle': parsed['cabStyle'],
       'engineSpec': parsed['engineSpec'],
+      'minPrice': parsed['minPrice'],
       'maxPrice': parsed['maxPrice'],
       'maxMileage': parsed['maxMileage'],
       'drivetrain': parsed['drivetrain'],
@@ -501,6 +502,7 @@ class LocalScoutEngine {
       'bedLength': primary['bedLength'],
       'cabStyle': primary['cabStyle'],
       'engineSpec': primary['engineSpec'],
+      'minPrice': primary['minPrice'],
       'maxPrice': primary['maxPrice'],
       'maxMileage': primary['maxMileage'],
       'drivetrain': primary['drivetrain'],
@@ -798,6 +800,7 @@ class LocalScoutEngine {
     final targetCondition = (spec['condition']?.toString() ?? 'Any').trim();
     final minYear = _asInt(spec['minYear']);
     final maxYear = _asInt(spec['maxYear']);
+    final minPrice = _asDouble(spec['minPrice']);
     final maxPrice = _asDouble(spec['maxPrice']);
     final maxMileage = _asInt(spec['maxMileage']);
     final locationHints = (spec['locationHints'] as List<dynamic>? ?? const [])
@@ -928,6 +931,20 @@ class LocalScoutEngine {
     final yr = _asInt(v['year']);
     if (minYear != null && yr != null && yr < minYear) return false;
     if (maxYear != null && yr != null && yr > maxYear) return false;
+
+    if (minPrice != null && minPrice > 0) {
+      final pr = _asDouble(v['price']);
+      final msrp = _asDouble(v['msrp']);
+      final effectivePrice = (pr != null && pr > 0)
+          ? pr
+          : ((msrp != null && msrp > 0) ? msrp : null);
+      if (effectivePrice == null && strictMissingSpecs) {
+        return false;
+      }
+      if (effectivePrice != null && effectivePrice < minPrice) {
+        return false;
+      }
+    }
 
     if (maxPrice != null && maxPrice > 0) {
       final pr = _asDouble(v['price']);
@@ -1172,6 +1189,7 @@ class LocalScoutEngine {
     String trim = '',
     String doors = '',
     String bedLength = '',
+    double? minPrice,
     double? maxPrice,
     int? maxMileage,
     String drivetrain = 'Any',
@@ -1197,6 +1215,7 @@ class LocalScoutEngine {
       'trim': trim,
       'doors': doors,
       'bedLength': bedLength,
+      'minPrice': minPrice,
       'maxPrice': maxPrice,
       'maxMileage': maxMileage,
       'drivetrain': drivetrain,
@@ -1717,6 +1736,7 @@ class LocalScoutEngine {
       bedLength: target.bedLength,
       cabStyle: target.cabStyle,
       engineSpec: target.engineSpec,
+      minPrice: target.minPrice,
       maxPrice: target.maxPrice,
       maxMileage: target.maxMileage,
       drivetrain: target.drivetrain,
@@ -1745,6 +1765,7 @@ class LocalScoutEngine {
     String trim = '',
     String doors = '',
     String bedLength = '',
+    double? minPrice,
     double? maxPrice,
     int? maxMileage,
     String drivetrain = 'Any',
@@ -1774,6 +1795,7 @@ class LocalScoutEngine {
         'trim': trim,
         'doors': doors,
         'bedLength': bedLength,
+        'minPrice': minPrice,
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,
@@ -1794,6 +1816,7 @@ class LocalScoutEngine {
         newTargetModel.doors.isNotEmpty ||
         newTargetModel.bedLength.isNotEmpty ||
         newTargetModel.exteriorColor.isNotEmpty ||
+        newTargetModel.minPrice != null ||
         newTargetModel.maxPrice != null ||
         newTargetModel.minYear != null ||
         newTargetModel.maxYear != null ||
@@ -1866,6 +1889,7 @@ class LocalScoutEngine {
     String trim = '',
     String doors = '',
     String bedLength = '',
+    double? minPrice,
     double? maxPrice,
     int? maxMileage,
     String drivetrain = 'Any',
@@ -1918,6 +1942,7 @@ class LocalScoutEngine {
         'trim': trim,
         'doors': doors,
         'bedLength': bedLength,
+        'minPrice': minPrice,
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,
@@ -1939,6 +1964,7 @@ class LocalScoutEngine {
         updatedTargetModel.doors.isNotEmpty ||
         updatedTargetModel.bedLength.isNotEmpty ||
         updatedTargetModel.exteriorColor.isNotEmpty ||
+        updatedTargetModel.minPrice != null ||
         updatedTargetModel.maxPrice != null ||
         updatedTargetModel.minYear != null ||
         updatedTargetModel.maxYear != null ||
@@ -3066,13 +3092,20 @@ class LocalScoutEngine {
         .first
         .replaceAll(
           RegExp(
-            r'\b(?:under|below|max|up\s+to|less\s+than|around|budget(?:\s+of)?)\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b',
+            r'\b(?:between|from)\s+\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s+(?:and|to|through|thru)\s+\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b',
             caseSensitive: false,
           ),
           ' ',
         )
         .replaceAll(
-          RegExp(r'\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b',
+          RegExp(
+            r'\b(?:under|below|max(?:\s+price)?|maximum(?:\s+price)?|up\s+to|less\s+than|no\s+more\s+than|around|budget(?:\s+of)?|over|above|min(?:\s+price)?|minimum(?:\s+price)?|at\s+least|more\s+than|starting\s+(?:at|from))\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*\+?',
               caseSensitive: false),
           ' ',
         )
@@ -3846,6 +3879,7 @@ class LocalScoutEngine {
       'bedLength': guest.bedLength,
       'cabStyle': guest.cabStyle,
       'engineSpec': guest.engineSpec,
+      'minPrice': guest.minPrice,
       'maxPrice': guest.maxPrice,
       'maxMileage': guest.maxMileage,
       'drivetrain': guest.drivetrain,
@@ -3872,6 +3906,7 @@ class LocalScoutEngine {
     final targetCondition = (spec['condition']?.toString() ?? 'Any').trim();
     final minYear = _asInt(spec['minYear']);
     final maxYear = _asInt(spec['maxYear']);
+    final minPrice = _asDouble(spec['minPrice']);
     final maxPrice = _asDouble(spec['maxPrice']);
     final maxMileage = _asInt(spec['maxMileage']);
     final locationHints = (spec['locationHints'] as List<dynamic>? ?? const [])
@@ -3972,6 +4007,17 @@ class LocalScoutEngine {
         return false;
       }
 
+      if (minPrice != null && minPrice > 0) {
+        final pr = _asDouble(v['price']);
+        final msrp = _asDouble(v['msrp']);
+        final effectivePrice = (pr != null && pr > 0)
+            ? pr
+            : ((msrp != null && msrp > 0) ? msrp : null);
+        if (effectivePrice == null || effectivePrice < minPrice) {
+          return false;
+        }
+      }
+
       if (maxPrice != null && maxPrice > 0) {
         final pr = _asDouble(v['price']);
         final msrp = _asDouble(v['msrp']);
@@ -4024,6 +4070,7 @@ class LocalScoutEngine {
     final targetDt = (spec['drivetrain']?.toString() ?? 'Any').trim();
     final targetTrans = (spec['transmission']?.toString() ?? 'Any').trim();
     final targetColor = (spec['exteriorColor']?.toString() ?? '').trim();
+    final minPrice = _asDouble(spec['minPrice']);
     final maxPrice = _asDouble(spec['maxPrice']);
     final strictPackages =
         (spec['strictPackages'] as List<dynamic>? ?? const [])
@@ -4101,11 +4148,19 @@ class LocalScoutEngine {
       }
 
       final pr = _asDouble(v['price']);
-      if (maxPrice != null && pr != null) {
+      if (minPrice != null && maxPrice != null && pr != null) {
+        matched.add(
+            '\$${pr.toStringAsFixed(0)} Preston Price (Within \$${minPrice.toStringAsFixed(0)}–\$${maxPrice.toStringAsFixed(0)} range)');
+        score += 4;
+      } else if (maxPrice != null && pr != null) {
         final diff = (maxPrice - pr).round();
         matched.add(diff > 0
             ? '\$${pr.toStringAsFixed(0)} Preston Price (\$$diff under \$${maxPrice.toStringAsFixed(0)} cap)'
             : 'Within \$${maxPrice.toStringAsFixed(0)} Budget');
+        score += 4;
+      } else if (minPrice != null && pr != null) {
+        matched.add(
+            '\$${pr.toStringAsFixed(0)} Preston Price (Meets \$${minPrice.toStringAsFixed(0)}+ min price)');
         score += 4;
       }
 
@@ -4247,7 +4302,7 @@ class LocalScoutEngine {
                   'parts': [
                     {
                       'text':
-                          'Evaluate live prestonmotor.com vehicles against the guest\'s exact requirements (make, exact model, exact trim, doors, bedLength, cabStyle, drivetrain, transmission, exteriorColors — matching ANY listed color when multiple colors are chosen — and budget). Only include vehicles that satisfy every specified criterion. Return JSON with overallSummary and matches (array of {vin, matchScore, matchedFeatures, agentSummary}).'
+                          'Evaluate live prestonmotor.com vehicles against the guest\'s exact requirements (make, exact model, exact trim, doors, bedLength, cabStyle, drivetrain, transmission, exteriorColors — matching ANY listed color when multiple colors are chosen — and minPrice/maxPrice budget bounds). Only include vehicles that satisfy every specified criterion. Return JSON with overallSummary and matches (array of {vin, matchScore, matchedFeatures, agentSummary}).'
                     }
                   ]
                 },
@@ -4271,6 +4326,7 @@ class LocalScoutEngine {
                             'exteriorColor': guest.exteriorColor,
                             'exteriorColors': NaturalLanguageVehicleParser
                                 .parseExteriorColors(guest.exteriorColor),
+                            'minPrice': guest.minPrice,
                             'maxPrice': guest.maxPrice,
                             'features': guest.features,
                             'notes': guest.notes,
@@ -5129,7 +5185,7 @@ class LocalScoutEngine {
               .whereType<Map>()
               .map(
                 (t) =>
-                    '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
+                    '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['minPrice']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
               )
               .join(';;');
           final notes = (norm['clientNotes'] as List<dynamic>? ?? [])
@@ -5161,7 +5217,7 @@ class LocalScoutEngine {
         .whereType<Map>()
         .map(
           (t) =>
-              '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
+              '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['minPrice']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
         )
         .join(';;');
     final notes = (g['clientNotes'] as List<dynamic>? ?? [])

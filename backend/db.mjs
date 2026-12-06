@@ -35,6 +35,7 @@ db.exec(`
     make TEXT DEFAULT '',
     model TEXT DEFAULT '',
     trim TEXT DEFAULT '',
+    min_price REAL,
     max_price REAL,
     max_mileage INTEGER,
     drivetrain TEXT DEFAULT 'Any',
@@ -197,6 +198,7 @@ for (const ddl of [
   `ALTER TABLE guests ADD COLUMN seen_match_vins_json TEXT DEFAULT '[]'`,
   `ALTER TABLE guests ADD COLUMN scheduled_call_vins_json TEXT DEFAULT '[]'`,
   `ALTER TABLE guests ADD COLUMN doors TEXT DEFAULT ''`,
+  `ALTER TABLE guests ADD COLUMN min_price REAL`,
   `ALTER TABLE guests ADD COLUMN transmission TEXT DEFAULT 'Any'`,
   `ALTER TABLE guests ADD COLUMN criteria_updated_at TEXT`,
   `ALTER TABLE guests ADD COLUMN last_full_scan_at TEXT`,
@@ -304,7 +306,11 @@ export function formatVehicleTargetLabel(rawTarget) {
   if (t.bedLength) qualifiers.push(formatBedLengthLabel(t.bedLength));
 
   if (parts.length === 0 && qualifiers.length === 0) {
+    if (t.minPrice && t.maxPrice) {
+      return `Vehicles $${Number(t.minPrice).toLocaleString()}–$${Number(t.maxPrice).toLocaleString()}`;
+    }
     if (t.maxPrice) return `Vehicles under $${Number(t.maxPrice).toLocaleString()}`;
+    if (t.minPrice) return `Vehicles $${Number(t.minPrice).toLocaleString()}+`;
     if (t.notes) return String(t.notes).slice(0, 42);
     return 'Custom Vehicle Requirements';
   }
@@ -348,6 +354,7 @@ export function mapGuestRow(row) {
         bedLength: String(norm.bedLength || ''),
         cabStyle: String(norm.cabStyle || ''),
         engineSpec: String(norm.engineSpec || ''),
+        minPrice: norm.minPrice != null ? Number(norm.minPrice) : null,
         maxPrice: norm.maxPrice != null ? Number(norm.maxPrice) : null,
         maxMileage: norm.maxMileage != null ? Number(norm.maxMileage) : null,
         drivetrain: String(norm.drivetrain || 'Any'),
@@ -370,6 +377,7 @@ export function mapGuestRow(row) {
       model: row.model || '',
       trim: row.trim || '',
       doors: row.doors || '',
+      minPrice: row.min_price ?? null,
       maxPrice: row.max_price ?? null,
       maxMileage: row.max_mileage ?? null,
       drivetrain: row.drivetrain || 'Any',
@@ -390,6 +398,7 @@ export function mapGuestRow(row) {
       bedLength: normPrimary.bedLength || '',
       cabStyle: normPrimary.cabStyle || '',
       engineSpec: normPrimary.engineSpec || '',
+      minPrice: normPrimary.minPrice ?? null,
       maxPrice: normPrimary.maxPrice ?? null,
       maxMileage: normPrimary.maxMileage ?? null,
       drivetrain: normPrimary.drivetrain || 'Any',
@@ -469,6 +478,7 @@ export function mapGuestRow(row) {
     bedLength: primary.bedLength || '',
     cabStyle: primary.cabStyle || '',
     engineSpec: primary.engineSpec || '',
+    minPrice: primary.minPrice,
     maxPrice: primary.maxPrice,
     maxMileage: primary.maxMileage,
     drivetrain: primary.drivetrain || 'Any',

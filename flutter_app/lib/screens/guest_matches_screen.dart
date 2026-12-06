@@ -2158,7 +2158,19 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                           if (t.drivetrain != 'Any')
                             _specChip(
                                 Icons.settings_outlined, t.drivetrain, scheme),
-                          if (t.maxPrice != null)
+                          if (t.minPrice != null && t.maxPrice != null)
+                            _specChip(
+                              Icons.attach_money,
+                              '${currencyFmt.format(t.minPrice)}–${currencyFmt.format(t.maxPrice)}',
+                              scheme,
+                            )
+                          else if (t.minPrice != null)
+                            _specChip(
+                              Icons.attach_money,
+                              'Min ${currencyFmt.format(t.minPrice)}',
+                              scheme,
+                            )
+                          else if (t.maxPrice != null)
                             _specChip(
                               Icons.attach_money,
                               'Max ${currencyFmt.format(t.maxPrice)}',

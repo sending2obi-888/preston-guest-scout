@@ -12,6 +12,7 @@ class VehicleSearchTarget {
   final String bedLength;
   final String cabStyle;
   final String engineSpec;
+  final double? minPrice;
   final double? maxPrice;
   final int? maxMileage;
   final String drivetrain;
@@ -35,6 +36,7 @@ class VehicleSearchTarget {
     this.bedLength = '',
     this.cabStyle = '',
     this.engineSpec = '',
+    this.minPrice,
     this.maxPrice,
     this.maxMileage,
     this.drivetrain = 'Any',
@@ -63,6 +65,7 @@ class VehicleSearchTarget {
       bedLength: norm['bedLength']?.toString() ?? '',
       cabStyle: norm['cabStyle']?.toString() ?? '',
       engineSpec: norm['engineSpec']?.toString() ?? '',
+      minPrice: (norm['minPrice'] as num?)?.toDouble(),
       maxPrice: (norm['maxPrice'] as num?)?.toDouble(),
       maxMileage: (norm['maxMileage'] as num?)?.toInt(),
       drivetrain: norm['drivetrain']?.toString() ?? 'Any',
@@ -91,6 +94,7 @@ class VehicleSearchTarget {
         'bedLength': bedLength,
         'cabStyle': cabStyle,
         'engineSpec': engineSpec,
+        'minPrice': minPrice,
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,
@@ -130,8 +134,14 @@ class VehicleSearchTarget {
     }
 
     if (parts.isEmpty && qualifiers.isEmpty) {
+      if (minPrice != null && maxPrice != null) {
+        return 'Vehicles \$${minPrice!.toStringAsFixed(0)}–\$${maxPrice!.toStringAsFixed(0)}';
+      }
       if (maxPrice != null) {
         return 'Vehicles under \$${maxPrice!.toStringAsFixed(0)}';
+      }
+      if (minPrice != null) {
+        return 'Vehicles \$${minPrice!.toStringAsFixed(0)}+';
       }
       if (notes.trim().isNotEmpty) {
         final trimmed = notes.trim();
@@ -188,6 +198,7 @@ class GuestProfile {
   final String bedLength;
   final String cabStyle;
   final String engineSpec;
+  final double? minPrice;
   final double? maxPrice;
   final int? maxMileage;
   final String drivetrain;
@@ -225,6 +236,7 @@ class GuestProfile {
     this.bedLength = '',
     this.cabStyle = '',
     this.engineSpec = '',
+    this.minPrice,
     this.maxPrice,
     this.maxMileage,
     this.drivetrain = 'Any',
@@ -290,6 +302,7 @@ class GuestProfile {
           'bedLength': json['bedLength']?.toString() ?? '',
           'cabStyle': json['cabStyle']?.toString() ?? '',
           'engineSpec': json['engineSpec']?.toString() ?? '',
+          'minPrice': json['minPrice'],
           'maxPrice': json['maxPrice'],
           'maxMileage': json['maxMileage'],
           'drivetrain': json['drivetrain']?.toString() ?? 'Any',
@@ -371,6 +384,7 @@ class GuestProfile {
       bedLength: first.bedLength,
       cabStyle: first.cabStyle,
       engineSpec: first.engineSpec,
+      minPrice: first.minPrice,
       maxPrice: first.maxPrice,
       maxMileage: first.maxMileage,
       drivetrain: first.drivetrain,
@@ -414,6 +428,7 @@ class GuestProfile {
         'bedLength': bedLength,
         'cabStyle': cabStyle,
         'engineSpec': engineSpec,
+        'minPrice': minPrice,
         'maxPrice': maxPrice,
         'maxMileage': maxMileage,
         'drivetrain': drivetrain,

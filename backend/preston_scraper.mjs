@@ -459,10 +459,14 @@ function cleanKeywordFromNotes(notes) {
   return notes
     .split(/[.,;\n]/)[0]
     .replace(
-      /\b(?:under|below|max|up\s+to|less\s+than|around|budget(?:\s+of)?)\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b/gi,
+      /\b(?:between|from)\s+\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s+(?:and|to|through|thru)\s+\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b/gi,
       ' '
     )
-    .replace(/\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b/gi, ' ')
+    .replace(
+      /\b(?:under|below|max(?:\s+price)?|maximum(?:\s+price)?|up\s+to|less\s+than|no\s+more\s+than|around|budget(?:\s+of)?|over|above|min(?:\s+price)?|minimum(?:\s+price)?|at\s+least|more\s+than|starting\s+(?:at|from))\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b/gi,
+      ' '
+    )
+    .replace(/\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*\+?/gi, ' ')
     .replace(/\b(?:looking\s+for|wants?|needs?|targeting|a|an|the|at|in|with)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()

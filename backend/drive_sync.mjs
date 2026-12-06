@@ -236,13 +236,13 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
     const upsertGuestStmt = db.prepare(`
       INSERT INTO guests (
         id, name, phone, email, condition, min_year, max_year, make, model, trim,
-        max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
+        min_price, max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
         vehicle_targets_json, client_notes_json, deleted_note_ids_json,
         initial_search_completed, seen_match_vins_json, scheduled_call_vins_json,
         active, last_searched_at, last_full_scan_at, last_search_summary, created_at, updated_at, criteria_updated_at
       ) VALUES (
         @id, @name, @phone, @email, @condition, @min_year, @max_year, @make, @model, @trim,
-        @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
+        @min_price, @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
         @vehicle_targets_json, @client_notes_json, @deleted_note_ids_json,
         @initial_search_completed, @seen_match_vins_json, @scheduled_call_vins_json,
         @active, @last_searched_at, @last_full_scan_at, @last_search_summary, @created_at, @updated_at, @criteria_updated_at
@@ -257,6 +257,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         make = excluded.make,
         model = excluded.model,
         trim = excluded.trim,
+        min_price = excluded.min_price,
         max_price = excluded.max_price,
         max_mileage = excluded.max_mileage,
         drivetrain = excluded.drivetrain,
@@ -425,6 +426,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           make: String(rg.make || ''),
           model: String(rg.model || ''),
           trim: String(rg.trim || ''),
+          min_price: rg.minPrice != null ? Number(rg.minPrice) : null,
           max_price: rg.maxPrice != null ? Number(rg.maxPrice) : null,
           max_mileage: rg.maxMileage != null ? Number(rg.maxMileage) : null,
           drivetrain: String(rg.drivetrain || 'Any'),

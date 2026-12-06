@@ -38,6 +38,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
   final _makeCtrl = TextEditingController();
   final _modelCtrl = TextEditingController();
   final _trimCtrl = TextEditingController();
+  final _minPriceCtrl = TextEditingController();
   final _maxPriceCtrl = TextEditingController();
   final _maxMileageCtrl = TextEditingController();
   final _exteriorColorCtrl = TextEditingController();
@@ -149,6 +150,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     _makeCtrl.dispose();
     _modelCtrl.dispose();
     _trimCtrl.dispose();
+    _minPriceCtrl.dispose();
     _maxPriceCtrl.dispose();
     _maxMileageCtrl.dispose();
     _exteriorColorCtrl.dispose();
@@ -186,6 +188,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     _makeCtrl.clear();
     _modelCtrl.clear();
     _trimCtrl.clear();
+    _minPriceCtrl.clear();
     _maxPriceCtrl.clear();
     _maxMileageCtrl.clear();
     _exteriorColorCtrl.clear();
@@ -360,7 +363,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     );
   }
 
-  double? _parseMaxPrice(String raw) {
+  double? _parsePriceInput(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     final hasK = RegExp(r'[kK]\b').hasMatch(trimmed);
@@ -467,6 +470,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         _drivetrain != 'Any' ||
         _minYearCtrl.text.trim().isNotEmpty ||
         _maxYearCtrl.text.trim().isNotEmpty ||
+        _minPriceCtrl.text.trim().isNotEmpty ||
         _maxPriceCtrl.text.trim().isNotEmpty ||
         _maxMileageCtrl.text.trim().isNotEmpty ||
         _notesCtrl.text.trim().isNotEmpty ||
@@ -477,7 +481,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Please enter at least a Make, Model, Transmission, Number of Doors, Max Price, Color, or Requirements note for the Gemini Agent.',
+            'Please enter at least a Make, Model, Transmission, Number of Doors, Min/Max Price, Color, or Requirements note for the Gemini Agent.',
           ),
         ),
       );
@@ -498,7 +502,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         trim: _trimCtrl.text.trim(),
         doors: _doors,
         bedLength: _bedLength,
-        maxPrice: _parseMaxPrice(_maxPriceCtrl.text),
+        minPrice: _parsePriceInput(_minPriceCtrl.text),
+        maxPrice: _parsePriceInput(_maxPriceCtrl.text),
         maxMileage: int.tryParse(
           _maxMileageCtrl.text.replaceAll(RegExp(r'[^0-9]'), ''),
         ),
@@ -797,10 +802,11 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                           ),
                           const SizedBox(height: 12),
 
-                          // Make (with Quick Brand Dropdown Menu) + Model + Max Price
+                          // Make (with Quick Brand Dropdown Menu) + Model + Min/Max Price
                           LayoutBuilder(
                             builder: (context, constraints) {
-                              final wide = constraints.maxWidth > 640;
+                              final ultraWide = constraints.maxWidth > 760;
+                              final medium = constraints.maxWidth > 500;
                               final makeField = TextFormField(
                                 controller: _makeCtrl,
                                 onChanged: (_) => setState(() {}),
@@ -845,7 +851,24 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                   prefixIcon: Icon(Icons.commute_outlined),
                                 ),
                               );
+                              final minPriceField = TextFormField(
+                                key: const ValueKey('intake_min_price_field'),
+                                controller: _minPriceCtrl,
+                                keyboardType: TextInputType.text,
+                                onChanged: (_) => setState(() {}),
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'[0-9kK.$,\s]'),
+                                  ),
+                                ],
+                                decoration: const InputDecoration(
+                                  labelText: 'Min Price (\$)',
+                                  hintText: '25000 or 25K',
+                                  prefixIcon: Icon(Icons.attach_money),
+                                ),
+                              );
                               final maxPriceField = TextFormField(
+                                key: const ValueKey('intake_max_price_field'),
                                 controller: _maxPriceCtrl,
                                 keyboardType: TextInputType.text,
                                 onChanged: (_) => setState(() {}),
@@ -861,24 +884,38 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                 ),
                               );
 
-                              if (wide) {
+                              if (ultraWide) {
                                 return Row(
                                   children: [
-                                    Expanded(flex: 4, child: makeField),
+                                    Expanded(flex: 3, child: makeField),
                                     const SizedBox(width: 12),
-                                    Expanded(flex: 4, child: modelField),
+                                    Expanded(flex: 3, child: modelField),
                                     const SizedBox(width: 12),
-                                    Expanded(flex: 3, child: maxPriceField),
+                                    Expanded(flex: 2, child: minPriceField),
+                                    const SizedBox(width: 12),
+                                    Expanded(flex: 2, child: maxPriceField),
                                   ],
                                 );
                               }
                               return Column(
                                 children: [
-                                  makeField,
+                                  if (medium)
+                                    Row(
+                                      children: [
+                                        Expanded(child: makeField),
+                                        const SizedBox(width: 12),
+                                        Expanded(child: modelField),
+                                      ],
+                                    )
+                                  else ...[
+                                    makeField,
+                                    const SizedBox(height: 12),
+                                    modelField,
+                                  ],
                                   const SizedBox(height: 12),
                                   Row(
                                     children: [
-                                      Expanded(child: modelField),
+                                      Expanded(child: minPriceField),
                                       const SizedBox(width: 10),
                                       Expanded(child: maxPriceField),
                                     ],
@@ -918,6 +955,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                           ),
                           if (_notesCtrl.text.trim().isNotEmpty ||
                               _trimCtrl.text.trim().isNotEmpty ||
+                              _minPriceCtrl.text.trim().isNotEmpty ||
+                              _maxPriceCtrl.text.trim().isNotEmpty ||
                               _transmission != 'Any' ||
                               _hasSelectedColors ||
                               _doors.isNotEmpty ||
@@ -1754,7 +1793,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       'trim': _trimCtrl.text.trim(),
       'doors': _doors,
       'bedLength': _bedLength,
-      'maxPrice': _parseMaxPrice(_maxPriceCtrl.text),
+      'minPrice': _parsePriceInput(_minPriceCtrl.text),
+      'maxPrice': _parsePriceInput(_maxPriceCtrl.text),
       'maxMileage': int.tryParse(
         _maxMileageCtrl.text.replaceAll(RegExp(r'[^0-9]'), ''),
       ),

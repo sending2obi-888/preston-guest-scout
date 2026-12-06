@@ -26,6 +26,7 @@ function computeSnapshotSignature(guests, matches) {
         doors: t.doors || '',
         bedLength: t.bedLength || '',
         cabStyle: t.cabStyle || '',
+        minPrice: t.minPrice,
         maxPrice: t.maxPrice,
         maxMileage: t.maxMileage,
         drivetrain: t.drivetrain,
@@ -62,6 +63,7 @@ function buildGuestComparableSignature(g, matchCount) {
       doors: t.doors || '',
       bedLength: t.bedLength || '',
       cabStyle: t.cabStyle || '',
+      minPrice: t.minPrice ?? null,
       maxPrice: t.maxPrice ?? null,
       maxMileage: t.maxMileage ?? null,
       drivetrain: t.drivetrain || 'Any',
@@ -358,13 +360,13 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
   const upsertGuestStmt = db.prepare(`
     INSERT INTO guests (
       id, name, phone, email, condition, min_year, max_year, make, model, trim,
-      max_price, max_mileage, drivetrain, exterior_color, features_json, notes,
+      min_price, max_price, max_mileage, drivetrain, exterior_color, features_json, notes,
       vehicle_targets_json, client_notes_json, deleted_note_ids_json,
       initial_search_completed, seen_match_vins_json, scheduled_call_vins_json,
       active, last_searched_at, last_search_summary, created_at, updated_at
     ) VALUES (
       @id, @name, @phone, @email, @condition, @min_year, @max_year, @make, @model, @trim,
-      @max_price, @max_mileage, @drivetrain, @exterior_color, @features_json, @notes,
+      @min_price, @max_price, @max_mileage, @drivetrain, @exterior_color, @features_json, @notes,
       @vehicle_targets_json, @client_notes_json, @deleted_note_ids_json,
       @initial_search_completed, @seen_match_vins_json, @scheduled_call_vins_json,
       @active, @last_searched_at, @last_search_summary, @created_at, @updated_at
@@ -379,6 +381,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
       make = excluded.make,
       model = excluded.model,
       trim = excluded.trim,
+      min_price = excluded.min_price,
       max_price = excluded.max_price,
       max_mileage = excluded.max_mileage,
       drivetrain = excluded.drivetrain,
@@ -464,6 +467,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
               make: bg.make || '',
               model: bg.model || '',
               trim: bg.trim || '',
+              minPrice: bg.minPrice ?? null,
               maxPrice: bg.maxPrice ?? null,
               maxMileage: bg.maxMileage ?? null,
               drivetrain: bg.drivetrain || 'Any',
@@ -528,6 +532,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
         make: String(primary.make || ''),
         model: String(primary.model || ''),
         trim: String(primary.trim || ''),
+        min_price: primary.minPrice != null ? Number(primary.minPrice) : null,
         max_price: primary.maxPrice != null ? Number(primary.maxPrice) : null,
         max_mileage: primary.maxMileage != null ? Number(primary.maxMileage) : null,
         drivetrain: String(primary.drivetrain || 'Any'),

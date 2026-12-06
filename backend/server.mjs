@@ -131,6 +131,7 @@ function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
     transmission: rawSpec.transmission || 'Any',
     minYear: rawSpec.minYear ? Number(rawSpec.minYear) : null,
     maxYear: rawSpec.maxYear ? Number(rawSpec.maxYear) : null,
+    minPrice: rawSpec.minPrice ? Number(rawSpec.minPrice) : null,
     maxPrice: rawSpec.maxPrice ? Number(rawSpec.maxPrice) : null,
     maxMileage: rawSpec.maxMileage ? Number(rawSpec.maxMileage) : null,
     exteriorColor: (rawSpec.exteriorColor || '').trim(),
@@ -150,6 +151,7 @@ function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
     bedLength: normalized.bedLength || '',
     cabStyle: normalized.cabStyle || '',
     engineSpec: normalized.engineSpec || '',
+    minPrice: normalized.minPrice ?? null,
     maxPrice: normalized.maxPrice ?? null,
     maxMileage: normalized.maxMileage ?? null,
     drivetrain: normalized.drivetrain || 'Any',
@@ -509,11 +511,11 @@ const server = http.createServer(async (req, res) => {
       db.prepare(`
         INSERT INTO guests (
           id, name, phone, email, condition, min_year, max_year, make, model, trim,
-          max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
+          min_price, max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
           vehicle_targets_json, active, created_at, updated_at
         ) VALUES (
           @id, @name, @phone, @email, @condition, @min_year, @max_year, @make, @model, @trim,
-          @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
+          @min_price, @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
           @vehicle_targets_json, 1, @created_at, @updated_at
         )
       `).run({
@@ -527,6 +529,7 @@ const server = http.createServer(async (req, res) => {
         make: primary.make || '',
         model: primary.model || '',
         trim: primary.trim || '',
+        min_price: primary.minPrice,
         max_price: primary.maxPrice,
         max_mileage: primary.maxMileage,
         drivetrain: primary.drivetrain || 'Any',
@@ -1117,6 +1120,7 @@ const server = http.createServer(async (req, res) => {
             newTarget.doors ||
             newTarget.bedLength ||
             newTarget.exteriorColor ||
+            newTarget.minPrice ||
             newTarget.maxPrice ||
             newTarget.minYear ||
             newTarget.maxYear ||
@@ -1229,6 +1233,7 @@ const server = http.createServer(async (req, res) => {
             updatedTarget.doors ||
             updatedTarget.bedLength ||
             updatedTarget.exteriorColor ||
+            updatedTarget.minPrice ||
             updatedTarget.maxPrice ||
             updatedTarget.minYear ||
             updatedTarget.maxYear ||
@@ -1259,7 +1264,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare(
           `UPDATE guests SET
              condition = ?, min_year = ?, max_year = ?, make = ?, model = ?, trim = ?,
-             doors = ?, max_price = ?, max_mileage = ?, drivetrain = ?, transmission = ?, exterior_color = ?,
+             doors = ?, min_price = ?, max_price = ?, max_mileage = ?, drivetrain = ?, transmission = ?, exterior_color = ?,
              features_json = ?, notes = ?, vehicle_targets_json = ?, updated_at = ?, criteria_updated_at = ?
            WHERE id = ?`
         ).run(
@@ -1270,6 +1275,7 @@ const server = http.createServer(async (req, res) => {
           primary.model || '',
           primary.trim || '',
           primary.doors || '',
+          primary.minPrice,
           primary.maxPrice,
           primary.maxMileage,
           primary.drivetrain || 'Any',
@@ -1378,7 +1384,7 @@ const server = http.createServer(async (req, res) => {
         db.prepare(
           `UPDATE guests SET
              condition = ?, min_year = ?, max_year = ?, make = ?, model = ?, trim = ?,
-             doors = ?, max_price = ?, max_mileage = ?, drivetrain = ?, exterior_color = ?,
+             doors = ?, min_price = ?, max_price = ?, max_mileage = ?, drivetrain = ?, exterior_color = ?,
              features_json = ?, notes = ?, vehicle_targets_json = ?, updated_at = ?, criteria_updated_at = ?
            WHERE id = ?`
         ).run(
@@ -1389,6 +1395,7 @@ const server = http.createServer(async (req, res) => {
           primary.model || '',
           primary.trim || '',
           primary.doors || '',
+          primary.minPrice,
           primary.maxPrice,
           primary.maxMileage,
           primary.drivetrain || 'Any',

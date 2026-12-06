@@ -26,6 +26,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
   final _makeCtrl = TextEditingController();
   final _modelCtrl = TextEditingController();
   final _trimCtrl = TextEditingController();
+  final _minPriceCtrl = TextEditingController();
   final _maxPriceCtrl = TextEditingController();
   final _maxMileageCtrl = TextEditingController();
   final _exteriorColorCtrl = TextEditingController();
@@ -47,6 +48,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
   String _lastNoteSyncedTrim = '';
   String _lastNoteSyncedDoors = '';
   String _lastNoteSyncedBed = '';
+  String _lastNoteSyncedMinPrice = '';
   String _lastNoteSyncedMaxPrice = '';
   String _lastNoteSyncedMinYear = '';
   String _lastNoteSyncedMaxYear = '';
@@ -122,6 +124,9 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
       _trimCtrl.text = t.trim;
       if (t.minYear != null) _minYearCtrl.text = '${t.minYear}';
       if (t.maxYear != null) _maxYearCtrl.text = '${t.maxYear}';
+      if (t.minPrice != null) {
+        _minPriceCtrl.text = t.minPrice!.toStringAsFixed(0);
+      }
       if (t.maxPrice != null) {
         _maxPriceCtrl.text = t.maxPrice!.toStringAsFixed(0);
       }
@@ -140,6 +145,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
         _lastNoteSyncedTrim = noteParsed['trim']?.toString() ?? '';
         _lastNoteSyncedDoors = noteParsed['doors']?.toString() ?? '';
         _lastNoteSyncedBed = noteParsed['bedLength']?.toString() ?? '';
+        final pMin = (noteParsed['minPrice'] as num?)?.toDouble();
+        _lastNoteSyncedMinPrice = pMin != null ? pMin.toStringAsFixed(0) : '';
         final pMax = (noteParsed['maxPrice'] as num?)?.toDouble();
         _lastNoteSyncedMaxPrice = pMax != null ? pMax.toStringAsFixed(0) : '';
         final pMinYr = (noteParsed['minYear'] as num?)?.toInt();
@@ -163,6 +170,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     _makeCtrl.dispose();
     _modelCtrl.dispose();
     _trimCtrl.dispose();
+    _minPriceCtrl.dispose();
     _maxPriceCtrl.dispose();
     _maxMileageCtrl.dispose();
     _exteriorColorCtrl.dispose();
@@ -181,6 +189,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
       final newTrim = noteParsed['trim']?.toString() ?? '';
       final newDoors = noteParsed['doors']?.toString() ?? '';
       final newBed = noteParsed['bedLength']?.toString() ?? '';
+      final pMin = (noteParsed['minPrice'] as num?)?.toDouble();
+      final newMinPrice = pMin != null ? pMin.toStringAsFixed(0) : '';
       final pMax = (noteParsed['maxPrice'] as num?)?.toDouble();
       final newMaxPrice = pMax != null ? pMax.toStringAsFixed(0) : '';
       final pMinYr = (noteParsed['minYear'] as num?)?.toInt();
@@ -212,6 +222,11 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
       if (_bedLength == _lastNoteSyncedBed && newBed != _lastNoteSyncedBed) {
         _bedLength = newBed;
         _lastNoteSyncedBed = newBed;
+      }
+      if (_minPriceCtrl.text.trim() == _lastNoteSyncedMinPrice &&
+          newMinPrice != _lastNoteSyncedMinPrice) {
+        _minPriceCtrl.text = newMinPrice;
+        _lastNoteSyncedMinPrice = newMinPrice;
       }
       if (_maxPriceCtrl.text.trim() == _lastNoteSyncedMaxPrice &&
           newMaxPrice != _lastNoteSyncedMaxPrice) {
@@ -256,7 +271,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     });
   }
 
-  double? _parseMaxPrice(String raw) {
+  double? _parsePrice(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     final hasK = RegExp(r'[kK]\b').hasMatch(trimmed);
@@ -276,7 +291,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     var notes = _notesCtrl.text.trim();
     final minYear = int.tryParse(_minYearCtrl.text.trim());
     final maxYear = int.tryParse(_maxYearCtrl.text.trim());
-    final maxPrice = _parseMaxPrice(_maxPriceCtrl.text);
+    final minPrice = _parsePrice(_minPriceCtrl.text);
+    final maxPrice = _parsePrice(_maxPriceCtrl.text);
     final maxMileage =
         int.tryParse(_maxMileageCtrl.text.replaceAll(',', '').trim());
 
@@ -352,11 +368,23 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
       }
+      if (minPrice == null && prev.minPrice != null) {
+        notes = notes
+            .replaceAll(
+              RegExp(
+                r'(?:between|from)\s+\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*(?:to|and|through|thru|[-–—])\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b[.,;]*|(?:\b(?:over|above|minimum(?:\s+price)?(?:\s+of)?|min(?:\s+price)?(?:\s+of)?|at\s+least|more\s+than|starting\s+(?:at|from)|priced?\s+from)|>=?)\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b[.,;]*|\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*\+[.,;]*',
+                caseSensitive: false,
+              ),
+              ' ',
+            )
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
       if (maxPrice == null && prev.maxPrice != null) {
         notes = notes
             .replaceAll(
               RegExp(
-                r'(?:under|below|max|up\s+to|less\s+than|around|budget(?:\s+of)?|<=?)\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b[.,;]*|\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b[.,;]*',
+                r'(?:between|from)\s+\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*(?:to|and|through|thru|[-–—])\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b[.,;]*|(?:under|below|max(?:\s+price)?(?:\s+of)?|maximum(?:\s+price)?(?:\s+of)?|up\s+to|less\s+than|no\s+more\s+than|around|budget(?:\s+of)?|<=?)\s*\$?\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b[.,;]*|\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b(?!\s*\+)[.,;]*',
                 caseSensitive: false,
               ),
               ' ',
@@ -449,6 +477,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
         _bedLength.isNotEmpty ||
         notes.isNotEmpty ||
         combinedColors.isNotEmpty ||
+        minPrice != null ||
         maxPrice != null ||
         minYear != null ||
         maxYear != null ||
@@ -460,7 +489,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     if (!hasAnyCriteria) {
       setState(() {
         _errorText =
-            'Enter a make, model, max budget, color, or requirement for the vehicle.';
+            'Enter a make, model, price range, color, or requirement for the vehicle.';
       });
       return;
     }
@@ -485,6 +514,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           trim: trim,
           doors: _doors,
           bedLength: _bedLength,
+          minPrice: minPrice,
           maxPrice: maxPrice,
           maxMileage: maxMileage,
           drivetrain: _drivetrain,
@@ -504,6 +534,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           trim: trim,
           doors: _doors,
           bedLength: _bedLength,
+          minPrice: minPrice,
           maxPrice: maxPrice,
           maxMileage: maxMileage,
           drivetrain: _drivetrain,
@@ -905,10 +936,34 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                       children: [
                         Expanded(
                           child: TextField(
+                            key: const ValueKey('dialog_min_price_input'),
+                            controller: _minPriceCtrl,
+                            keyboardType: TextInputType.text,
+                            onChanged: (_) => setState(() {}),
+                            inputFormatters: [
+                              FilteringTextInputFormatter.allow(
+                                RegExp(r'[0-9kK.$,\s]'),
+                              ),
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'Min Price Budget',
+                              prefixText: '\$ ',
+                              hintText: 'e.g. 25000',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextField(
                             key: const ValueKey('dialog_max_price_input'),
                             controller: _maxPriceCtrl,
-                            keyboardType: TextInputType.number,
+                            keyboardType: TextInputType.text,
                             onChanged: (_) => setState(() {}),
+                            inputFormatters: [
+                              FilteringTextInputFormatter.allow(
+                                RegExp(r'[0-9kK.$,\s]'),
+                              ),
+                            ],
                             decoration: const InputDecoration(
                               labelText: 'Max Price Budget',
                               prefixText: '\$ ',
@@ -916,7 +971,12 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                      ],
+                    ),
+
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
                         Expanded(
                           child: TextField(
                             key: const ValueKey('dialog_max_mileage_input'),
@@ -930,6 +990,32 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                               labelText: 'Max Mileage (Optional)',
                               suffixText: 'mi',
                             ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            key: const ValueKey('dialog_doors_dropdown'),
+                            isExpanded: true,
+                            initialValue: _doors,
+                            decoration: const InputDecoration(
+                              labelText: 'Number of Doors',
+                              prefixIcon: Icon(Icons.sensor_door_outlined),
+                            ),
+                            items: _doorOptions
+                                .map(
+                                  (opt) => DropdownMenuItem<String>(
+                                    value: opt.$1,
+                                    child: Text(
+                                      opt.$2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              setState(() => _doors = v ?? '');
+                            },
                           ),
                         ),
                       ],
@@ -1001,31 +1087,6 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                           ),
                         ),
                       ],
-                    ),
-
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      key: const ValueKey('dialog_doors_dropdown'),
-                      isExpanded: true,
-                      initialValue: _doors,
-                      decoration: const InputDecoration(
-                        labelText: 'Number of Doors',
-                        prefixIcon: Icon(Icons.sensor_door_outlined),
-                      ),
-                      items: _doorOptions
-                          .map(
-                            (opt) => DropdownMenuItem<String>(
-                              value: opt.$1,
-                              child: Text(
-                                opt.$2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (v) {
-                        setState(() => _doors = v ?? '');
-                      },
                     ),
 
                     const SizedBox(height: 12),
@@ -1142,6 +1203,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                       ),
                     ),
                     if (_notesCtrl.text.trim().isNotEmpty ||
+                        _minPriceCtrl.text.trim().isNotEmpty ||
+                        _maxPriceCtrl.text.trim().isNotEmpty ||
                         _transmission != 'Any' ||
                         _selectedColors.isNotEmpty ||
                         _doors.isNotEmpty ||
@@ -1159,7 +1222,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                             'trim': _trimCtrl.text.trim(),
                             'doors': _doors,
                             'bedLength': _bedLength,
-                            'maxPrice': _parseMaxPrice(_maxPriceCtrl.text),
+                            'minPrice': _parsePrice(_minPriceCtrl.text),
+                            'maxPrice': _parsePrice(_maxPriceCtrl.text),
                             'maxMileage': int.tryParse(
                               _maxMileageCtrl.text.replaceAll(',', '').trim(),
                             ),

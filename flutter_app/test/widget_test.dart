@@ -7354,6 +7354,353 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
   });
+
+  test(
+      'NaturalLanguageVehicleParser parses explicit minPrice, natural-language minimum prices, and price ranges without colliding with years or mileage',
+      () {
+    // 1. Explicit minPrice shorthand (35 -> 35000) and full dollar amounts
+    final shorthand = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'make': 'Ford',
+      'model': 'F-150',
+      'minPrice': 35,
+    });
+    expect(shorthand['minPrice'], 35000.0);
+    expect(shorthand['maxPrice'], isNull);
+    expect(
+      NaturalLanguageVehicleParser.buildPreviewChips(shorthand),
+      contains('Min Price: \$35,000'),
+    );
+
+    // 2. Natural-language minimum price phrases
+    for (final entry in <String, double>{
+      'Ford F-150 over \$35k': 35000.0,
+      'Lincoln Nautilus above \$42,500': 42500.0,
+      'Bronco at least 38k': 38000.0,
+      'Explorer starting at \$30,000': 30000.0,
+      'Mustang \$45k+': 45000.0,
+    }.entries) {
+      final parsed = NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': entry.key,
+      });
+      expect(
+        parsed['minPrice'],
+        entry.value,
+        reason: 'Expected minPrice=${entry.value} for "${entry.key}"',
+      );
+      expect(parsed['maxPrice'], isNull, reason: 'Unexpected maxPrice for "${entry.key}"');
+    }
+
+    // 3. Natural-language price ranges + preview chip formatting
+    final rangeParsed = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'notes': '2022-2024 Lincoln Nautilus AWD between \$32,000 and \$48,000 under 30,000 miles',
+    });
+    expect(rangeParsed['minYear'], 2022);
+    expect(rangeParsed['maxYear'], 2024);
+    expect(rangeParsed['minPrice'], 32000.0);
+    expect(rangeParsed['maxPrice'], 48000.0);
+    expect(rangeParsed['maxMileage'], 30000);
+    expect(
+      NaturalLanguageVehicleParser.buildPreviewChips(rangeParsed),
+      contains('Price: \$32,000–\$48,000'),
+    );
+
+    final dashRange = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'notes': 'Ford F-150 XLT \$40k - \$55k',
+    });
+    expect(dashRange['minPrice'], 40000.0);
+    expect(dashRange['maxPrice'], 55000.0);
+
+    // 4. Inverted explicit minPrice > maxPrice swaps cleanly so range stays valid
+    final inverted = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'make': 'Ford',
+      'model': 'Bronco',
+      'minPrice': 55000,
+      'maxPrice': 40000,
+    });
+    expect(inverted['minPrice'], 40000.0);
+    expect(inverted['maxPrice'], 55000.0);
+
+    // 5. Mileage phrases like "over 25k miles" or "under 30,000 miles" do NOT set minPrice/maxPrice
+    final mileageOnly = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'notes': '2021-2024 Ford Explorer under 30,000 miles',
+    });
+    expect(mileageOnly['minPrice'], isNull);
+    expect(mileageOnly['maxPrice'], isNull);
+    expect(mileageOnly['maxMileage'], 30000);
+  });
+
+  test(
+      'LocalScoutEngine enforces minPrice floor, prunes cheaper stored matches on search edit, and preserves minPrice in ReadOnlyShareService',
+      () async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    final inventory = <Map<String, dynamic>>[
+      {
+        'vin': '1FTFW1E50RFA00001',
+        'stockNumber': 'P1001',
+        'title': '2024 Ford F-150 XL Work Truck',
+        'year': 2024,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XL',
+        'condition': 'Pre-Owned',
+        'price': 31500.0,
+        'location': 'Preston Ford of Hurlock',
+        'drivetrain': '4WD',
+      },
+      {
+        'vin': '1FTFW1E50RFA00002',
+        'stockNumber': 'P1002',
+        'title': '2025 Ford F-150 XLT 302A',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 46900.0,
+        'location': 'Preston Ford of Denton',
+        'drivetrain': '4WD',
+      },
+      {
+        'vin': '1FTFW1E50RFA00003',
+        'stockNumber': 'P1003',
+        'title': '2026 Ford F-150 Platinum',
+        'year': 2026,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'Platinum',
+        'condition': 'New',
+        'price': 74900.0,
+        'location': 'Boulevard Ford of Lewes',
+        'drivetrain': '4WD',
+      },
+      {
+        'vin': '1FTFW1E50RFA00004',
+        'stockNumber': 'P1004',
+        'title': '2025 Ford F-150 Unpriced Unit',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'STX',
+        'condition': 'New',
+        'price': 0.0,
+        'msrp': 0.0,
+        'location': 'Preston Ford West',
+        'drivetrain': '4WD',
+      },
+    ];
+
+    // 1. Search with minPrice = $40,000 -> excludes $31,500 XL and unpriced $0 unit, keeps $46,900 XLT + $74,900 Platinum
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Taylor Price',
+      make: 'Ford',
+      model: 'F-150',
+      minPrice: 40000,
+      mockCandidatesOverride: inventory,
+    );
+    expect(created.guest.minPrice, 40000.0);
+    expect(created.guest.maxPrice, isNull);
+    expect(created.matchesFound, 2);
+
+    final initialDetail =
+        await LocalScoutEngine.getGuestWithMatches(created.guest.id);
+    expect(
+      initialDetail.matches.map((m) => m.vin).toSet(),
+      equals({'1FTFW1E50RFA00002', '1FTFW1E50RFA00003'}),
+    );
+
+    // 2. Raise minPrice to $60,000 via updateVehicleTargetOnGuest -> prunes $46,900 XLT, leaves $74,900 Platinum
+    final targetId = created.guest.effectiveTargets.first.id;
+    final raised = await LocalScoutEngine.updateVehicleTargetOnGuest(
+      guestId: created.guest.id,
+      targetId: targetId,
+      make: 'Ford',
+      model: 'F-150',
+      minPrice: 60000,
+      maxPrice: 80000,
+      mockCandidatesOverride: inventory,
+    );
+    expect(raised.guest.minPrice, 60000.0);
+    expect(raised.guest.maxPrice, 80000.0);
+    expect(raised.matches.map((m) => m.vin).toList(), ['1FTFW1E50RFA00003']);
+
+    // 3. ReadOnlyShareService round-trips minPrice & maxPrice cleanly
+    final sharePayload = ReadOnlyShareService.buildSingleGuestPayload(
+      guest: raised.guest,
+      matches: raised.matches,
+      includeContactInfo: false,
+      includeNotes: false,
+    );
+    final shareUrl = ReadOnlyShareService.buildPublicReadOnlyUrl(sharePayload);
+    final decodedShare = ReadOnlyShareService.decodeTokenToPayload(shareUrl);
+    expect(decodedShare, isNotNull);
+    expect(decodedShare!.guests.single.targets.single.minPrice, 60000.0);
+    expect(decodedShare.guests.single.targets.single.maxPrice, 80000.0);
+
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  testWidgets(
+      'HomeIntakeScreen and Edit Search dialog expose Min Price inputs, show live price preview chips, and render price range badges',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 1100);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeIntakeScreen(
+            status: const SystemStatus(geminiConfigured: true),
+            onGuestCreated: () {},
+            onOpenGuestMatches: (_) {},
+            onOpenSettings: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final minPriceField = find.byKey(const ValueKey('intake_min_price_field'));
+    final maxPriceField = find.byKey(const ValueKey('intake_max_price_field'));
+    expect(minPriceField, findsOneWidget);
+    expect(maxPriceField, findsOneWidget);
+
+    // Enter Min Price = 35000 -> live preview chip shows "Min Price: $35,000"
+    await tester.enterText(minPriceField, '35000');
+    await tester.pumpAndSettle();
+
+    final summaryBox =
+        find.byKey(const ValueKey('parsed_natural_language_summary'));
+    expect(summaryBox, findsOneWidget);
+    expect(
+      find.descendant(
+        of: summaryBox,
+        matching: find.text('Min Price: \$35,000'),
+      ),
+      findsOneWidget,
+    );
+
+    // Enter Max Price = 55000 -> live preview chip combines to "Price: $35,000–$55,000"
+    await tester.enterText(maxPriceField, '55000');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: summaryBox,
+        matching: find.text('Price: \$35,000–\$55,000'),
+      ),
+      findsOneWidget,
+    );
+
+    // Create a guest with minPrice & verify GuestMatchesScreen + Edit Search dialog pre-populate Min Price Budget
+    final seeded = await LocalScoutEngine.createGuest(
+      name: 'Jordan Vance',
+      make: 'Lincoln',
+      model: 'Nautilus',
+      minPrice: 45000,
+      maxPrice: 65000,
+      mockCandidatesOverride: const [
+        {
+          'vin': '5LMPJ8KA8RJ810001',
+          'stockNumber': 'L8001',
+          'title': '2025 Lincoln Nautilus Reserve',
+          'year': 2025,
+          'make': 'Lincoln',
+          'model': 'Nautilus',
+          'trim': 'Reserve',
+          'condition': 'New',
+          'price': 56400.0,
+          'location': 'Preston Lincoln',
+          'drivetrain': 'AWD',
+        },
+      ],
+    );
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((_) async => null);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          guestId: seeded.guest.id,
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('\$45,000–\$65,000'), findsOneWidget);
+
+    final targetId = seeded.guest.effectiveTargets.first.id;
+    await tester.tap(find.byKey(ValueKey('edit_vehicle_target_$targetId')));
+    await tester.pumpAndSettle();
+
+    final dialogMinField = tester.widget<TextField>(
+      find.byKey(const ValueKey('dialog_min_price_input')),
+    );
+    final dialogMaxField = tester.widget<TextField>(
+      find.byKey(const ValueKey('dialog_max_price_input')),
+    );
+    expect(dialogMinField.controller?.text, '45000');
+    expect(dialogMaxField.controller?.text, '65000');
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
 
 

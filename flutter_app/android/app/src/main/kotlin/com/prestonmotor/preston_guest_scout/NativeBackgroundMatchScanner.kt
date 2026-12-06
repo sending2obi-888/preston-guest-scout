@@ -913,12 +913,15 @@ object NativeBackgroundMatchScanner {
         if (minYear > 0 && yr > 0 && yr < minYear) return false
         if (maxYear > 0 && yr > 0 && yr > maxYear) return false
 
+        val minPrice = target.optDouble("minPrice", 0.0)
         val maxPrice = target.optDouble("maxPrice", 0.0)
-        if (maxPrice > 0.0) {
+        if (minPrice > 0.0 || maxPrice > 0.0) {
             val pr = v.optDouble("price", 0.0)
             val msrp = v.optDouble("msrp", 0.0)
             val effective = if (pr > 0.0) pr else msrp
-            if (effective <= 0.0 || effective > maxPrice) return false
+            if (effective <= 0.0) return false
+            if (minPrice > 0.0 && effective < minPrice) return false
+            if (maxPrice > 0.0 && effective > maxPrice) return false
         }
 
         val maxMileage = target.optInt("maxMileage", 0)
