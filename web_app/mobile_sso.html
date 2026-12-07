@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#141A28">
+  <title>Preston Motor Guest Scout • Google Sign-In</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at 50% 30%, #223047 0%, #141A28 75%);
+      color: #F1F5F9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .card {
+      width: min(92vw, 420px);
+      background: #1E293B;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 24px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.45);
+    }
+    .logo {
+      width: 72px;
+      height: 72px;
+      border-radius: 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 700;
+      color: #F8FAFC;
+    }
+    p {
+      margin: 0 0 20px;
+      font-size: 14px;
+      line-height: 1.45;
+      color: #CBD5E1;
+    }
+    .hint-chip {
+      display: inline-block;
+      background: rgba(56, 189, 248, 0.14);
+      color: #7DD3FC;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 16px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      padding: 14px 20px;
+      border-radius: 999px;
+      border: none;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: #38BDF8;
+      color: #0F172A;
+    }
+    .btn-primary:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    .btn-secondary {
+      margin-top: 10px;
+      background: rgba(148, 163, 184, 0.14);
+      color: #E2E8F0;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      font-size: 13.5px;
+      padding: 11px 18px;
+    }
+    .status-err {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #FCA5A5;
+      font-size: 13px;
+      display: none;
+    }
+    .hidden { display: none !important; }
+  </style>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div class="card">
+    <img class="logo" src="icons/Icon-192.png" alt="Preston Guest Scout">
+
+    <div id="step-signin">
+      <h1>Sign in to Preston Guest Scout</h1>
+      <p>Connect Google Drive &amp; Calendar sync for your Android / Chromebook app.</p>
+      <div id="account-hint" class="hint-chip hidden"></div>
+      <button id="google-btn" class="btn btn-primary" disabled>
+        Loading Google Sign-In…
+      </button>
+      <div id="err-box" class="status-err"></div>
+    </div>
+
+    <div id="step-done" class="hidden">
+      <h1>Google Account Connected!</h1>
+      <p>Returning to Preston Motor Guest Scout…</p>
+      <a id="return-intent-btn" class="btn btn-primary" href="#">
+        Return to Preston Guest Scout
+      </a>
+      <a id="return-scheme-btn" class="btn btn-secondary" href="#">
+        Open via App Link
+      </a>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const DEFAULT_CLIENT_ID = '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com';
+      const params = new URLSearchParams(window.location.search);
+      const clientId = (params.get('client_id') || DEFAULT_CLIENT_ID).trim();
+      const state = (params.get('state') || '').trim();
+      const loginHint = (params.get('login_hint') || '').trim();
+      const driveScope = (params.get('drive_scope') || 'https://www.googleapis.com/auth/drive.file').trim();
+
+      const btn = document.getElementById('google-btn');
+      const hintEl = document.getElementById('account-hint');
+      const errBox = document.getElementById('err-box');
+      const stepSignin = document.getElementById('step-signin');
+      const stepDone = document.getElementById('step-done');
+      const returnIntentBtn = document.getElementById('return-intent-btn');
+      const returnSchemeBtn = document.getElementById('return-scheme-btn');
+
+      if (loginHint) {
+        hintEl.textContent = loginHint;
+        hintEl.classList.remove('hidden');
+      }
+
+      function showError(msg) {
+        errBox.textContent = msg;
+        errBox.style.display = 'block';
+      }
+
+      function buildRedirectLinks(accessToken, expiresIn) {
+        const q = new URLSearchParams();
+        q.set('access_token', accessToken);
+        q.set('expires_in', String(expiresIn || 3500));
+        if (state) q.set('state', state);
+        const query = q.toString();
+        const schemeUrl = 'prestonscout://oauth2redirect?' + query;
+        const intentUrl = 'intent://oauth2redirect?' + query +
+          '#Intent;scheme=prestonscout;package=com.prestonmotor.preston_guest_scout;end';
+        return { schemeUrl: schemeUrl, intentUrl: intentUrl };
+      }
+
+      function waitForGis() {
+        if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+          btn.disabled = false;
+          btn.textContent = 'Continue with Google';
+          return;
+        }
+        setTimeout(waitForGis, 120);
+      }
+      waitForGis();
+
+      btn.addEventListener('click', function () {
+        errBox.style.display = 'none';
+        if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+          showError('Google Identity Services is still loading. Please tap again in a second.');
+          return;
+        }
+        const scope = driveScope +
+          ' https://www.googleapis.com/auth/calendar.events openid email profile';
+        try {
+          const tokenClient = window.google.accounts.oauth2.initTokenClient({
+            client_id: clientId,
+            scope: scope,
+            hint: loginHint || undefined,
+            callback: function (resp) {
+              if (!resp || resp.error || !resp.access_token) {
+                showError((resp && (resp.error_description || resp.error)) ||
+                  'Google Sign-In was closed before completing. Tap Continue with Google to try again.');
+                return;
+              }
+              const links = buildRedirectLinks(resp.access_token, resp.expires_in);
+              returnIntentBtn.href = links.intentUrl;
+              returnSchemeBtn.href = links.schemeUrl;
+              stepSignin.classList.add('hidden');
+              stepDone.classList.remove('hidden');
+              try {
+                window.location.replace(links.schemeUrl);
+              } catch (_) {}
+            },
+            error_callback: function (err) {
+              showError((err && err.message) || 'Unable to open Google Sign-In popup.');
+            }
+          });
+          tokenClient.requestAccessToken({
+            prompt: loginHint ? '' : 'select_account'
+          });
+        } catch (e) {
+          showError('Sign-In initialization error: ' + e);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -407,10 +407,9 @@ class MainActivity : FlutterActivity() {
             (data.host == "oauth2redirect" || data.path?.contains("oauth2redirect") == true)
         ) {
             val uriStr = data.toString()
+            pendingOAuthRedirectUri = uriStr
             if (!isColdStart && authChannel != null) {
                 authChannel?.invokeMethod("onOAuthRedirect", uriStr)
-            } else {
-                pendingOAuthRedirectUri = uriStr
             }
             return
         }

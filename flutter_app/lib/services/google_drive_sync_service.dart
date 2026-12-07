@@ -447,6 +447,35 @@ class GoogleDriveSyncService extends ChangeNotifier {
                 if (relayed) return true;
               }
 
+              // Automatically bridge through the app's pre-authorized first-party Web OAuth origin
+              // (https://sending2obi-888.github.io/preston-guest-scout/mobile_sso.html) so Google Sign-In
+              // works immediately out-of-the-box even if the Android SHA-1 hasn't been updated yet!
+              if (_customOAuthClientId.trim().isEmpty &&
+                  hasGlobalWebOAuthClientId) {
+                final bridgeRes = await signInWithHostedWebBridge(
+                  webClientId: _globalWebOAuthClientId,
+                  bridgeBaseUrl:
+                      'https://sending2obi-888.github.io/preston-guest-scout/',
+                  driveScope: defaultDriveScope,
+                  redirectStream: _oauthRedirectController.stream,
+                  pollPendingRedirect: _pollPendingNativeRedirect,
+                  isCanceled: () => _deviceFlowCanceled,
+                  loginHint: _pendingSelectedEmail,
+                );
+                if (bridgeRes['signedIn'] == true) {
+                  _needsOAuthSetup = false;
+                  _applySessionMap(bridgeRes);
+                  await _persistNativeSession();
+                  await queryAndSyncDrive(pushAfterMerge: true);
+                  return true;
+                }
+                if (bridgeRes['launched'] == true) {
+                  _lastError = bridgeRes['error']?.toString() ??
+                      'Google Sign-In did not complete.';
+                  return false;
+                }
+              }
+
               // If user has NOT entered a custom OAuth Client ID yet, expand the 1-time setup guide
               // instead of showing a misleading "Google Sign-In was canceled" error!
               if (_customOAuthClientId.trim().isEmpty) {
@@ -485,32 +514,56 @@ class GoogleDriveSyncService extends ChangeNotifier {
         if (relayed) return true;
       }
 
-      // 3. Built-in Android OAuth Client ID Custom-Scheme PKCE when preferBrowserPkce is requested
-      if (_customOAuthClientId.trim().isEmpty &&
-          preferBrowserPkce &&
-          hasGlobalAndroidOAuthClientId) {
-        final customSchemeRes = await signInWithCustomSchemePkce(
-          clientId: _globalAndroidOAuthClientId,
-          redirectUri: OAuthDefaults.reverseDnsRedirectUriForClientId(
-            _globalAndroidOAuthClientId,
-          ),
-          driveScope: defaultDriveScope,
-          redirectStream: _oauthRedirectController.stream,
-          pollPendingRedirect: _pollPendingNativeRedirect,
-          isCanceled: () => _deviceFlowCanceled,
-          loginHint: _pendingSelectedEmail,
-        );
-        if (customSchemeRes['signedIn'] == true) {
-          _needsOAuthSetup = false;
-          _applySessionMap(customSchemeRes);
-          await _persistNativeSession();
-          await queryAndSyncDrive(pushAfterMerge: true);
-          return true;
+      // 3. Built-in Web OAuth Bridge / Android Custom-Scheme PKCE when preferBrowserPkce is requested
+      if (_customOAuthClientId.trim().isEmpty && preferBrowserPkce) {
+        if (hasGlobalWebOAuthClientId) {
+          final bridgeRes = await signInWithHostedWebBridge(
+            webClientId: _globalWebOAuthClientId,
+            bridgeBaseUrl:
+                'https://sending2obi-888.github.io/preston-guest-scout/',
+            driveScope: defaultDriveScope,
+            redirectStream: _oauthRedirectController.stream,
+            pollPendingRedirect: _pollPendingNativeRedirect,
+            isCanceled: () => _deviceFlowCanceled,
+            loginHint: _pendingSelectedEmail,
+          );
+          if (bridgeRes['signedIn'] == true) {
+            _needsOAuthSetup = false;
+            _applySessionMap(bridgeRes);
+            await _persistNativeSession();
+            await queryAndSyncDrive(pushAfterMerge: true);
+            return true;
+          }
+          if (bridgeRes['launched'] == true) {
+            _lastError = bridgeRes['error']?.toString() ??
+                'Google Sign-In did not complete.';
+            return false;
+          }
         }
-        if (customSchemeRes['launched'] == true) {
-          _lastError = customSchemeRes['error']?.toString() ??
-              'Google Sign-In did not complete.';
-          return false;
+        if (hasGlobalAndroidOAuthClientId) {
+          final customSchemeRes = await signInWithCustomSchemePkce(
+            clientId: _globalAndroidOAuthClientId,
+            redirectUri: OAuthDefaults.reverseDnsRedirectUriForClientId(
+              _globalAndroidOAuthClientId,
+            ),
+            driveScope: defaultDriveScope,
+            redirectStream: _oauthRedirectController.stream,
+            pollPendingRedirect: _pollPendingNativeRedirect,
+            isCanceled: () => _deviceFlowCanceled,
+            loginHint: _pendingSelectedEmail,
+          );
+          if (customSchemeRes['signedIn'] == true) {
+            _needsOAuthSetup = false;
+            _applySessionMap(customSchemeRes);
+            await _persistNativeSession();
+            await queryAndSyncDrive(pushAfterMerge: true);
+            return true;
+          }
+          if (customSchemeRes['launched'] == true) {
+            _lastError = customSchemeRes['error']?.toString() ??
+                'Google Sign-In did not complete.';
+            return false;
+          }
         }
       }
 
@@ -684,6 +737,13 @@ class GoogleDriveSyncService extends ChangeNotifier {
           }
         } catch (_) {}
       }
+    }
+
+    if (_authMethod == 'web_gis_sso' &&
+        invalidateToken == null &&
+        _accessToken.isNotEmpty &&
+        _expiresAtMs > DateTime.now().millisecondsSinceEpoch + 60000) {
+      return true;
     }
 
     // 2. Native OS Google Sign-In silent restore / token refresh

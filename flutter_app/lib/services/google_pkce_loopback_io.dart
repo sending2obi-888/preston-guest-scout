@@ -549,3 +549,151 @@ Future<Map<String, dynamic>> signInWithCustomSchemePkce({
     await sub?.cancel();
   }
 }
+
+/// Zero-setup Android / Googlebook Google SSO bridge via the app's pre-authorized
+/// first-party HTTPS web origin (`https://sending2obi-888.github.io/preston-guest-scout/mobile_sso.html`)
+/// using the pre-configured Web OAuth 2.0 Client ID (`950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o...`).
+/// Ensures Google Sign-In works immediately on every Android phone & Chromebook even if
+/// the APK's signing SHA-1 has not been updated in Google Cloud Console yet.
+Future<Map<String, dynamic>> signInWithHostedWebBridge({
+  required String webClientId,
+  required String bridgeBaseUrl,
+  required String driveScope,
+  required Stream<String> redirectStream,
+  required Future<String?> Function() pollPendingRedirect,
+  required bool Function() isCanceled,
+  String? loginHint,
+  Future<bool> Function(Uri uri)? customLauncherForTest,
+}) async {
+  if (!Platform.isAndroid && customLauncherForTest == null) {
+    return <String, dynamic>{
+      'signedIn': false,
+      'launched': false,
+      'error': 'Hosted web bridge runs on Android/Chromebook devices.',
+    };
+  }
+
+  StreamSubscription<String>? sub;
+  Timer? pollTimer;
+  try {
+    final state = _randomUrlSafe(24);
+    final baseClean = bridgeBaseUrl.trim().endsWith('/')
+        ? bridgeBaseUrl.trim()
+        : '${bridgeBaseUrl.trim()}/';
+    final bridgeUri = Uri.parse('${baseClean}mobile_sso.html').replace(
+      queryParameters: <String, String>{
+        'client_id': webClientId.trim(),
+        'drive_scope': driveScope.trim(),
+        'state': state,
+        if (loginHint != null && loginHint.trim().isNotEmpty)
+          'login_hint': loginHint.trim(),
+      },
+    );
+
+    final completer = Completer<String>();
+    sub = redirectStream.listen((uriStr) {
+      if (!completer.isCompleted && uriStr.trim().isNotEmpty) {
+        completer.complete(uriStr.trim());
+      }
+    });
+
+    bool launched = false;
+    try {
+      if (customLauncherForTest != null) {
+        launched = await customLauncherForTest(bridgeUri);
+      } else {
+        launched = await launchUrl(
+          bridgeUri,
+          mode: LaunchMode.externalApplication,
+        );
+      }
+    } catch (_) {
+      launched = false;
+    }
+
+    if (!launched) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': false,
+        'error': 'Could not open browser for Google Sign-In.',
+      };
+    }
+
+    pollTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+      if (completer.isCompleted) return;
+      if (isCanceled()) {
+        completer.complete('');
+        return;
+      }
+      final pending = await pollPendingRedirect();
+      if (!completer.isCompleted &&
+          pending != null &&
+          pending.trim().isNotEmpty) {
+        completer.complete(pending.trim());
+      }
+    });
+
+    final callbackUriStr =
+        await completer.future.timeout(const Duration(minutes: 3));
+    if (callbackUriStr.isEmpty || isCanceled()) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': true,
+        'error': 'Google Sign-In was canceled before completion.',
+      };
+    }
+
+    final parsed = Uri.parse(callbackUriStr);
+    final params = <String, String>{
+      ...parsed.queryParameters,
+      if (parsed.fragment.isNotEmpty)
+        ...Uri.splitQueryString(parsed.fragment),
+    };
+    final returnedState = params['state'] ?? '';
+    final accessToken = params['access_token'] ?? '';
+    final err = params['error'] ?? '';
+
+    if (err.isNotEmpty || accessToken.isEmpty) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': true,
+        'error': err.isNotEmpty
+            ? 'Google OAuth error: $err'
+            : 'Google Sign-In closed before returning an access token.',
+      };
+    }
+    if (returnedState != state) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': true,
+        'error': 'OAuth state mismatch. Please try signing in again.',
+      };
+    }
+
+    final profile = await _fetchUserProfile(accessToken);
+    final expiresIn = int.tryParse(params['expires_in'] ?? '') ?? 3500;
+    return <String, dynamic>{
+      'signedIn': true,
+      'launched': true,
+      'email': profile['email'] ?? (loginHint?.trim() ?? ''),
+      'displayName': profile['displayName'] ??
+          (loginHint?.trim().isNotEmpty == true
+              ? loginHint!.trim()
+              : 'Google Account'),
+      'photoUrl': profile['photoUrl'] ?? '',
+      'accessToken': accessToken,
+      'refreshToken': '',
+      'expiresAtMs': DateTime.now().millisecondsSinceEpoch + expiresIn * 1000,
+      'authMethod': 'web_gis_sso',
+    };
+  } catch (e) {
+    return <String, dynamic>{
+      'signedIn': false,
+      'launched': true,
+      'error': 'Google Sign-In timed out or could not complete: $e',
+    };
+  } finally {
+    pollTimer?.cancel();
+    await sub?.cancel();
+  }
+}

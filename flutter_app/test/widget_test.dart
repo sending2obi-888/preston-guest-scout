@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +18,7 @@ import 'package:preston_guest_scout/services/calendar_service.dart';
 import 'package:preston_guest_scout/services/document_equivalent_service.dart';
 import 'package:preston_guest_scout/services/document_picker_service.dart';
 import 'package:preston_guest_scout/services/google_drive_sync_service.dart';
+import 'package:preston_guest_scout/services/google_pkce_loopback.dart';
 import 'package:preston_guest_scout/services/local_engine.dart';
 import 'package:preston_guest_scout/services/match_notification_service.dart';
 import 'package:preston_guest_scout/services/natural_language_parser.dart';
@@ -7852,6 +7854,70 @@ void main() {
     LocalScoutEngine.resetForTest();
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  test(
+      'signInWithHostedWebBridge completes OAuth via pre-authorized sending2obi-888.github.io mobile_sso.html and enforces state match',
+      () async {
+    final redirectCtrl = StreamController<String>.broadcast();
+    Uri? capturedLaunchUri;
+
+    final okRes = await signInWithHostedWebBridge(
+      webClientId: OAuthDefaults.builtInWebClientId,
+      bridgeBaseUrl: 'https://sending2obi-888.github.io/preston-guest-scout/',
+      driveScope: GoogleDriveSyncService.defaultDriveScope,
+      redirectStream: redirectCtrl.stream,
+      pollPendingRedirect: () async => null,
+      isCanceled: () => false,
+      loginHint: 'obi@prestonmotor.com',
+      customLauncherForTest: (uri) async {
+        capturedLaunchUri = uri;
+        final st = uri.queryParameters['state'] ?? '';
+        Future<void>.microtask(() {
+          redirectCtrl.add(
+            'prestonscout://oauth2redirect?access_token=ya29.test_token_123&expires_in=3599&state=$st',
+          );
+        });
+        return true;
+      },
+    );
+
+    expect(capturedLaunchUri, isNotNull);
+    expect(
+      capturedLaunchUri!.toString(),
+      startsWith(
+        'https://sending2obi-888.github.io/preston-guest-scout/mobile_sso.html?',
+      ),
+    );
+    expect(
+      capturedLaunchUri!.queryParameters['client_id'],
+      '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com',
+    );
+    expect(okRes['signedIn'], isTrue);
+    expect(okRes['accessToken'], 'ya29.test_token_123');
+    expect(okRes['authMethod'], 'web_gis_sso');
+
+    // Mismatched state is rejected
+    final badStateRes = await signInWithHostedWebBridge(
+      webClientId: OAuthDefaults.builtInWebClientId,
+      bridgeBaseUrl: 'https://sending2obi-888.github.io/preston-guest-scout/',
+      driveScope: GoogleDriveSyncService.defaultDriveScope,
+      redirectStream: redirectCtrl.stream,
+      pollPendingRedirect: () async => null,
+      isCanceled: () => false,
+      customLauncherForTest: (uri) async {
+        Future<void>.microtask(() {
+          redirectCtrl.add(
+            'prestonscout://oauth2redirect?access_token=ya29.test_token_123&expires_in=3599&state=wrong_state',
+          );
+        });
+        return true;
+      },
+    );
+    expect(badStateRes['signedIn'], isFalse);
+    expect(badStateRes['error'], contains('state mismatch'));
+
+    await redirectCtrl.close();
   });
 }
 
