@@ -30,6 +30,7 @@ import 'package:preston_guest_scout/widgets/calendar_events_dialog.dart';
 import 'package:preston_guest_scout/widgets/google_account_sync_dialog.dart';
 import 'package:preston_guest_scout/widgets/match_notifications_dialog.dart';
 import 'package:preston_guest_scout/widgets/settings_and_chromebook_dialog.dart';
+import 'package:preston_guest_scout/widgets/share_read_only_link_dialog.dart';
 
 void main() {
   test('GuestProfile targetVehicleLabel formats year range, make, model, and trim', () {
@@ -7286,7 +7287,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(lastClipboardText, isNotNull);
     final guestListReadOnlyUrl = lastClipboardText!;
-    expect(guestListReadOnlyUrl, contains('readonly=z1_'));
+    expect(guestListReadOnlyUrl, contains('?r=z2'));
 
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
@@ -8348,6 +8349,179 @@ void main() {
     LocalScoutEngine.resetForTest();
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  testWidgets(
+      'Exported read-only links use ultra-compact ?r=z2 compression, preserve Vehicle Type & legacy z1_ backwards compatibility, and auto-shorten to ~20-char links',
+      (WidgetTester tester) async {
+    ReadOnlyShareService.resetForTest();
+
+    const guest = GuestProfile(
+      id: '8f7e6d5c-4b3a-2918-7654-3210fedcba98',
+      name: 'Marcus Vance',
+      phone: '(410) 555-0177',
+      email: 'mvance@example.com',
+      condition: 'New',
+      vehicleType: 'Truck',
+      minYear: 2026,
+      maxYear: 2026,
+      make: 'Ford',
+      model: 'F-250',
+      trim: 'XL',
+      drivetrain: '4WD',
+      maxPrice: 60000,
+      createdAt: '2026-12-06T12:00:00Z',
+    );
+
+    const samplePhotoHashes = <String>[
+      '9a4f1c82e7b03d65a129c84e57f0b31d',
+      '3e72b904d16ca58f04e8127b9c3a65f0',
+      '7c15d83ea9204f6b81d3059ca47e28b6',
+      'b4086f19c27da35e9061f842d73bc5a9',
+      '5d93a27f81e40c6b2957a38fd104e6c2',
+      'e16c490b73f82a5d6810c934b27fa58e',
+    ];
+
+    final matches = List<VehicleMatch>.generate(
+      6,
+      (i) => VehicleMatch(
+        id: 'match-$i',
+        guestId: guest.id,
+        vin: '1FT7X2BA0TED1000$i',
+        stockNumber: 'F2610$i',
+        title: '2026 Ford F-250 XL',
+        year: 2026,
+        make: 'Ford',
+        model: 'F-250',
+        trim: 'XL',
+        condition: 'New',
+        price: 52400.0 + i * 500,
+        location: 'Preston Ford of Hurlock',
+        mileage: 12,
+        drivetrain: '4WD',
+        transmission: '10-Speed Automatic',
+        exteriorColor: 'Oxford White',
+        photoUrl:
+            'https://pictures.dealer.com/p/prestonmotor/081$i/${samplePhotoHashes[i]}x.jpg',
+        listingUrl:
+            'https://www.prestonmotor.com/new/Ford/2026-Ford-F-250-1FT7X2BA0TED1000$i.htm',
+        matchedFeatures: const ['4WD', 'Under \$60,000', 'SuperCab'],
+        allHighlights: const ['7.3L V8 Godzilla', 'Trailer Brake Controller'],
+        foundAt: '2026-12-06T12:05:00Z',
+        lastSeenAt: '2026-12-06T12:05:00Z',
+        isSelectedCandidate: i < 2,
+      ),
+    );
+
+    final legacyStyleVehicles = matches
+        .map((m) => ReadOnlySharedVehicle.fromVehicleMatch(
+              m,
+              includePhotoAndHighlights: true,
+            ))
+        .toList();
+    final legacyPayload = ReadOnlySharedListPayload(
+      version: 1,
+      mode: 'single_guest',
+      title: 'Marcus Vance • Vehicle Matches',
+      sharedAt: '2026-12-06T12:10:00.000Z',
+      includeContactInfo: false,
+      includeNotes: false,
+      guests: [
+        ReadOnlySharedGuest(
+          id: guest.id,
+          name: guest.name,
+          targets: [
+            ReadOnlySharedTarget.fromVehicleTarget(
+              guest.effectiveTargets.first,
+              includeNotes: false,
+            ),
+          ],
+          totalMatchCount: matches.length,
+          selectedCandidateCount: 2,
+          vehicles: legacyStyleVehicles,
+        ),
+      ],
+    );
+    final legacyToken =
+        ReadOnlyShareService.encodePayloadToLegacyV1Token(legacyPayload);
+    final legacyUrl =
+        '${ReadOnlyShareService.publicWebAppBaseUrl}?readonly=$legacyToken';
+
+    final newPayload = ReadOnlyShareService.buildSingleGuestPayload(
+      guest: guest,
+      matches: matches,
+      includeContactInfo: false,
+      includeNotes: false,
+    );
+    final newCompactUrl =
+        ReadOnlyShareService.buildPublicReadOnlyUrl(newPayload);
+
+    // 1. New self-contained ?r=z2 URL is >50% shorter than legacy ?readonly=z1_ URL
+    expect(newCompactUrl, contains('?r=z2'));
+    expect(newCompactUrl.length, lessThan((legacyUrl.length * 0.50).round()));
+
+    // 2. Both new ?r=z2 URL and legacy ?readonly=z1_ URL decode losslessly (including vehicleType)
+    final decodedNew = ReadOnlyShareService.decodeTokenToPayload(newCompactUrl);
+    expect(decodedNew, isNotNull);
+    expect(decodedNew!.title, 'Marcus Vance • Vehicle Matches');
+    expect(decodedNew.guests.single.targets.single.vehicleType, 'Truck');
+    expect(decodedNew.guests.single.vehicles.length, 6);
+    expect(
+      decodedNew.guests.single.vehicles.first.listingUrl,
+      'https://www.prestonmotor.com/new/Ford/2026-Ford-F-250-1FT7X2BA0TED10000.htm',
+    );
+    expect(
+      decodedNew.guests.single.vehicles.first.title,
+      '2026 Ford F-250 XL',
+    );
+
+    final decodedLegacy = ReadOnlyShareService.decodeTokenToPayload(legacyUrl);
+    expect(decodedLegacy, isNotNull);
+    expect(decodedLegacy!.guests.single.vehicles.length, 6);
+
+    // 3. ShareReadOnlyLinkDialog automatically shortens exported link to ~20-char short URL
+    String? copiedText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedText = (call.arguments as Map?)?['text']?.toString();
+          return null;
+        }
+        return null;
+      },
+    );
+
+    ReadOnlyShareService.mockUrlShortenerForTest = (longUrl) async {
+      expect(longUrl, contains('?r=z2'));
+      return 'https://is.gd/pgs777';
+    };
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ShareReadOnlyLinkDialog.forSingleGuest(
+            guest: guest,
+            matches: matches,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('https://is.gd/pgs777'), findsOneWidget);
+    expect(find.text('Short Link • 20 chars'), findsOneWidget);
+
+    final copyBtn = find.byKey(const ValueKey('copy_readonly_link_button'));
+    await tester.ensureVisible(copyBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(copyBtn);
+    await tester.pumpAndSettle();
+    expect(copiedText, 'https://is.gd/pgs777');
+
+    ReadOnlyShareService.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
   });
 }
 

@@ -65,6 +65,13 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
   bool _copied = false;
   Timer? _copiedResetTimer;
 
+  ReadOnlySharedListPayload? _currentPayload;
+  String _currentCompactUrl = '';
+  String _currentDisplayUrl = '';
+  bool _isShortening = false;
+  int _shortenGeneration = 0;
+  Future<String>? _inFlightShortFuture;
+
   @override
   void initState() {
     super.initState();
@@ -75,6 +82,7 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
         widget.filteredGuestIds!.isNotEmpty &&
         widget.filteredGuestIds!.length < widget.allGuestItems.length;
     _onlyFilteredGuests = hasFilterSubset;
+    _rebuildAndShortenLink();
   }
 
   @override
@@ -107,11 +115,64 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
     );
   }
 
-  Future<void> _copyLink(String url) async {
+  void _rebuildAndShortenLink() {
+    final payload = _buildCurrentPayload();
+    final compactUrl = ReadOnlyShareService.buildPublicReadOnlyUrl(payload);
+    final cachedShort = ReadOnlyShareService.getCachedShortUrl(compactUrl);
+
+    _currentPayload = payload;
+    _currentCompactUrl = compactUrl;
+
+    if (cachedShort != null && cachedShort.isNotEmpty) {
+      _currentDisplayUrl = cachedShort;
+      _isShortening = false;
+      _inFlightShortFuture = Future<String>.value(cachedShort);
+      return;
+    }
+
+    _currentDisplayUrl = compactUrl;
+    _isShortening = true;
+    final gen = ++_shortenGeneration;
+    final fut = ReadOnlyShareService.shortenPublicReadOnlyUrl(compactUrl);
+    _inFlightShortFuture = fut;
+
+    fut.then((resolvedUrl) {
+      if (!mounted || gen != _shortenGeneration) return;
+      setState(() {
+        _currentDisplayUrl = resolvedUrl;
+        _isShortening = false;
+      });
+    });
+  }
+
+  Future<String> _resolveShortestExportUrl() async {
+    if (!_isShortening && _currentDisplayUrl.isNotEmpty) {
+      return _currentDisplayUrl;
+    }
+    final fut = _inFlightShortFuture;
+    if (fut != null) {
+      try {
+        final resolved = await fut.timeout(
+          const Duration(milliseconds: 1800),
+          onTimeout: () => _currentDisplayUrl,
+        );
+        if (resolved.isNotEmpty) return resolved;
+      } catch (_) {}
+    }
+    return _currentDisplayUrl.isNotEmpty
+        ? _currentDisplayUrl
+        : _currentCompactUrl;
+  }
+
+  Future<void> _copyLink() async {
+    final url = await _resolveShortestExportUrl();
     await Clipboard.setData(ClipboardData(text: url));
     if (!mounted) return;
     _copiedResetTimer?.cancel();
-    setState(() => _copied = true);
+    setState(() {
+      _currentDisplayUrl = url;
+      _copied = true;
+    });
     _copiedResetTimer = Timer(const Duration(seconds: 2), () {
       if (mounted) setState(() => _copied = false);
     });
@@ -119,15 +180,13 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
       const SnackBar(
         behavior: SnackBarBehavior.floating,
         duration: Duration(seconds: 2),
-        content: Text('Copied read-only link to clipboard (no login required).'),
+        content: Text('Copied short read-only link to clipboard (no login required).'),
       ),
     );
   }
 
-  Future<void> _sendViaEmail(
-    ReadOnlySharedListPayload payload,
-    String url,
-  ) async {
+  Future<void> _sendViaEmail(ReadOnlySharedListPayload payload) async {
+    final url = await _resolveShortestExportUrl();
     final subject = Uri.encodeComponent(payload.title);
     final body = Uri.encodeComponent(
       'Here is the read-only link to view ${payload.title} (no login required):\n\n$url',
@@ -136,10 +195,8 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
-  Future<void> _sendViaSms(
-    ReadOnlySharedListPayload payload,
-    String url,
-  ) async {
+  Future<void> _sendViaSms(ReadOnlySharedListPayload payload) async {
+    final url = await _resolveShortestExportUrl();
     final body = Uri.encodeComponent('${payload.title} (Read-Only): $url');
     final uri = Uri.parse('sms:?body=$body');
     await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -161,8 +218,12 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
-    final payload = _buildCurrentPayload();
-    final shareUrl = ReadOnlyShareService.buildPublicReadOnlyUrl(payload);
+    final payload = _currentPayload ?? _buildCurrentPayload();
+    final shareUrl = _currentDisplayUrl.isNotEmpty
+        ? _currentDisplayUrl
+        : ReadOnlyShareService.buildPublicReadOnlyUrl(payload);
+    final isShortenedAlias =
+        shareUrl != _currentCompactUrl && shareUrl.length < _currentCompactUrl.length;
 
     final markedMatchesCount = widget.singleGuestMatches
         .where((m) => m.isSelectedCandidate)
@@ -233,7 +294,11 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
                     ChoiceChip(
                       key: const ValueKey('share_scope_all_matches'),
                       selected: !_markedOnly,
-                      onSelected: (_) => setState(() => _markedOnly = false),
+                      onSelected: (_) => setState(() {
+                        _markedOnly = false;
+                        _copied = false;
+                        _rebuildAndShortenLink();
+                      }),
                       label: Text(
                         'All Found Matches (${widget.singleGuestMatches.length})',
                       ),
@@ -241,7 +306,11 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
                     ChoiceChip(
                       key: const ValueKey('share_scope_marked_only'),
                       selected: _markedOnly,
-                      onSelected: (_) => setState(() => _markedOnly = true),
+                      onSelected: (_) => setState(() {
+                        _markedOnly = true;
+                        _copied = false;
+                        _rebuildAndShortenLink();
+                      }),
                       label: Text(
                         'Marked Vehicles Only ($markedMatchesCount)',
                       ),
@@ -266,8 +335,11 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
                     ChoiceChip(
                       key: const ValueKey('share_scope_all_guests'),
                       selected: !_onlyFilteredGuests,
-                      onSelected: (_) =>
-                          setState(() => _onlyFilteredGuests = false),
+                      onSelected: (_) => setState(() {
+                        _onlyFilteredGuests = false;
+                        _copied = false;
+                        _rebuildAndShortenLink();
+                      }),
                       label: Text(
                         'All Monitored Guests (${widget.allGuestItems.length})',
                       ),
@@ -275,8 +347,11 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
                     ChoiceChip(
                       key: const ValueKey('share_scope_filtered_guests'),
                       selected: _onlyFilteredGuests,
-                      onSelected: (_) =>
-                          setState(() => _onlyFilteredGuests = true),
+                      onSelected: (_) => setState(() {
+                        _onlyFilteredGuests = true;
+                        _copied = false;
+                        _rebuildAndShortenLink();
+                      }),
                       label: Text(
                         'Filtered Guests Only (${widget.filteredGuestIds!.length})',
                       ),
@@ -316,7 +391,11 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
                         style: textTheme.bodySmall,
                       ),
                       value: _includeContactInfo,
-                      onChanged: (v) => setState(() => _includeContactInfo = v),
+                      onChanged: (v) => setState(() {
+                        _includeContactInfo = v;
+                        _copied = false;
+                        _rebuildAndShortenLink();
+                      }),
                     ),
                     Divider(height: 1, color: scheme.outlineVariant),
                     SwitchListTile(
@@ -333,18 +412,86 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
                         style: textTheme.bodySmall,
                       ),
                       value: _includeNotes,
-                      onChanged: (v) => setState(() => _includeNotes = v),
+                      onChanged: (v) => setState(() {
+                        _includeNotes = v;
+                        _copied = false;
+                        _rebuildAndShortenLink();
+                      }),
                     ),
                   ],
                 ),
               ),
 
               const SizedBox(height: 14),
-              Text(
-                'Read-Only Share Link',
-                style: textTheme.labelLarge?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Read-Only Share Link',
+                      style: textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    key: const ValueKey('readonly_link_length_badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isShortenedAlias
+                          ? const Color(0xFFE6F4EA)
+                          : scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isShortening) ...[
+                          SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: scheme.onSecondaryContainer,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Shortening…',
+                            style: textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: scheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ] else ...[
+                          Icon(
+                            isShortenedAlias
+                                ? Icons.bolt_rounded
+                                : Icons.compress_rounded,
+                            size: 13,
+                            color: isShortenedAlias
+                                ? const Color(0xFF137333)
+                                : scheme.onSecondaryContainer,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            isShortenedAlias
+                                ? 'Short Link • ${shareUrl.length} chars'
+                                : 'Compact • ${shareUrl.length} chars',
+                            style: textTheme.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: isShortenedAlias
+                                  ? const Color(0xFF137333)
+                                  : scheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 6),
               Container(
@@ -372,7 +519,7 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
 
               FilledButton.icon(
                 key: const ValueKey('copy_readonly_link_button'),
-                onPressed: () => _copyLink(shareUrl),
+                onPressed: _copyLink,
                 icon: Icon(
                   _copied ? Icons.check_rounded : Icons.link_rounded,
                 ),
@@ -388,13 +535,13 @@ class _ShareReadOnlyLinkDialogState extends State<ShareReadOnlyLinkDialog> {
                 children: [
                   OutlinedButton.icon(
                     key: const ValueKey('send_readonly_email_button'),
-                    onPressed: () => _sendViaEmail(payload, shareUrl),
+                    onPressed: () => _sendViaEmail(payload),
                     icon: const Icon(Icons.email_outlined, size: 18),
                     label: const Text('Send via Email'),
                   ),
                   OutlinedButton.icon(
                     key: const ValueKey('send_readonly_sms_button'),
-                    onPressed: () => _sendViaSms(payload, shareUrl),
+                    onPressed: () => _sendViaSms(payload),
                     icon: const Icon(Icons.sms_outlined, size: 18),
                     label: const Text('Send via Text'),
                   ),
