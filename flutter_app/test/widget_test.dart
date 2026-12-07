@@ -7751,6 +7751,108 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+      'GuestMatchesScreen AppBar renders text-only Edit Search, Add Vehicle, and Search Now buttons without overlapping Back and Share on narrow phone screens',
+      (WidgetTester tester) async {
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return '{}';
+        return true;
+      },
+    );
+
+    LocalScoutEngine.resetForTest();
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((_) async => null);
+
+    final seeded = await LocalScoutEngine.createGuest(
+      name: 'Marcus Vance',
+      phone: '(410) 555-0177',
+      email: 'mvance.fleet@example.com',
+      condition: 'New',
+      make: 'Ford',
+      model: 'F-250',
+      trim: 'XL',
+      maxPrice: 60000,
+      mockCandidatesOverride: const [],
+    );
+
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                key: const ValueKey('push_matches_page'),
+                onPressed: () {
+                  Navigator.of(ctx).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => GuestMatchesScreen(
+                        guestId: seeded.guest.id,
+                        onDataChanged: () {},
+                        onSelectMatch: (_, _) {},
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open Matches'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('push_matches_page')));
+    await tester.pumpAndSettle();
+
+    final editBtn = find.byKey(const ValueKey('appbar_edit_search_button'));
+    final addBtn = find.byKey(const ValueKey('appbar_add_vehicle_button'));
+    final searchBtn = find.byKey(const ValueKey('appbar_search_now_button'));
+
+    expect(editBtn, findsOneWidget);
+    expect(addBtn, findsOneWidget);
+    expect(searchBtn, findsOneWidget);
+
+    // None of the three AppBar text buttons should contain an Icon widget
+    expect(
+      find.descendant(of: editBtn, matching: find.byType(Icon)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: addBtn, matching: find.byType(Icon)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: searchBtn, matching: find.byType(Icon)),
+      findsNothing,
+    );
+
+    final backFinder = find.byType(BackButton);
+    final shareFinder =
+        find.byKey(const ValueKey('share_guest_matches_readonly_button'));
+    expect(backFinder, findsOneWidget);
+    expect(shareFinder, findsOneWidget);
+
+    final backRect = tester.getRect(backFinder);
+    final shareRect = tester.getRect(shareFinder);
+    expect(backRect.overlaps(shareRect), isFalse);
+    expect(shareRect.left, greaterThanOrEqualTo(backRect.right));
+
+    // Tapping BackButton works cleanly without any hit-test overlap
+    await tester.tap(backFinder);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('push_matches_page')), findsOneWidget);
+
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
 
 

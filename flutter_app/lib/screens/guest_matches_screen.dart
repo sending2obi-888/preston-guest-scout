@@ -744,6 +744,10 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     final millsboroCount = _computeMillsboroCount();
     final visibleMatches = _computeFilteredMatches();
 
+    final hasLeadingBack = ModalRoute.of(context)?.impliesAppBarDismissal ??
+        Navigator.maybeOf(context)?.canPop() ??
+        false;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(_guest != null
@@ -751,9 +755,11 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
             : 'Guest Vehicle Matches'),
         actions: [
           Flexible(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerRight,
+            child: Padding(
+              padding: EdgeInsets.only(left: hasLeadingBack ? 56.0 : 0.0),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -763,53 +769,64 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                         'share_guest_matches_readonly_button',
                       ),
                       tooltip: 'Share Read-Only Link',
+                      visualDensity: VisualDensity.compact,
                       onPressed: () => _openShareReadOnlyDialog(),
                       icon: const Icon(Icons.share_outlined),
                     ),
                     IconButton(
                       key: const ValueKey('appbar_edit_contact_button'),
                       tooltip: 'Edit Client Contact Info',
+                      visualDensity: VisualDensity.compact,
                       onPressed: _openEditContactDialog,
                       icon: const Icon(Icons.contact_phone_outlined),
                     ),
                     Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: OutlinedButton.icon(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: OutlinedButton(
                         key: const ValueKey('appbar_edit_search_button'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                         onPressed: _searchingNow
                             ? null
                             : () => _openEditVehicleDialog(),
-                        icon: const Icon(Icons.edit_outlined, size: 17),
-                        label: const Text('Edit Search'),
+                        child: const Text('Edit Search'),
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: OutlinedButton.icon(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: OutlinedButton(
+                        key: const ValueKey('appbar_add_vehicle_button'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          visualDensity: VisualDensity.compact,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
                         onPressed: _searchingNow ? null : _openAddVehicleDialog,
-                        icon: const Icon(Icons.add_road_rounded, size: 18),
-                        label: const Text('Add Vehicle'),
+                        child: const Text('Add Vehicle'),
                       ),
                     ),
                   ],
                   Padding(
-                    padding: const EdgeInsets.only(right: 12),
-                    child: FilledButton.tonalIcon(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: FilledButton.tonal(
+                      key: const ValueKey('appbar_search_now_button'),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       onPressed: _searchingNow ? null : _runLiveGeminiSearch,
-                      icon: _searchingNow
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.auto_awesome, size: 18),
-                      label: Text(_searchingNow
-                          ? 'Searching All Pages...'
-                          : 'Search Now'),
+                      child: Text(
+                        _searchingNow ? 'Searching...' : 'Search Now',
+                      ),
                     ),
                   ),
                 ],
               ),
+            ),
             ),
           ),
         ],
@@ -1260,14 +1277,17 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                       Expanded(
                         child: Text(
                           'Marked Vehicles',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: textTheme.titleSmall?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
+                      const SizedBox(width: 6),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
+                          horizontal: 8,
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
@@ -1289,12 +1309,16 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        _markedDropdownOpen ? 'Hide Marked' : 'Show Marked',
-                        style: textTheme.labelMedium?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w600,
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _markedDropdownOpen ? 'Hide Marked' : 'Show Marked',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelMedium?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                       Icon(
@@ -1302,7 +1326,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                             ? Icons.arrow_drop_up_rounded
                             : Icons.arrow_drop_down_rounded,
                         color: scheme.primary,
-                        size: 26,
+                        size: 24,
                       ),
                     ],
                   ),
@@ -1944,178 +1968,199 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                                           size: 13,
                                           color: scheme.onSurfaceVariant,
                                         ),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          g.phone,
-                                          style: textTheme.bodySmall?.copyWith(
-                                            color: scheme.onSurfaceVariant,
-                                            fontWeight: FontWeight.w500,
+                                          const SizedBox(width: 4),
+                                          Flexible(
+                                            child: Text(
+                                              g.phone,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.bodySmall?.copyWith(
+                                                color: scheme.onSurfaceVariant,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  if (g.email.isNotEmpty)
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.email_outlined,
-                                          size: 13,
-                                          color: scheme.onSurfaceVariant,
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          g.email,
-                                          style: textTheme.bodySmall?.copyWith(
+                                        ],
+                                      ),
+                                    if (g.email.isNotEmpty)
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.email_outlined,
+                                            size: 13,
                                             color: scheme.onSurfaceVariant,
-                                            fontWeight: FontWeight.w500,
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                ],
+                                          const SizedBox(width: 4),
+                                          Flexible(
+                                            child: Text(
+                                              g.email,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.bodySmall?.copyWith(
+                                                color: scheme.onSurfaceVariant,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                  ],
+                                ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton.icon(
-                      key: const ValueKey('edit_client_contact_button'),
-                      onPressed: _openEditContactDialog,
-                      icon: Icon(
-                        (g.phone.isNotEmpty || g.email.isNotEmpty)
-                            ? Icons.contact_phone_outlined
-                            : Icons.person_add_alt_1_outlined,
-                        size: 18,
-                      ),
-                      label: Text(
-                        (g.phone.isNotEmpty || g.email.isNotEmpty)
-                            ? 'Edit Contact'
-                            : 'Add Contact',
-                      ),
-                    ),
-                    FilledButton.icon(
-                      onPressed: _searchingNow ? null : _openAddVehicleDialog,
-                      icon: const Icon(Icons.add_circle_outline, size: 18),
-                      label: const Text('Add Another Vehicle'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-
-            // Render each monitored vehicle target independently
-            ...targets.asMap().entries.map((entry) {
-              final idx = entry.key;
-              final t = entry.value;
-              final count = _countMatchesForTarget(t, targets);
-
-              return Padding(
-                padding: EdgeInsets.only(
-                  bottom: idx == targets.length - 1 ? 0 : 10,
-                ),
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: scheme.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: _selectedTargetId == t.id
-                          ? scheme.primary
-                          : scheme.outlineVariant,
-                      width: _selectedTargetId == t.id ? 1.5 : 1,
-                    ),
+                    ],
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
+                      OutlinedButton.icon(
+                        key: const ValueKey('edit_client_contact_button'),
+                        onPressed: _openEditContactDialog,
+                        icon: Icon(
+                          (g.phone.isNotEmpty || g.email.isNotEmpty)
+                              ? Icons.contact_phone_outlined
+                              : Icons.person_add_alt_1_outlined,
+                          size: 18,
+                        ),
+                        label: Text(
+                          (g.phone.isNotEmpty || g.email.isNotEmpty)
+                              ? 'Edit Contact'
+                              : 'Add Contact',
+                        ),
+                      ),
+                      FilledButton.icon(
+                        onPressed: _searchingNow ? null : _openAddVehicleDialog,
+                        icon: const Icon(Icons.add_circle_outline, size: 18),
+                        label: const Text('Add Another Vehicle'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+
+              // Render each monitored vehicle target independently
+              ...targets.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final t = entry.value;
+                final count = _countMatchesForTarget(t, targets);
+
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: idx == targets.length - 1 ? 0 : 10,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: scheme.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _selectedTargetId == t.id
+                            ? scheme.primary
+                            : scheme.outlineVariant,
+                        width: _selectedTargetId == t.id ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: scheme.primaryContainer,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    'Vehicle ${idx + 1}',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: scheme.onPrimaryContainer,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    t.label,
+                                    style: textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                            decoration: BoxDecoration(
-                              color: scheme.primaryContainer,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              'Vehicle ${idx + 1}',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: scheme.onPrimaryContainer,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              t.label,
-                              style: textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: count > 0
-                                  ? const Color(0xFFC4EED0)
-                                  : scheme.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Text(
-                              '$count ${count == 1 ? 'Match' : 'Matches'}',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: count > 0
-                                    ? const Color(0xFF0F5223)
-                                    : scheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            key: ValueKey('edit_vehicle_target_${t.id}'),
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                            ),
-                            onPressed: _searchingNow
-                                ? null
-                                : () => _openEditVehicleDialog(t),
-                            icon: const Icon(Icons.edit_outlined, size: 15),
-                            label: const Text('Edit Search'),
-                          ),
-                          if (targets.length > 1) ...[
-                            const SizedBox(width: 4),
-                            IconButton(
-                              tooltip: 'Remove this vehicle criteria',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _confirmRemoveVehicleTarget(t),
-                              icon: Icon(
-                                Icons.delete_outline,
-                                size: 18,
-                                color: scheme.onSurfaceVariant,
-                              ),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: count > 0
+                                        ? const Color(0xFFC4EED0)
+                                        : scheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    '$count ${count == 1 ? 'Match' : 'Matches'}',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: count > 0
+                                          ? const Color(0xFF0F5223)
+                                          : scheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                OutlinedButton(
+                                  key: ValueKey('edit_vehicle_target_${t.id}'),
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                  ),
+                                  onPressed: _searchingNow
+                                      ? null
+                                      : () => _openEditVehicleDialog(t),
+                                  child: const Text('Edit Search'),
+                                ),
+                                if (targets.length > 1)
+                                  IconButton(
+                                    tooltip: 'Remove this vehicle criteria',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () =>
+                                        _confirmRemoveVehicleTarget(t),
+                                    icon: Icon(
+                                      Icons.delete_outline,
+                                      size: 18,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ],
-                        ],
-                      ),
+                        ),
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
