@@ -62,8 +62,14 @@ if (isMain) {
 
   const envOverride = extractWebClientId(process.env.GOOGLE_WEB_OAUTH_CLIENT_ID || '');
   const resolvedId = envOverride || extractWebClientId(baseCfg);
+  const resolvedAndroidId = extractWebClientId(
+    process.env.GOOGLE_ANDROID_OAUTH_CLIENT_ID || baseCfg.androidClientId || ''
+  );
   const finalPayload = {
     webClientId: resolvedId,
+    ...(resolvedAndroidId ? { androidClientId: resolvedAndroidId } : {}),
+    ...(baseCfg.androidPackageName ? { androidPackageName: baseCfg.androidPackageName } : {}),
+    ...(baseCfg.androidSigningSha1 ? { androidSigningSha1: baseCfg.androidSigningSha1 } : {}),
     authorizedJavaScriptOrigins: baseCfg.authorizedJavaScriptOrigins || [
       'https://sending2obi-888.github.io',
       'http://localhost:8080',

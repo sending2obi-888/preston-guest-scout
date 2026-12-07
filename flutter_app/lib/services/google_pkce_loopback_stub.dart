@@ -23,3 +23,19 @@ Future<Map<String, dynamic>> signInWithGoogleDeviceFlow({
     'error': 'Device flow is only used on native devices.',
   };
 }
+
+Future<Map<String, dynamic>> signInWithCustomSchemePkce({
+  required String clientId,
+  required String redirectUri,
+  required String driveScope,
+  required Stream<String> redirectStream,
+  required Future<String?> Function() pollPendingRedirect,
+  required bool Function() isCanceled,
+  String? loginHint,
+}) async {
+  return <String, dynamic>{
+    'signedIn': false,
+    'launched': false,
+    'error': 'Custom URI scheme PKCE is only used on native devices.',
+  };
+}

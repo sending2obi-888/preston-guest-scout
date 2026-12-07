@@ -7701,6 +7701,56 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  testWidgets(
+      'Locked-in Android OAuth Client ID, reverse-DNS redirect URI, and permanent keystore SHA-1 are pre-configured out of the box',
+      (WidgetTester tester) async {
+    expect(
+      OAuthDefaults.builtInAndroidClientId,
+      '950017495663-lgkkbscu7c4fnvod8bh64ji68ksoqe2k.apps.googleusercontent.com',
+    );
+    expect(
+      OAuthDefaults.kConfiguredAndroidSigningSha1,
+      'B8:7A:2C:C7:D7:FF:EF:D1:74:0E:A2:B5:36:2E:84:E3:3A:22:85:DC',
+    );
+    expect(
+      OAuthDefaults.reverseDnsRedirectUriForClientId(
+        OAuthDefaults.builtInAndroidClientId,
+      ),
+      'com.googleusercontent.apps.950017495663-lgkkbscu7c4fnvod8bh64ji68ksoqe2k:/oauth2redirect',
+    );
+
+    final sync = GoogleDriveSyncService.instance;
+    expect(sync.hasGlobalAndroidOAuthClientId, isTrue);
+    expect(
+      sync.globalAndroidOAuthClientId,
+      '950017495663-lgkkbscu7c4fnvod8bh64ji68ksoqe2k.apps.googleusercontent.com',
+    );
+    expect(
+      sync.effectiveNativeOAuthClientId,
+      '950017495663-lgkkbscu7c4fnvod8bh64ji68ksoqe2k.apps.googleusercontent.com',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GoogleAccountSyncDialog(onSynced: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Pre-configured for all users — no OAuth setup required'),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Advanced OAuth Override (Optional — Pre-Configured for All Users)',
+      ),
+      findsOneWidget,
+    );
+  });
 }
 
 

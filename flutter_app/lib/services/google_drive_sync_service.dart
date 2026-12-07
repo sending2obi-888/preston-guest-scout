@@ -40,6 +40,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
   bool _connectedDriveAvailable = false;
   String _driveFileId = '';
   String _globalWebOAuthClientId = OAuthDefaults.builtInWebClientId;
+  final String _globalAndroidOAuthClientId = OAuthDefaults.builtInAndroidClientId;
   String _customOAuthClientId = '';
   String _customOAuthClientSecret = '';
   String _syncServerUrl = '';
@@ -49,8 +50,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
   String _deviceVerificationUrl = '';
 
   String _signingPackageName = 'com.prestonmotor.preston_guest_scout';
-  String _signingSha1 =
-      'D3:F4:84:4D:1F:42:5F:3A:89:F7:DE:13:A3:31:89:05:00:93:BC:8C';
+  String _signingSha1 = OAuthDefaults.kConfiguredAndroidSigningSha1;
 
   DateTime? _lastQueriedAt;
   DateTime? _lastSavedAt;
@@ -59,6 +59,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
   Timer? _autoSaveDebounce;
   Future<bool>? _syncInFlight;
   final Set<VoidCallback> _onCloudMergedCallbacks = <VoidCallback>{};
+  final StreamController<String> _oauthRedirectController =
+      StreamController<String>.broadcast();
 
   bool get isSigningIn => _isSigningIn;
   bool get isSyncing => _isSyncing;
@@ -71,13 +73,20 @@ class GoogleDriveSyncService extends ChangeNotifier {
   bool get connectedDriveAvailable => _connectedDriveAvailable;
   String get driveFileId => _driveFileId;
   String get globalWebOAuthClientId => _globalWebOAuthClientId;
+  String get globalAndroidOAuthClientId => _globalAndroidOAuthClientId;
   bool get hasGlobalWebOAuthClientId =>
       _globalWebOAuthClientId.trim().isNotEmpty;
+  bool get hasGlobalAndroidOAuthClientId =>
+      _globalAndroidOAuthClientId.trim().isNotEmpty;
   String get customOAuthClientId => _customOAuthClientId;
   String get customOAuthClientSecret => _customOAuthClientSecret;
   String get effectiveOAuthClientId => _customOAuthClientId.trim().isNotEmpty
       ? _customOAuthClientId.trim()
       : _globalWebOAuthClientId.trim();
+  String get effectiveNativeOAuthClientId =>
+      _customOAuthClientId.trim().isNotEmpty
+          ? _customOAuthClientId.trim()
+          : _globalAndroidOAuthClientId.trim();
   String get syncServerUrl => _syncServerUrl;
   String get pendingSelectedEmail => _pendingSelectedEmail;
   bool get needsOAuthSetup => _needsOAuthSetup;
@@ -175,6 +184,16 @@ class GoogleDriveSyncService extends ChangeNotifier {
     }
 
     // Native Android / Googlebook initialization
+    _authChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onOAuthRedirect') {
+        final uriStr = call.arguments?.toString() ?? '';
+        if (uriStr.trim().isNotEmpty) {
+          _oauthRedirectController.add(uriStr.trim());
+        }
+      }
+      return null;
+    });
+
     try {
       final info = await _authChannel
           .invokeMapMethod<String, dynamic>('getSigningInfo');
@@ -182,9 +201,13 @@ class GoogleDriveSyncService extends ChangeNotifier {
         final pkg = info['packageName']?.toString() ?? '';
         final sha = info['sha1']?.toString() ?? '';
         final savedEmail = info['savedEmail']?.toString() ?? '';
+        final pendingRedir = info['pendingOAuthRedirect']?.toString() ?? '';
         if (pkg.isNotEmpty) _signingPackageName = pkg;
         if (sha.isNotEmpty) _signingSha1 = sha;
         if (savedEmail.isNotEmpty) _pendingSelectedEmail = savedEmail;
+        if (pendingRedir.isNotEmpty) {
+          _oauthRedirectController.add(pendingRedir);
+        }
       }
     } catch (_) {}
 
@@ -432,8 +455,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
                     ? 'Google account $_pendingSelectedEmail selected! '
                     : '';
                 _lastError =
-                    '${acctText}One-time Google Cloud OAuth setup needed to unlock Google Drive storage for this APK: '
-                    'follow Step 1 & Step 2 below (copy Package Name & SHA-1 into an Android OAuth Client, or paste a TV/Desktop OAuth Client ID).';
+                    '${acctText}Verify APK Signing SHA-1 ($_signingSha1) is saved on Android OAuth Client $_globalAndroidOAuthClientId (or enable Custom URI scheme in Google Cloud Console).';
                 return false;
               }
               // Otherwise fall straight through to OAuth Device Flow / PKCE below!
@@ -463,11 +485,40 @@ class GoogleDriveSyncService extends ChangeNotifier {
         if (relayed) return true;
       }
 
-      // 3. OAuth 2.0 Client ID Flow (Googlebook-safe Device Code Flow -> Loopback PKCE fallback)
+      // 3. Built-in Android OAuth Client ID Custom-Scheme PKCE when preferBrowserPkce is requested
+      if (_customOAuthClientId.trim().isEmpty &&
+          preferBrowserPkce &&
+          hasGlobalAndroidOAuthClientId) {
+        final customSchemeRes = await signInWithCustomSchemePkce(
+          clientId: _globalAndroidOAuthClientId,
+          redirectUri: OAuthDefaults.reverseDnsRedirectUriForClientId(
+            _globalAndroidOAuthClientId,
+          ),
+          driveScope: defaultDriveScope,
+          redirectStream: _oauthRedirectController.stream,
+          pollPendingRedirect: _pollPendingNativeRedirect,
+          isCanceled: () => _deviceFlowCanceled,
+          loginHint: _pendingSelectedEmail,
+        );
+        if (customSchemeRes['signedIn'] == true) {
+          _needsOAuthSetup = false;
+          _applySessionMap(customSchemeRes);
+          await _persistNativeSession();
+          await queryAndSyncDrive(pushAfterMerge: true);
+          return true;
+        }
+        if (customSchemeRes['launched'] == true) {
+          _lastError = customSchemeRes['error']?.toString() ??
+              'Google Sign-In did not complete.';
+          return false;
+        }
+      }
+
+      // 4. Custom OAuth 2.0 Client ID Flow (Googlebook-safe Device Code Flow -> Loopback PKCE fallback)
       if (_customOAuthClientId.trim().isEmpty) {
         _needsOAuthSetup = true;
         _lastError =
-            'Paste a TV/Device or Desktop Google OAuth Client ID (.apps.googleusercontent.com) below, or register the Android Package Name & SHA-1 shown below for 1-tap OS Sign-In.';
+            'Paste a TV/Device or Desktop Google OAuth Client ID (.apps.googleusercontent.com) below, or register the Android Package Name & SHA-1 ($_signingSha1) on $_globalAndroidOAuthClientId.';
         return false;
       }
 
@@ -523,6 +574,18 @@ class GoogleDriveSyncService extends ChangeNotifier {
       _deviceUserCode = '';
       _deviceVerificationUrl = '';
       notifyListeners();
+    }
+  }
+
+  Future<String?> _pollPendingNativeRedirect() async {
+    if (kIsWeb) return null;
+    try {
+      final info = await _authChannel
+          .invokeMapMethod<String, dynamic>('getSigningInfo');
+      final redir = info?['pendingOAuthRedirect']?.toString() ?? '';
+      return redir.trim().isNotEmpty ? redir.trim() : null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -586,14 +649,16 @@ class GoogleDriveSyncService extends ChangeNotifier {
           _expiresAtMs > nowMs + 60000) {
         return true;
       }
-      if (_customOAuthClientId.trim().isNotEmpty) {
+      final refreshClientId = effectiveNativeOAuthClientId;
+      if (refreshClientId.isNotEmpty) {
         try {
           final body = <String, String>{
-            'client_id': _customOAuthClientId.trim(),
+            'client_id': refreshClientId,
             'refresh_token': _refreshToken,
             'grant_type': 'refresh_token',
           };
-          if (_customOAuthClientSecret.trim().isNotEmpty) {
+          if (_customOAuthClientId.trim().isNotEmpty &&
+              _customOAuthClientSecret.trim().isNotEmpty) {
             body['client_secret'] = _customOAuthClientSecret.trim();
           }
           final res = await http

@@ -393,3 +393,159 @@ h2{color:#0b57d0;margin-top:0}a.btn{display:inline-block;margin-top:16px;padding
     } catch (_) {}
   }
 }
+
+/// Android / Googlebook OAuth 2.0 PKCE via Google's official reverse-DNS Custom URI Scheme
+/// (`com.googleusercontent.apps.<client-id-prefix>:/oauth2redirect`).
+/// Requires no client_secret and works with the built-in Android OAuth Client ID.
+Future<Map<String, dynamic>> signInWithCustomSchemePkce({
+  required String clientId,
+  required String redirectUri,
+  required String driveScope,
+  required Stream<String> redirectStream,
+  required Future<String?> Function() pollPendingRedirect,
+  required bool Function() isCanceled,
+  String? loginHint,
+}) async {
+  StreamSubscription<String>? sub;
+  Timer? pollTimer;
+  try {
+    final codeVerifier = _randomUrlSafe(64);
+    final challenge = base64UrlEncode(_sha256Bytes(utf8.encode(codeVerifier)))
+        .replaceAll('=', '');
+    final state = _randomUrlSafe(24);
+
+    final queryParams = <String, String>{
+      'client_id': clientId.trim(),
+      'redirect_uri': redirectUri.trim(),
+      'response_type': 'code',
+      'scope':
+          '$driveScope https://www.googleapis.com/auth/calendar.events openid email profile',
+      'code_challenge': challenge,
+      'code_challenge_method': 'S256',
+      'state': state,
+    };
+    if (loginHint != null && loginHint.trim().isNotEmpty) {
+      queryParams['login_hint'] = loginHint.trim();
+    }
+
+    final completer = Completer<String>();
+    sub = redirectStream.listen((uriStr) {
+      if (!completer.isCompleted && uriStr.trim().isNotEmpty) {
+        completer.complete(uriStr.trim());
+      }
+    });
+
+    final authUri =
+        Uri.https('accounts.google.com', '/o/oauth2/v2/auth', queryParams);
+
+    bool launched = false;
+    try {
+      launched =
+          await launchUrl(authUri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+
+    if (!launched) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': false,
+        'error': 'Could not open system browser for Google OAuth PKCE.',
+      };
+    }
+
+    pollTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+      if (completer.isCompleted) return;
+      if (isCanceled()) {
+        completer.complete('');
+        return;
+      }
+      final pending = await pollPendingRedirect();
+      if (!completer.isCompleted && pending != null && pending.trim().isNotEmpty) {
+        completer.complete(pending.trim());
+      }
+    });
+
+    final callbackUriStr =
+        await completer.future.timeout(const Duration(minutes: 3));
+    if (callbackUriStr.isEmpty || isCanceled()) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': true,
+        'error': 'Google Sign-In was canceled before completion.',
+      };
+    }
+
+    final parsed = Uri.parse(callbackUriStr);
+    final params = parsed.queryParameters;
+    final returnedState = params['state'] ?? '';
+    final code = params['code'] ?? '';
+    final err = params['error'] ?? '';
+
+    if (err.isNotEmpty || code.isEmpty) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': true,
+        'error': err.isNotEmpty
+            ? 'Google OAuth error: $err'
+            : 'Browser authorization closed before completing.',
+      };
+    }
+    if (returnedState != state) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': true,
+        'error': 'OAuth state mismatch. Please try signing in again.',
+      };
+    }
+
+    final tokenRes = await http
+        .post(
+          Uri.parse('https://oauth2.googleapis.com/token'),
+          headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: <String, String>{
+            'client_id': clientId.trim(),
+            'code': code,
+            'code_verifier': codeVerifier,
+            'grant_type': 'authorization_code',
+            'redirect_uri': redirectUri.trim(),
+          },
+        )
+        .timeout(const Duration(seconds: 20));
+
+    final tokenJson = jsonDecode(tokenRes.body) as Map<String, dynamic>;
+    final accessToken = tokenJson['access_token']?.toString() ?? '';
+    if (tokenRes.statusCode != 200 || accessToken.isEmpty) {
+      return <String, dynamic>{
+        'signedIn': false,
+        'launched': true,
+        'error': tokenJson['error_description']?.toString() ??
+            tokenJson['error']?.toString() ??
+            'Token exchange failed (${tokenRes.statusCode}).',
+      };
+    }
+
+    final profile = await _fetchUserProfile(accessToken);
+    final expiresIn = (tokenJson['expires_in'] as num?)?.toInt() ?? 3500;
+    return <String, dynamic>{
+      'signedIn': true,
+      'launched': true,
+      'email': profile['email'] ?? '',
+      'displayName': profile['displayName'] ?? 'Google Account',
+      'photoUrl': profile['photoUrl'] ?? '',
+      'accessToken': accessToken,
+      'refreshToken': tokenJson['refresh_token']?.toString() ?? '',
+      'expiresAtMs': DateTime.now().millisecondsSinceEpoch + expiresIn * 1000,
+      'authMethod': 'oauth_pkce',
+    };
+  } catch (e) {
+    return <String, dynamic>{
+      'signedIn': false,
+      'launched': true,
+      'error': 'Google custom-scheme sign-in timed out or could not complete: $e',
+    };
+  } finally {
+    pollTimer?.cancel();
+    await sub?.cancel();
+  }
+}

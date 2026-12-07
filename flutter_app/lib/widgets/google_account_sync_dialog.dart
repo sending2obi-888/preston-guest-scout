@@ -738,6 +738,15 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                 ),
                                 const SizedBox(height: 8),
                                 _CopyableFieldTile(
+                                  label: 'Built-In Android OAuth Client ID',
+                                  value: _sync.globalAndroidOAuthClientId,
+                                  onCopy: () => _copyValue(
+                                    'Android OAuth Client ID',
+                                    _sync.globalAndroidOAuthClientId,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                _CopyableFieldTile(
                                   label: 'Android Package Name',
                                   value: _sync.signingPackageName,
                                   onCopy: () => _copyValue(
@@ -756,7 +765,7 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                 ),
                                 const SizedBox(height: 14),
                                 Text(
-                                  'Option B — Paste a "TVs and Limited Input devices" (best for Googlebook!) or "Desktop app" OAuth Client ID:',
+                                  'Optional Custom Override — Paste a "TVs and Limited Input devices" or "Desktop app" OAuth Client ID:',
                                   style: textTheme.labelMedium?.copyWith(
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -770,10 +779,16 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                       ? (_sync.hasGlobalWebOAuthClientId
                                           ? 'Custom Override Web Client ID (Leave blank to use built-in)'
                                           : 'Web Google OAuth Client ID or JSON (.apps.googleusercontent.com)')
-                                      : 'Google OAuth Client ID (TV/Device or Desktop .apps.googleusercontent.com)',
-                                  hintText: _sync.hasGlobalWebOAuthClientId
-                                      ? 'Using app-wide Web OAuth Client ID'
-                                      : '1234567890-abcdef.apps.googleusercontent.com',
+                                      : (_sync.hasGlobalAndroidOAuthClientId
+                                          ? 'Custom Override Client ID (Leave blank to use built-in)'
+                                          : 'Google OAuth Client ID (TV/Device or Desktop .apps.googleusercontent.com)'),
+                                  hintText: kIsWeb
+                                      ? (_sync.hasGlobalWebOAuthClientId
+                                          ? 'Using app-wide Web OAuth Client ID'
+                                          : '1234567890-abcdef.apps.googleusercontent.com')
+                                      : (_sync.hasGlobalAndroidOAuthClientId
+                                          ? 'Using built-in Android OAuth Client ID'
+                                          : '1234567890-abcdef.apps.googleusercontent.com'),
                                   border: const OutlineInputBorder(),
                                   isDense: true,
                                 ),

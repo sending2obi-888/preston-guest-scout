@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 /// Centralized, pre-configured Google OAuth defaults so end users never need to
-/// manually input a Web OAuth Client ID to sign in with Google on the Web App.
+/// manually input OAuth Client IDs on Web, Android, or Googlebook.
 class OAuthDefaults {
   OAuthDefaults._();
 
@@ -11,8 +11,21 @@ class OAuthDefaults {
   static const String kConfiguredGoogleWebClientId =
       '950017495663-me7m8thd9sf9mssvcaga1ceqbacf7r0o.apps.googleusercontent.com';
 
+  /// Built-in Android / Googlebook Google OAuth 2.0 Client ID (`...apps.googleusercontent.com`).
+  static const String kConfiguredGoogleAndroidClientId =
+      '950017495663-lgkkbscu7c4fnvod8bh64ji68ksoqe2k.apps.googleusercontent.com';
+
+  /// Permanent SHA-1 fingerprint of `flutter_app/android/app/preston-signing.keystore`.
+  static const String kConfiguredAndroidSigningSha1 =
+      'B8:7A:2C:C7:D7:FF:EF:D1:74:0E:A2:B5:36:2E:84:E3:3A:22:85:DC';
+
   static const String _envGoogleWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_OAUTH_CLIENT_ID',
+    defaultValue: '',
+  );
+
+  static const String _envGoogleAndroidClientId = String.fromEnvironment(
+    'GOOGLE_ANDROID_OAUTH_CLIENT_ID',
     defaultValue: '',
   );
 
@@ -24,6 +37,30 @@ class OAuthDefaults {
       return extractGoogleOAuthCredentials(_envGoogleWebClientId).clientId;
     }
     return extractGoogleOAuthCredentials(kConfiguredGoogleWebClientId).clientId;
+  }
+
+  static String get builtInAndroidClientId {
+    if (_envGoogleAndroidClientId.trim().isNotEmpty) {
+      return extractGoogleOAuthCredentials(_envGoogleAndroidClientId).clientId;
+    }
+    return extractGoogleOAuthCredentials(kConfiguredGoogleAndroidClientId)
+        .clientId;
+  }
+
+  /// Converts `<prefix>.apps.googleusercontent.com` to `com.googleusercontent.apps.<prefix>`.
+  static String reverseDnsSchemeForClientId(String clientId) {
+    final clean = extractGoogleOAuthCredentials(clientId).clientId.trim();
+    const suffix = '.apps.googleusercontent.com';
+    if (clean.endsWith(suffix) && clean.length > suffix.length) {
+      final prefix = clean.substring(0, clean.length - suffix.length);
+      return 'com.googleusercontent.apps.$prefix';
+    }
+    return 'com.prestonmotor.preston_guest_scout';
+  }
+
+  /// Standard Google reverse-DNS custom URI redirect for Android OAuth 2.0 PKCE.
+  static String reverseDnsRedirectUriForClientId(String clientId) {
+    return '${reverseDnsSchemeForClientId(clientId)}:/oauth2redirect';
   }
 
   /// Extracts `(clientId, clientSecret)` from either:
