@@ -5989,9 +5989,11 @@ void main() {
       find.byKey(const ValueKey('dialog_lincoln_trim_selector_bar')),
       findsOneWidget,
     );
-    await tester.tap(
-      find.byKey(const ValueKey('dialog_lincoln_trim_chip_premiere_iii')),
-    );
+    final premiereChip =
+        find.byKey(const ValueKey('dialog_lincoln_trim_chip_premiere_iii'));
+    await tester.ensureVisible(premiereChip);
+    await tester.pumpAndSettle();
+    await tester.tap(premiereChip);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
@@ -7919,7 +7921,436 @@ void main() {
 
     await redirectCtrl.close();
   });
+
+  test(
+      'NaturalLanguageVehicleParser classifies Car/SUV/Truck/Van, extracts natural-language vehicle types without false positives, and renders Type preview chip',
+      () {
+    // Normalization & Cosmos BodyType facet queries
+    expect(NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('Car'), 'Car');
+    expect(
+        NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('sedan'), 'Car');
+    expect(
+        NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('Coupe'), 'Car');
+    expect(NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('SUV'), 'SUV');
+    expect(NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('crossover'),
+        'SUV');
+    expect(NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('Truck'),
+        'Truck');
+    expect(
+        NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('pickup truck'),
+        'Truck');
+    expect(NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('Van'), 'Van');
+    expect(
+        NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('cargo van'),
+        'Van');
+    expect(
+        NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('minivan'), 'Van');
+    expect(NaturalLanguageVehicleParser.normalizeVehicleTypeSpec('Any'), 'Any');
+    expect(NaturalLanguageVehicleParser.normalizeVehicleTypeSpec(''), 'Any');
+
+    expect(
+      NaturalLanguageVehicleParser.vehicleTypeToCosmosBodyTypeQuery('Car'),
+      'Sedan,Coupe,Hatchback,Convertible',
+    );
+    expect(
+      NaturalLanguageVehicleParser.vehicleTypeToCosmosBodyTypeQuery('SUV'),
+      'SUV,Crossover',
+    );
+    expect(
+      NaturalLanguageVehicleParser.vehicleTypeToCosmosBodyTypeQuery('Truck'),
+      'Truck - Crew Cab,Truck - Extended Cab,Truck - Regular Cab',
+    );
+    expect(
+      NaturalLanguageVehicleParser.vehicleTypeToCosmosBodyTypeQuery('Van'),
+      'Van,Minivan,Cargo Van',
+    );
+
+    // Vehicle classification including edge cases (Mustang vs Mach-E, Santa Cruz vs Santa Fe, 1-char DMS bodyStyle 'C')
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Ford',
+        'model': 'Mustang',
+        'title': '2025 Ford Mustang GT Premium',
+      }),
+      'Car',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Ford',
+        'model': 'Mustang Mach-E',
+        'title': '2025 Ford Mustang Mach-E Premium',
+      }),
+      'SUV',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Hyundai',
+        'model': 'ELANTRA',
+        'bodyType': '',
+        'bodyStyle': 'C',
+        'title': '2025 Hyundai ELANTRA SEL',
+      }),
+      'Car',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Hyundai',
+        'model': 'VENUE',
+        'bodyType': '',
+        'bodyStyle': 'C',
+        'title': '2025 Hyundai VENUE Limited',
+      }),
+      'SUV',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Hyundai',
+        'model': 'Santa Cruz',
+        'title': '2025 Hyundai Santa Cruz XRT',
+      }),
+      'Truck',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Hyundai',
+        'model': 'Santa Fe',
+        'title': '2025 Hyundai Santa Fe Calligraphy',
+      }),
+      'SUV',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Toyota',
+        'model': 'Corolla Cross',
+        'title': '2024 Toyota Corolla Cross XLE',
+      }),
+      'SUV',
+    );
+    expect(
+      NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': 'Ford',
+        'model': 'Transit',
+        'title': '2025 Ford Transit-250 Cargo',
+      }),
+      'Van',
+    );
+
+    // Natural-language extraction & false-positive prevention
+    final suvParsed = NaturalLanguageVehicleParser.parseCriteriaMap({
+      'notes': 'AWD SUV under \$40k',
+    });
+    expect(suvParsed['vehicleType'], 'SUV');
+    expect(suvParsed['drivetrain'], 'AWD');
+    expect(suvParsed['maxPrice'], 40000.0);
+    expect(
+      NaturalLanguageVehicleParser.buildPreviewChips(suvParsed),
+      contains('Type: SUV'),
+    );
+
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': '4WD pickup truck under \$55k',
+      })['vehicleType'],
+      'Truck',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'commercial cargo van',
+      })['vehicleType'],
+      'Van',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'fuel efficient sedan under \$28k',
+      })['vehicleType'],
+      'Car',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'used car under \$20k',
+      })['vehicleType'],
+      'Car',
+    );
+
+    // Ensure Apple CarPlay / Carfax / "new car: Ford Explorer" do NOT misfire as 'Car'
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'Ford Explorer with Apple CarPlay and clean Carfax',
+      })['vehicleType'],
+      'Any',
+    );
+    expect(
+      NaturalLanguageVehicleParser.parseCriteriaMap({
+        'notes': 'looking for a new car: Ford Explorer XLT',
+      })['vehicleType'],
+      'Any',
+    );
+  });
+
+  test(
+      'LocalScoutEngine filters by vehicleType (Car, SUV, Truck, Van), prunes non-matching stored matches on edit, and round-trips vehicleType via ReadOnlyShareService',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    LocalScoutEngine.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({'guests': [], 'matches': []});
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, (call) async {
+      if (call.method == 'readLocalStore') return persistedStore;
+      if (call.method == 'writeLocalStore') {
+        final args = call.arguments as Map?;
+        if (args != null && args['storeJson'] is String) {
+          persistedStore = args['storeJson'] as String;
+        }
+        return true;
+      }
+      return true;
+    });
+
+    const mixedInventory = [
+      {
+        'vin': 'KMHLN4DG0RU700001',
+        'stockNumber': 'H7001',
+        'title': '2025 Hyundai Elantra SEL',
+        'year': 2025,
+        'make': 'Hyundai',
+        'model': 'Elantra',
+        'trim': 'SEL',
+        'bodyType': 'Sedan',
+        'bodyStyle': '4dr Car',
+        'condition': 'New',
+        'price': 24850.0,
+        'location': 'Preston Hyundai',
+        'drivetrain': 'FWD',
+      },
+      {
+        'vin': '5LMPJ8KA8RJ700002',
+        'stockNumber': 'L7002',
+        'title': '2025 Lincoln Nautilus Reserve',
+        'year': 2025,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve',
+        'bodyType': 'SUV',
+        'bodyStyle': 'Sport Utility',
+        'condition': 'New',
+        'price': 56900.0,
+        'location': 'Preston Lincoln',
+        'drivetrain': 'AWD',
+      },
+      {
+        'vin': '1FTFW1E50RF700003',
+        'stockNumber': 'F7003',
+        'title': '2025 Ford F-150 XLT',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'bodyType': 'Truck - Crew Cab',
+        'bodyStyle': 'Crew Cab Pickup',
+        'condition': 'New',
+        'price': 52400.0,
+        'location': 'Preston Ford',
+        'drivetrain': '4WD',
+      },
+      {
+        'vin': '1FTBR1C80RK700004',
+        'stockNumber': 'V7004',
+        'title': '2025 Ford Transit-250 Cargo Van',
+        'year': 2025,
+        'make': 'Ford',
+        'model': 'Transit',
+        'trim': 'Base',
+        'bodyType': 'Cargo Van',
+        'bodyStyle': '3dr Cargo Van',
+        'condition': 'New',
+        'price': 49800.0,
+        'location': 'Preston Commercial',
+        'drivetrain': 'RWD',
+      },
+    ];
+
+    // 1. Start with Any vehicleType under $70k -> matches all 4 types (Car, SUV, Truck, Van)
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Morgan Fleet',
+      vehicleType: 'Any',
+      maxPrice: 70000,
+      mockCandidatesOverride: mixedInventory,
+    );
+    expect(created.guest.vehicleType, 'Any');
+    expect(created.matchesFound, 4);
+
+    // 2. Edit search to vehicleType = 'SUV' -> prunes Car, Truck, Van, keeping only Lincoln Nautilus
+    final targetId = created.guest.effectiveTargets.first.id;
+    final suvOnly = await LocalScoutEngine.updateVehicleTargetOnGuest(
+      guestId: created.guest.id,
+      targetId: targetId,
+      vehicleType: 'SUV',
+      maxPrice: 70000,
+      mockCandidatesOverride: mixedInventory,
+    );
+    expect(suvOnly.guest.vehicleType, 'SUV');
+    expect(
+      suvOnly.matches.map((m) => m.vin).toList(),
+      ['5LMPJ8KA8RJ700002'],
+    );
+
+    // 3. Edit search to vehicleType = 'Van' -> matches only Ford Transit Cargo Van
+    final vanOnly = await LocalScoutEngine.updateVehicleTargetOnGuest(
+      guestId: created.guest.id,
+      targetId: targetId,
+      vehicleType: 'Van',
+      maxPrice: 70000,
+      mockCandidatesOverride: mixedInventory,
+    );
+    expect(vanOnly.guest.vehicleType, 'Van');
+    expect(
+      vanOnly.matches.map((m) => m.vin).toList(),
+      ['1FTBR1C80RK700004'],
+    );
+
+    // 4. ReadOnlyShareService round-trips vehicleType ('vt')
+    final sharePayload = ReadOnlyShareService.buildSingleGuestPayload(
+      guest: vanOnly.guest,
+      matches: vanOnly.matches,
+      includeContactInfo: false,
+      includeNotes: false,
+    );
+    final shareUrl = ReadOnlyShareService.buildPublicReadOnlyUrl(sharePayload);
+    final decoded = ReadOnlyShareService.decodeTokenToPayload(shareUrl);
+    expect(decoded, isNotNull);
+    expect(decoded!.guests.single.targets.single.vehicleType, 'Van');
+
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  testWidgets(
+      'HomeIntakeScreen and Edit Search dialog expose Vehicle Type (Car, SUV, Truck, Van) controls and render Type chips',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 1100);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeIntakeScreen(
+            status: const SystemStatus(geminiConfigured: true),
+            onGuestCreated: () {},
+            onOpenGuestMatches: (_) {},
+            onOpenSettings: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final vehicleTypeDropdown =
+        find.byKey(const ValueKey('vehicle_type_dropdown_field'));
+    expect(vehicleTypeDropdown, findsOneWidget);
+
+    await tester.tap(vehicleTypeDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('SUV').last);
+    await tester.pumpAndSettle();
+
+    final summaryBox =
+        find.byKey(const ValueKey('parsed_natural_language_summary'));
+    expect(summaryBox, findsOneWidget);
+    expect(
+      find.descendant(
+        of: summaryBox,
+        matching: find.text('Type: SUV'),
+      ),
+      findsOneWidget,
+    );
+
+    // Seed a guest with vehicleType: 'Truck' and verify GuestMatchesScreen chip + Edit Search dialog pre-selection
+    final seeded = await LocalScoutEngine.createGuest(
+      name: 'Casey Trucker',
+      vehicleType: 'Truck',
+      maxPrice: 60000,
+      mockCandidatesOverride: const [
+        {
+          'vin': '1FTFW1E50RF710099',
+          'stockNumber': 'T1099',
+          'title': '2025 Ford F-150 XLT',
+          'year': 2025,
+          'make': 'Ford',
+          'model': 'F-150',
+          'trim': 'XLT',
+          'bodyType': 'Truck - Crew Cab',
+          'condition': 'New',
+          'price': 51900.0,
+          'location': 'Preston Ford',
+          'drivetrain': '4WD',
+        },
+      ],
+    );
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((_) async => null);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          guestId: seeded.guest.id,
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Type: Truck'), findsOneWidget);
+
+    final targetId = seeded.guest.effectiveTargets.first.id;
+    await tester.tap(find.byKey(ValueKey('edit_vehicle_target_$targetId')));
+    await tester.pumpAndSettle();
+
+    final segmented = tester.widget<SegmentedButton<String>>(
+      find.byKey(const ValueKey('dialog_vehicle_type_segmented')),
+    );
+    expect(segmented.selected, equals({'Truck'}));
+
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
+
 
 
 

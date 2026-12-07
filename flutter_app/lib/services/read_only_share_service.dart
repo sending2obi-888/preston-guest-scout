@@ -249,6 +249,7 @@ class ReadOnlySharedNote {
 class ReadOnlySharedTarget {
   final String label;
   final String condition;
+  final String vehicleType;
   final String drivetrain;
   final String transmission;
   final double? minPrice;
@@ -263,6 +264,7 @@ class ReadOnlySharedTarget {
   const ReadOnlySharedTarget({
     required this.label,
     this.condition = 'Any',
+    this.vehicleType = 'Any',
     this.drivetrain = 'Any',
     this.transmission = 'Any',
     this.minPrice,
@@ -282,6 +284,7 @@ class ReadOnlySharedTarget {
     return ReadOnlySharedTarget(
       label: t.label,
       condition: t.condition,
+      vehicleType: t.vehicleType,
       drivetrain: t.drivetrain,
       transmission: t.transmission,
       minPrice: t.minPrice,
@@ -298,6 +301,7 @@ class ReadOnlySharedTarget {
   Map<String, dynamic> toCompactMap() => <String, dynamic>{
         'lb': label,
         if (condition != 'Any' && condition.isNotEmpty) 'c': condition,
+        if (vehicleType != 'Any' && vehicleType.isNotEmpty) 'vt': vehicleType,
         if (drivetrain != 'Any' && drivetrain.isNotEmpty) 'dt': drivetrain,
         if (transmission != 'Any' && transmission.isNotEmpty)
           'tr': transmission,
@@ -315,6 +319,7 @@ class ReadOnlySharedTarget {
     return ReadOnlySharedTarget(
       label: (m['lb']?.toString() ?? 'Any Vehicle').trim(),
       condition: (m['c']?.toString() ?? 'Any').trim(),
+      vehicleType: (m['vt']?.toString() ?? 'Any').trim(),
       drivetrain: (m['dt']?.toString() ?? 'Any').trim(),
       transmission: (m['tr']?.toString() ?? 'Any').trim(),
       minPrice: (m['mnp'] as num?)?.toDouble(),
@@ -386,6 +391,8 @@ class ReadOnlySharedGuest {
         ..write(t.label)
         ..write(' ')
         ..write(t.condition)
+        ..write(' ')
+        ..write(t.vehicleType != 'Any' ? t.vehicleType : '')
         ..write(' ')
         ..write(t.drivetrain)
         ..write(' ')

@@ -46,6 +46,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
   final _notesCtrl = TextEditingController();
 
   String _condition = 'Any';
+  String _vehicleType = 'Any';
   String _transmission = 'Any';
   String _drivetrain = 'Any';
   String _doors = '';
@@ -72,6 +73,14 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     ('New', 'New'),
     ('Pre-Owned', 'Pre-Owned'),
     ('CPO', 'Certified Pre-Owned (CPO)'),
+  ];
+
+  static const List<(String, String)> _vehicleTypeOptions = [
+    ('Any', 'Any Type'),
+    ('Car', 'Car'),
+    ('SUV', 'SUV'),
+    ('Truck', 'Truck'),
+    ('Van', 'Van'),
   ];
 
   static const List<(String, String)> _transmissionOptions = [
@@ -196,6 +205,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     _notesCtrl.clear();
     setState(() {
       _condition = 'Any';
+      _vehicleType = 'Any';
       _transmission = 'Any';
       _drivetrain = 'Any';
       _doors = '';
@@ -260,6 +270,15 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     setState(() {
       if (const ['Any', 'New', 'Pre-Owned', 'CPO'].contains(ref.condition)) {
         _condition = ref.condition;
+      }
+      final inferredType = NaturalLanguageVehicleParser.classifyVehicleType({
+        'make': ref.make,
+        'model': ref.model,
+        'trim': ref.trim,
+        'bodyStyle': ref.bodyCategory,
+      });
+      if (inferredType.isNotEmpty) {
+        _vehicleType = inferredType;
       }
       if (ref.make.isNotEmpty) _makeCtrl.text = ref.make;
       if (ref.model.isNotEmpty) _modelCtrl.text = ref.model;
@@ -392,6 +411,9 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
 
   String _specsSummaryLabel() {
     final parts = <String>[];
+    if (_vehicleType != 'Any') {
+      parts.add(_vehicleType);
+    }
     if (_trimCtrl.text.trim().isNotEmpty) {
       parts.add(_trimCtrl.text.trim());
     }
@@ -420,11 +442,12 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       parts.add('≤${_maxMileageCtrl.text.trim()} mi');
     }
     return parts.isEmpty
-        ? 'Any Trim, Doors, Transmission, Drivetrain & Year'
+        ? 'Any Type, Trim, Doors, Transmission, Drivetrain & Year'
         : parts.join(' • ');
   }
 
   bool get _hasCustomSpecs =>
+      _vehicleType != 'Any' ||
       _trimCtrl.text.trim().isNotEmpty ||
       _doors.isNotEmpty ||
       _transmission != 'Any' ||
@@ -466,6 +489,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         _doors.isNotEmpty ||
         _bedLength.isNotEmpty ||
         _condition != 'Any' ||
+        _vehicleType != 'Any' ||
         _transmission != 'Any' ||
         _drivetrain != 'Any' ||
         _minYearCtrl.text.trim().isNotEmpty ||
@@ -481,7 +505,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Please enter at least a Make, Model, Transmission, Number of Doors, Min/Max Price, Color, or Requirements note for the Gemini Agent.',
+            'Please enter at least a Make, Model, Vehicle Type, Transmission, Number of Doors, Min/Max Price, Color, or Requirements note for the Gemini Agent.',
           ),
         ),
       );
@@ -495,6 +519,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         phone: _phoneCtrl.text.trim(),
         email: _emailCtrl.text.trim(),
         condition: _condition,
+        vehicleType: _vehicleType,
         minYear: int.tryParse(_minYearCtrl.text.trim()),
         maxYear: int.tryParse(_maxYearCtrl.text.trim()),
         make: _makeCtrl.text.trim(),
@@ -699,10 +724,45 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                           ),
                           const SizedBox(height: 14),
 
-                          // Guest Name + Condition + Transmission Dropdown
+                          // Guest Name + Vehicle Type + Condition + Transmission Dropdown
                           LayoutBuilder(
                             builder: (context, constraints) {
-                              final wide = constraints.maxWidth > 640;
+                              final ultraWide = constraints.maxWidth > 760;
+                              final medium = constraints.maxWidth > 480;
+                              final vehicleTypeDropdown = KeyedSubtree(
+                                key: ValueKey(
+                                  'primary_vehicle_type_sync_$_vehicleType',
+                                ),
+                                child: DropdownButtonFormField<String>(
+                                  key: const ValueKey(
+                                    'vehicle_type_dropdown_field',
+                                  ),
+                                  isExpanded: true,
+                                  initialValue: _vehicleType,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Vehicle Type',
+                                    prefixIcon: Icon(
+                                      Icons.directions_car_outlined,
+                                    ),
+                                  ),
+                                  items: _vehicleTypeOptions
+                                      .map(
+                                        (opt) => DropdownMenuItem<String>(
+                                          value: opt.$1,
+                                          child: Text(
+                                            opt.$2,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                  onChanged: (v) {
+                                    if (v != null) {
+                                      setState(() => _vehicleType = v);
+                                    }
+                                  },
+                                ),
+                              );
                               final conditionDropdown =
                                   DropdownButtonFormField<String>(
                                 key: const ValueKey('condition_dropdown_field'),
@@ -764,13 +824,18 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                 ),
                               );
 
-                              if (wide) {
+                              if (ultraWide) {
                                 return Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Expanded(
-                                      flex: 5,
+                                      flex: 4,
                                       child: _buildGuestNameField(),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      flex: 3,
+                                      child: vehicleTypeDropdown,
                                     ),
                                     const SizedBox(width: 12),
                                     Expanded(
@@ -789,13 +854,27 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                 children: [
                                   _buildGuestNameField(),
                                   const SizedBox(height: 12),
-                                  Row(
-                                    children: [
-                                      Expanded(child: conditionDropdown),
-                                      const SizedBox(width: 10),
-                                      Expanded(child: transmissionDropdown),
-                                    ],
-                                  ),
+                                  if (medium)
+                                    Row(
+                                      children: [
+                                        Expanded(child: vehicleTypeDropdown),
+                                        const SizedBox(width: 10),
+                                        Expanded(child: conditionDropdown),
+                                        const SizedBox(width: 10),
+                                        Expanded(child: transmissionDropdown),
+                                      ],
+                                    )
+                                  else ...[
+                                    vehicleTypeDropdown,
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      children: [
+                                        Expanded(child: conditionDropdown),
+                                        const SizedBox(width: 10),
+                                        Expanded(child: transmissionDropdown),
+                                      ],
+                                    ),
+                                  ],
                                 ],
                               );
                             },
@@ -957,6 +1036,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                               _trimCtrl.text.trim().isNotEmpty ||
                               _minPriceCtrl.text.trim().isNotEmpty ||
                               _maxPriceCtrl.text.trim().isNotEmpty ||
+                              _vehicleType != 'Any' ||
                               _transmission != 'Any' ||
                               _hasSelectedColors ||
                               _doors.isNotEmpty ||
@@ -1098,11 +1178,11 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                   ),
                   const SizedBox(height: 10),
 
-                  // Collapsible Dropdown 2: Trim, Doors, Transmission, Drivetrain, Bed Length, Year & Mileage
+                  // Collapsible Dropdown 2: Vehicle Type, Trim, Doors, Transmission, Drivetrain, Bed Length, Year & Mileage
                   _buildCollapsibleDropdownSection(
                     dropdownKey: const ValueKey('dropdown_vehicle_specs'),
                     icon: Icons.tune_rounded,
-                    title: 'Trim, Doors, Transmission, Drivetrain, Year & Mileage',
+                    title: 'Vehicle Type, Trim, Doors, Transmission, Drivetrain, Year & Mileage',
                     summaryBadge: _specsSummaryLabel(),
                     hasActiveSelection: _hasCustomSpecs,
                     isExpanded: _specsDropdownOpen,
@@ -1123,6 +1203,40 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                               model: _modelCtrl.text,
                               title: _notesCtrl.text,
                               trim: _trimCtrl.text,
+                            );
+                            final specsVehicleTypeField = KeyedSubtree(
+                              key: ValueKey(
+                                'specs_vehicle_type_sync_$_vehicleType',
+                              ),
+                              child: DropdownButtonFormField<String>(
+                                key: const ValueKey(
+                                  'specs_vehicle_type_dropdown_field',
+                                ),
+                                isExpanded: true,
+                                initialValue: _vehicleType,
+                                decoration: const InputDecoration(
+                                  labelText: 'Vehicle Type',
+                                  prefixIcon: Icon(
+                                    Icons.directions_car_outlined,
+                                  ),
+                                ),
+                                items: _vehicleTypeOptions
+                                    .map(
+                                      (opt) => DropdownMenuItem<String>(
+                                        value: opt.$1,
+                                        child: Text(
+                                          opt.$2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    setState(() => _vehicleType = v);
+                                  }
+                                },
+                              ),
                             );
                             final trimField = TextFormField(
                               key: const ValueKey('intake_trim_field'),
@@ -1283,6 +1397,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                                 children: [
                                   Row(
                                     children: [
+                                      Expanded(child: specsVehicleTypeField),
+                                      const SizedBox(width: 12),
                                       Expanded(child: trimField),
                                       const SizedBox(width: 12),
                                       Expanded(child: doorsField),
@@ -1303,6 +1419,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                             }
                             return Column(
                               children: [
+                                specsVehicleTypeField,
+                                const SizedBox(height: 12),
                                 trimField,
                                 const SizedBox(height: 12),
                                 doorsField,
@@ -1786,6 +1904,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
   Widget _buildParsedCriteriaBanner(ColorScheme scheme, TextTheme textTheme) {
     final chips = NaturalLanguageVehicleParser.buildPreviewChips({
       'condition': _condition,
+      'vehicleType': _vehicleType,
       'minYear': int.tryParse(_minYearCtrl.text.trim()),
       'maxYear': int.tryParse(_maxYearCtrl.text.trim()),
       'make': _makeCtrl.text.trim(),

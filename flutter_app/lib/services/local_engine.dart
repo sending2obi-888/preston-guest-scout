@@ -372,6 +372,7 @@ class LocalScoutEngine {
     return <String, dynamic>{
       'id': rawId.isNotEmpty ? rawId : fallbackId,
       'condition': parsed['condition'],
+      'vehicleType': parsed['vehicleType'],
       'minYear': parsed['minYear'],
       'maxYear': parsed['maxYear'],
       'make': parsed['make'],
@@ -493,6 +494,7 @@ class LocalScoutEngine {
     return <String, dynamic>{
       ...raw,
       'condition': primary['condition'],
+      'vehicleType': primary['vehicleType'],
       'minYear': primary['minYear'],
       'maxYear': primary['maxYear'],
       'make': primary['make'],
@@ -798,6 +800,7 @@ class LocalScoutEngine {
     final targetTrans = (spec['transmission']?.toString() ?? 'Any').trim();
     final targetColor = (spec['exteriorColor']?.toString() ?? '').trim();
     final targetCondition = (spec['condition']?.toString() ?? 'Any').trim();
+    final targetVehicleType = (spec['vehicleType']?.toString() ?? 'Any').trim();
     final minYear = _asInt(spec['minYear']);
     final maxYear = _asInt(spec['maxYear']);
     final minPrice = _asDouble(spec['minPrice']);
@@ -810,6 +813,15 @@ class LocalScoutEngine {
         (spec['strictPackages'] as List<dynamic>? ?? const [])
             .map((e) => e.toString())
             .toList();
+
+    if (targetVehicleType.isNotEmpty && targetVehicleType != 'Any') {
+      final classifiedType = NaturalLanguageVehicleParser.classifyVehicleType(v);
+      if (classifiedType.isNotEmpty) {
+        if (classifiedType != targetVehicleType) return false;
+      } else if (strictMissingSpecs) {
+        return false;
+      }
+    }
 
     if (targetMake.isNotEmpty) {
       final hay = '${v['make'] ?? ''} ${v['title'] ?? ''}'.trim().toLowerCase();
@@ -1182,6 +1194,7 @@ class LocalScoutEngine {
     String phone = '',
     String email = '',
     String condition = 'Any',
+    String vehicleType = 'Any',
     int? minYear,
     int? maxYear,
     String make = '',
@@ -1208,6 +1221,7 @@ class LocalScoutEngine {
       'phone': phone,
       'email': email,
       'condition': condition,
+      'vehicleType': vehicleType,
       'minYear': minYear,
       'maxYear': maxYear,
       'make': make,
@@ -1727,6 +1741,7 @@ class LocalScoutEngine {
       phone: parentGuest.phone,
       email: parentGuest.email,
       condition: target.condition,
+      vehicleType: target.vehicleType,
       minYear: target.minYear,
       maxYear: target.maxYear,
       make: target.make,
@@ -1758,6 +1773,7 @@ class LocalScoutEngine {
       })> addVehicleTargetToGuest({
     required String guestId,
     String condition = 'Any',
+    String vehicleType = 'Any',
     int? minYear,
     int? maxYear,
     String make = '',
@@ -1788,6 +1804,7 @@ class LocalScoutEngine {
       <String, dynamic>{
         'id': newTargetId,
         'condition': condition,
+        'vehicleType': vehicleType,
         'minYear': minYear,
         'maxYear': maxYear,
         'make': make,
@@ -1823,11 +1840,12 @@ class LocalScoutEngine {
         newTargetModel.notes.isNotEmpty ||
         newTargetModel.features.isNotEmpty ||
         newTargetModel.condition != 'Any' ||
+        newTargetModel.vehicleType != 'Any' ||
         newTargetModel.drivetrain != 'Any' ||
         newTargetModel.transmission != 'Any';
     if (!hasAnyCriteria) {
       throw Exception(
-        'Please enter at least a make, model, budget, color, or requirement for the vehicle.',
+        'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
       );
     }
 
@@ -1882,6 +1900,7 @@ class LocalScoutEngine {
     required String guestId,
     required String targetId,
     String condition = 'Any',
+    String vehicleType = 'Any',
     int? minYear,
     int? maxYear,
     String make = '',
@@ -1935,6 +1954,7 @@ class LocalScoutEngine {
       <String, dynamic>{
         'id': resolvedId,
         'condition': condition,
+        'vehicleType': vehicleType,
         'minYear': minYear,
         'maxYear': maxYear,
         'make': make,
@@ -1971,11 +1991,12 @@ class LocalScoutEngine {
         updatedTargetModel.notes.isNotEmpty ||
         updatedTargetModel.features.isNotEmpty ||
         updatedTargetModel.condition != 'Any' ||
+        updatedTargetModel.vehicleType != 'Any' ||
         updatedTargetModel.drivetrain != 'Any' ||
         updatedTargetModel.transmission != 'Any';
     if (!hasAnyCriteria) {
       throw Exception(
-        'Please enter at least a make, model, budget, color, or requirement for the vehicle.',
+        'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
       );
     }
 
@@ -3111,6 +3132,13 @@ class LocalScoutEngine {
         )
         .replaceAll(
           RegExp(
+            r'\b(?:pickup\s+trucks?|pickups?|trucks?|suvs?|cuvs?|crossovers?|sport\s+utility(?:\s+vehicles?)?|cargo\s+vans?|passenger\s+vans?|work\s+vans?|minivans?|vans?|sedans?|coupes?|hatchbacks?|convertibles?|wagons?|cars?|new|used|pre-owned|certified|cpo|4wd|4x4|awd|fwd|rwd|automatic|manual)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
               r'\b(?:looking\s+for|wants?|needs?|targeting|a|an|the|at|in|with)\b',
               caseSensitive: false),
           ' ',
@@ -3188,6 +3216,7 @@ class LocalScoutEngine {
       _fetchPrestonCandidatesWithMeta(GuestProfile guest) async {
     final normalizedSpec = NaturalLanguageVehicleParser.parseCriteriaMap({
       'condition': guest.condition,
+      'vehicleType': guest.vehicleType,
       'minYear': guest.minYear,
       'maxYear': guest.maxYear,
       'make': guest.make,
@@ -3196,6 +3225,7 @@ class LocalScoutEngine {
       'bedLength': guest.bedLength,
       'cabStyle': guest.cabStyle,
       'engineSpec': guest.engineSpec,
+      'minPrice': guest.minPrice,
       'maxPrice': guest.maxPrice,
       'maxMileage': guest.maxMileage,
       'drivetrain': guest.drivetrain,
@@ -3267,6 +3297,10 @@ class LocalScoutEngine {
         NaturalLanguageVehicleParser.expandPrestonModelVariants(make, model);
     final bedFacets =
         NaturalLanguageVehicleParser.bedLengthToCosmosFacetValues(bedLength);
+    final bodyTypeQuery =
+        NaturalLanguageVehicleParser.vehicleTypeToCosmosBodyTypeQuery(
+      normalizedSpec['vehicleType'],
+    );
 
     final client = http.Client();
     List<Map<String, dynamic>> finalVehicles = const [];
@@ -3308,6 +3342,18 @@ class LocalScoutEngine {
               ));
             }
           }
+        }
+
+        // Strategy 0b: Direct DealerOn BodyType facet query when Vehicle Type (Car, SUV, Truck, Van)
+        // is specified without a Make/Model.
+        if (make.isEmpty && variants.isEmpty && bodyTypeQuery.isNotEmpty) {
+          batch.addAll(await _queryAllCosmosPages(
+            client,
+            pid,
+            {'BodyType': bodyTypeQuery},
+            maxPrice: maxPrice,
+            onHttpSuccess: markSuccess,
+          ));
         }
 
         // Strategy 1: Exact Make + Model facet query across all pages
@@ -3427,12 +3473,13 @@ class LocalScoutEngine {
       '/api/vhcliaa/vehicle-pages/cosmos/srp/vehicles/$_dealerId/$pageId',
       queryParams,
     );
-    final uri = queryParams.containsKey('Vin')
+    final uri = (queryParams.containsKey('Vin') ||
+            queryParams.containsKey('BodyType'))
         ? Uri.parse(
             rawUri.toString().replaceAllMapped(
-                  RegExp(r'Vin=([^&]*)'),
+                  RegExp(r'(Vin|BodyType)=([^&]*)'),
                   (m) =>
-                      'Vin=${m.group(1)!.replaceAll(RegExp(r'%2C', caseSensitive: false), ',')}',
+                      '${m.group(1)}=${m.group(2)!.replaceAll(RegExp(r'%2C', caseSensitive: false), ',')}',
                 ),
           )
         : rawUri;
@@ -3870,6 +3917,7 @@ class LocalScoutEngine {
   static Map<String, dynamic> _guestToCriteriaMap(GuestProfile guest) {
     return NaturalLanguageVehicleParser.parseCriteriaMap(<String, dynamic>{
       'condition': guest.condition,
+      'vehicleType': guest.vehicleType,
       'minYear': guest.minYear,
       'maxYear': guest.maxYear,
       'make': guest.make,
@@ -3893,6 +3941,7 @@ class LocalScoutEngine {
   static List<Map<String, dynamic>> _preFilter(
       GuestProfile guest, List<Map<String, dynamic>> candidates) {
     final spec = _guestToCriteriaMap(guest);
+    final targetVehicleType = (spec['vehicleType']?.toString() ?? 'Any').trim();
     final targetMake = (spec['make']?.toString() ?? '').trim();
     final targetModel = (spec['model']?.toString() ?? '').trim();
     final targetTrim = (spec['trim']?.toString() ?? '').trim();
@@ -3918,6 +3967,15 @@ class LocalScoutEngine {
             .toList();
 
     return candidates.where((v) {
+      if (targetVehicleType.isNotEmpty &&
+          targetVehicleType != 'Any' &&
+          !NaturalLanguageVehicleParser.doesVehicleMatchVehicleType(
+            targetVehicleType,
+            v,
+          )) {
+        return false;
+      }
+
       if (targetMake.isNotEmpty) {
         final m = targetMake.toLowerCase();
         final hay = '${v['make'] ?? ''} ${v['title'] ?? ''}'.toLowerCase();
@@ -4061,6 +4119,7 @@ class LocalScoutEngine {
       GuestProfile guest, List<Map<String, dynamic>> filtered) {
     final spec = _guestToCriteriaMap(guest);
     final strictFiltered = _preFilter(guest, filtered);
+    final targetVehicleType = (spec['vehicleType']?.toString() ?? 'Any').trim();
     final targetMake = (spec['make']?.toString() ?? '').trim();
     final targetTrim = (spec['trim']?.toString() ?? '').trim();
     final targetDoors = (spec['doors']?.toString() ?? '').trim();
@@ -4139,6 +4198,13 @@ class LocalScoutEngine {
         score += 5;
       } else if (vTransClass == 'Manual') {
         matched.add('Manual Transmission');
+      }
+
+      final vTypeClass = NaturalLanguageVehicleParser.classifyVehicleType(v);
+      if (targetVehicleType.isNotEmpty && targetVehicleType != 'Any') {
+        matched.add(
+            '${vTypeClass.isNotEmpty ? vTypeClass : targetVehicleType} Vehicle Type');
+        score += 4;
       }
 
       if (targetMake.isNotEmpty && (v['make']?.toString() ?? '').isNotEmpty) {
@@ -4302,7 +4368,7 @@ class LocalScoutEngine {
                   'parts': [
                     {
                       'text':
-                          'Evaluate live prestonmotor.com vehicles against the guest\'s exact requirements (make, exact model, exact trim, doors, bedLength, cabStyle, drivetrain, transmission, exteriorColors — matching ANY listed color when multiple colors are chosen — and minPrice/maxPrice budget bounds). Only include vehicles that satisfy every specified criterion. Return JSON with overallSummary and matches (array of {vin, matchScore, matchedFeatures, agentSummary}).'
+                          'Evaluate live prestonmotor.com vehicles against the guest\'s exact requirements (vehicleType, make, exact model, exact trim, doors, bedLength, cabStyle, drivetrain, transmission, exteriorColors — matching ANY listed color when multiple colors are chosen — and minPrice/maxPrice budget bounds). Only include vehicles that satisfy every specified criterion. Return JSON with overallSummary and matches (array of {vin, matchScore, matchedFeatures, agentSummary}).'
                     }
                   ]
                 },
@@ -4315,6 +4381,7 @@ class LocalScoutEngine {
                           'guest': {
                             'name': guest.name,
                             'target': guest.targetVehicleLabel,
+                            'vehicleType': guest.vehicleType,
                             'make': guest.make,
                             'model': guest.model,
                             'trim': guest.trim,
@@ -5185,7 +5252,7 @@ class LocalScoutEngine {
               .whereType<Map>()
               .map(
                 (t) =>
-                    '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['minPrice']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
+                    '${t['condition']}|${t['vehicleType'] ?? 'Any'}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['minPrice']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
               )
               .join(';;');
           final notes = (norm['clientNotes'] as List<dynamic>? ?? [])
@@ -5217,7 +5284,7 @@ class LocalScoutEngine {
         .whereType<Map>()
         .map(
           (t) =>
-              '${t['condition']}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['minPrice']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
+              '${t['condition']}|${t['vehicleType'] ?? 'Any'}|${t['minYear']}|${t['maxYear']}|${t['make']}|${t['model']}|${t['trim']}|${t['doors']}|${t['bedLength']}|${t['cabStyle']}|${t['minPrice']}|${t['maxPrice']}|${t['maxMileage']}|${t['drivetrain']}|${t['transmission'] ?? 'Any'}|${t['exteriorColor']}|${(t['features'] as List<dynamic>? ?? []).join(',')}|${t['notes']}',
         )
         .join(';;');
     final notes = (g['clientNotes'] as List<dynamic>? ?? [])

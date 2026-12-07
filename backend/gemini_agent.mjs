@@ -1,6 +1,7 @@
 import { getSetting } from './db.mjs';
 import {
   classifyVehicleTransmission,
+  classifyVehicleType,
   doesVehicleMatchCabStyle,
   doesVehicleMatchColor,
   doesVehicleMatchDoors,
@@ -9,6 +10,7 @@ import {
   doesVehicleMatchStrictPackages,
   doesVehicleMatchTransmission,
   doesVehicleMatchTrim,
+  doesVehicleMatchVehicleType,
   extractBedLengthFromVehicle,
   formatBedLengthLabel,
   formatDoorsLabel,
@@ -53,6 +55,15 @@ export function preFilterCandidates(rawGuest, candidates) {
   const guest = normalizeGuestSpecs(rawGuest);
 
   return candidates.filter((v) => {
+    // 0. Vehicle Type (Car, SUV, Truck, Van)
+    if (
+      guest.vehicleType &&
+      guest.vehicleType !== 'Any' &&
+      !doesVehicleMatchVehicleType(guest.vehicleType, v)
+    ) {
+      return false;
+    }
+
     // 1. Make
     if (guest.make) {
       const targetMake = guest.make.trim().toLowerCase();
@@ -252,6 +263,11 @@ export function doesStoredMatchSatisfyTarget(matchObj, rawTarget) {
   if (!matchObj || !rawTarget) return false;
   const spec = normalizeGuestSpecs(rawTarget);
   const v = storedMatchToCandidate(matchObj);
+
+  if (spec.vehicleType && spec.vehicleType !== 'Any') {
+    const vType = classifyVehicleType(v);
+    if (vType && vType !== spec.vehicleType) return false;
+  }
 
   if (spec.make) {
     const targetMake = spec.make.trim().toLowerCase();
@@ -479,6 +495,12 @@ export function deterministicEvaluate(rawGuest, candidates) {
       matchedFeatures.push('Manual Transmission');
     }
 
+    const vTypeClass = classifyVehicleType(v);
+    if (guest.vehicleType && guest.vehicleType !== 'Any') {
+      matchedFeatures.push(`${vTypeClass || guest.vehicleType} Vehicle Type`);
+      score += 4;
+    }
+
     // 5. Make / Model / Condition badge
     if (guest.make && v.make) {
       matchedFeatures.push(`${v.year || ''} ${v.make} ${v.model} (${v.condition})`.trim());
@@ -594,6 +616,7 @@ export function deterministicEvaluate(rawGuest, candidates) {
             : null;
 
     const specSummaryParts = [
+      guest.vehicleType && guest.vehicleType !== 'Any' ? guest.vehicleType : null,
       guest.make || null,
       guest.model || null,
       guest.trim ? `${guest.trim} trim` : null,
@@ -706,6 +729,7 @@ export async function evaluateInventoryWithGeminiAgent(rawGuest, candidates) {
   const guestCriteria = {
     guestName: guest.name,
     condition: guest.condition,
+    vehicleType: guest.vehicleType || 'Any',
     minYear: guest.minYear,
     maxYear: guest.maxYear,
     make: guest.make,

@@ -356,6 +356,89 @@ object NativeBackgroundMatchScanner {
         return "Vehicle"
     }
 
+    private fun normalizeVehicleType(raw: String): String {
+        val s = raw.trim().lowercase(Locale.US)
+        if (s.isEmpty() || s == "any" || s == "all" || s == "any type" || s == "any vehicle type") {
+            return "Any"
+        }
+        if (Regex("^(?:car|cars|sedan|sedans|coupe|coupes|hatchback|hatchbacks|convertible|convertibles|wagon|wagons|sportback|fastback|roadster|passenger\\s+car|sports\\s+car)$").matches(s)) {
+            return "Car"
+        }
+        if (Regex("^(?:suv|suvs|cuv|cuvs|crossover|crossovers|sport\\s+utility(?:\\s+vehicle)?)$").matches(s)) {
+            return "SUV"
+        }
+        if (Regex("^(?:truck|trucks|pickup|pickups|pick[\\s-]*up|pickup\\s+trucks?)$").matches(s)) {
+            return "Truck"
+        }
+        if (Regex("^(?:van|vans|minivan|minivans|mini[\\s-]*vans?|cargo\\s+vans?|passenger\\s+vans?|work\\s+vans?|commercial\\s+vans?)$").matches(s)) {
+            return "Van"
+        }
+        return "Any"
+    }
+
+    private fun vehicleTypeToBodyTypeFacet(rawType: String): String =
+        when (normalizeVehicleType(rawType)) {
+            "Car" -> "Sedan,Coupe,Hatchback,Convertible"
+            "SUV" -> "SUV,Crossover"
+            "Truck" -> "Truck - Crew Cab,Truck - Extended Cab,Truck - Regular Cab"
+            "Van" -> "Van,Minivan,Cargo Van"
+            else -> ""
+        }
+
+    private val VAN_MODEL_REGEX = Regex(
+        "\\b(?:e[\\s-]*transit|transit(?:\\s+connect|\\s+cargo|\\s+crew|\\s+passenger|\\s+wagon)?|econoline|e[\\s-]*150|e[\\s-]*250|e[\\s-]*350|e[\\s-]*450|windstar|freestar|aerostar|savana|express|astro|uplander|venture|odyssey|sienna|pacifica|voyager|town\\s*(?:&|and)\\s*country|grand\\s+caravan|caravan|carnival|sedona|sprinter|metris|promaster(?:\\s+city)?|nv\\s*1500|nv\\s*2500|nv\\s*3500|nv200|quest|id\\.?\\s*buzz)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val TRUCK_MODEL_REGEX = Regex(
+        "\\b(?:f[\\s-]*150|f[\\s-]*250|f[\\s-]*350|f[\\s-]*450|f[\\s-]*550|f[\\s-]*600|f[\\s-]*650|f[\\s-]*750|super\\s*duty|maverick|ranger|sport\\s+trac|silverado|colorado|avalanche|s[\\s-]*10|sierra|canyon|hummer\\s+ev\\s+pickup|ram\\s*(?:1500|2500|3500|4500|5500|pickup|trx|rho)|dakota|gladiator|santa\\s+cruz|tacoma|tundra|frontier|titan|ridgeline|cybertruck|r1t|b[\\s-]*2300|b[\\s-]*3000|b[\\s-]*4000)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val SUV_MODEL_REGEX = Regex(
+        "\\b(?:mach[\\s-]*e|corolla\\s+cross|ecosport|escape|bronco(?:\\s+sport)?|edge|explorer|expedition|flex|freestyle|excursion|corsair|nautilus|aviator|navigator|mkc|mkx|mkt|trax|trailblazer|equinox|blazer|traverse|tahoe|suburban|captiva|tracker|encore(?:\\s+gx)?|envista|envision|enclave|terranza|terrain|acadia|yukon|hummer\\s+ev\\s+suv|venue|kona|tucson|santa\\s+fe|palisade|ioniq\\s*[59]|nexo|cx[\\s-]*3|cx[\\s-]*30|cx[\\s-]*5|cx[\\s-]*50|cx[\\s-]*7|cx[\\s-]*70|cx[\\s-]*9|cx[\\s-]*90|mx[\\s-]*30|tribute|kicks|rogue(?:\\s+sport)?|murano|pathfinder|armada|ariya|xterra|juke|wrangler|cherokee|grand\\s+cherokee|compass|renegade|patriot|liberty|commander|wagoneer|grand\\s+wagoneer|durango|hornet|journey|nitro|rav4|highlander|grand\\s+highlander|4runner|sequoia|venza|land\\s+cruiser|bz4x|c[\\s-]*hr|fj\\s+cruiser|hr[\\s-]*v|cr[\\s-]*v|passport|pilot|prologue|crosstour|element|soul|seltos|sportage|sorento|telluride|niro|ev6|ev9|crosstrek|forester|outback|ascent|solterra|taos|tiguan|atlas(?:\\s+cross\\s+sport)?|id\\.?\\s*4|gv60|gv70|gv80|xt4|xt5|xt6|escalade|lyriq|optiq|vistiq|rdx|mdx|zdx|adx|ux\\s*\\d*|nx\\s*\\d*|rx\\s*\\d*|gx\\s*\\d*|tx\\s*\\d*|lx\\s*\\d*|rz\\s*\\d*|qx30|qx50|qx55|qx60|qx80|x1|x2|x3|x4|x5|x6|x7|ix|gla|glb|glc|gle|gls|eqb|eqe\\s+suv|eqs\\s+suv|g[\\s-]*550|g[\\s-]*63|q3|q4|q5|q7|q8|sq5|sq7|sq8|xc40|xc60|xc90|ex30|ex90|macan|cayenne|range\\s+rover|defender|discovery|velar|evoque|f[\\s-]*pace|e[\\s-]*pace|i[\\s-]*pace|r1s|model\\s+[xy])\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CAR_MODEL_REGEX = Regex(
+        "\\b(?:mustang|fusion|focus|fiesta|taurus|crown\\s+victoria|five\\s+hundred|ford\\s+gt|mkz|continental|town\\s+car|zephyr|malibu|impala|camaro|corvette|cruze|sonic|spark|bolt\\s+ev|volt|cobalt|aveo|monte\\s+carlo|cavalier|elantra|sonata|accent|veloster|ioniq\\s*6|azera|genesis\\s+coupe|tiburon|mazda\\s*3|mazda3|mazda\\s*6|mazda6|mazda\\s*2|mazda2|mx[\\s-]*5|miata|rx[\\s-]*8|versa|sentra|altima|maxima|leaf|350z|370z|gt[\\s-]*r|charger|challenger|chrysler\\s+300|dart|avenger|caliber|neon|viper|chrysler\\s+200|sebring|pt\\s+cruiser|corolla|camry|prius|crown|avalon|yaris|gr86|supra|mirai|celica|solara|civic|accord|insight|fit|prelude|s2000|cr[\\s-]*z|forte|k4|k5|optima|rio|stinger|cadenza|k900|impreza|legacy|wrx|brz|jetta|passat|golf|gti|arteon|beetle|cc|eos|g70|g80|g90|ct4|ct5|ct6|ats|cts|xts|integra|tlx|ilx|tsx|rsx|is\\s*\\d+|es\\s*\\d+|gs\\s*\\d+|ls\\s*\\d+|rc\\s*\\d+|lc\\s*\\d+|q50|q60|g35|g37|model\\s+[3s]|taycan|panamera|911|718|boxster|cayman)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun classifyVehicleType(v: JSONObject): String {
+        val bodyRaw = "${v.optString("bodyType", "")} ${v.optString("bodyStyle", "")}".trim()
+        val modelText = "${v.optString("make", "")} ${v.optString("model", "")} ${v.optString("title", "")} ${v.optString("trim", "")}".trim()
+
+        if (Regex("\\b(?:minivan|mini[\\s-]*van|cargo\\s+van|passenger\\s+van|work\\s+van|van)\\b", RegexOption.IGNORE_CASE).containsMatchIn(bodyRaw)) {
+            return "Van"
+        }
+        if (Regex("\\b(?:truck|pickup|pick[\\s-]*up|crew\\s+cab|super\\s*crew|super\\s*cab|regular\\s+cab|extended\\s+cab|double\\s+cab|quad\\s+cab|mega\\s+cab|king\\s+cab|chassis\\s+cab|cutaway)\\b", RegexOption.IGNORE_CASE).containsMatchIn(bodyRaw)) {
+            return "Truck"
+        }
+        if (Regex("\\b(?:suv|sport\\s+utility|crossover|cuv)\\b", RegexOption.IGNORE_CASE).containsMatchIn(bodyRaw)) {
+            return "SUV"
+        }
+        if (Regex("\\b(?:sedan|coupe|hatchback|convertible|cabriolet|roadster|fastback|sportback|liftback|notchback|hardtop|saloon|passenger\\s+car)\\b", RegexOption.IGNORE_CASE).containsMatchIn(bodyRaw)) {
+            return "Car"
+        }
+
+        if (v.optString("bedLength", "").trim().isNotEmpty() || v.optString("cabStyle", "").trim().isNotEmpty()) {
+            return "Truck"
+        }
+
+        if (VAN_MODEL_REGEX.containsMatchIn(modelText)) return "Van"
+        if (TRUCK_MODEL_REGEX.containsMatchIn(modelText)) return "Truck"
+        if (SUV_MODEL_REGEX.containsMatchIn(modelText)) return "SUV"
+        if (CAR_MODEL_REGEX.containsMatchIn(modelText)) return "Car"
+
+        val fullText = "$modelText $bodyRaw"
+        if (Regex("\\b(?:cargo\\s+van|passenger\\s+van|minivan)\\b", RegexOption.IGNORE_CASE).containsMatchIn(fullText)) return "Van"
+        if (Regex("\\b(?:pickup|crew\\s+cab|supercrew|supercab|regular\\s+cab)\\b", RegexOption.IGNORE_CASE).containsMatchIn(fullText)) return "Truck"
+        if (Regex("\\b(?:sport\\s+utility|crossover|\\bsuv\\b)\\b", RegexOption.IGNORE_CASE).containsMatchIn(fullText)) return "SUV"
+        if (Regex("\\b(?:sedan|coupe|hatchback|convertible|wagon)\\b", RegexOption.IGNORE_CASE).containsMatchIn(fullText)) return "Car"
+        return ""
+    }
+
     private fun buildTargetLabel(target: JSONObject): String {
         val parts = mutableListOf<String>()
         val cond = target.optString("condition", "Any").trim()
@@ -363,10 +446,13 @@ object NativeBackgroundMatchScanner {
         val make = target.optString("make", "").trim()
         val model = target.optString("model", "").trim()
         val trim = target.optString("trim", "").trim()
+        val vehicleType = normalizeVehicleType(target.optString("vehicleType", "Any"))
         if (make.isNotEmpty()) parts.add(make)
         if (model.isNotEmpty()) parts.add(model)
+        if (model.isEmpty() && vehicleType != "Any") parts.add(vehicleType)
         if (trim.isNotEmpty()) parts.add(trim)
         val qualifiers = mutableListOf<String>()
+        if (model.isNotEmpty() && vehicleType != "Any") qualifiers.add(vehicleType)
         val doors = target.optString("doors", "").trim()
         val cab = target.optString("cabStyle", "").trim()
         val bed = target.optString("bedLength", "").trim()
@@ -538,6 +624,8 @@ object NativeBackgroundMatchScanner {
         val model = target.optString("model", "").trim()
         val make = inferMakeFromModel(target.optString("make", ""), model)
         val bedLength = target.optString("bedLength", "").trim()
+        val vehicleType = normalizeVehicleType(target.optString("vehicleType", "Any"))
+        val bodyTypeQuery = vehicleTypeToBodyTypeFacet(vehicleType)
         val variants = expandModelVariants(make, model)
         val bedFacets = bedLengthToFacetValues(bedLength)
         val byVin = LinkedHashMap<String, JSONObject>()
@@ -568,16 +656,14 @@ object NativeBackgroundMatchScanner {
                 }
             }
 
-            val modelRuns = if (make.isNotEmpty() && variants.isNotEmpty()) variants else listOf("")
-            for (mv in modelRuns) {
-                val params = LinkedHashMap<String, String>()
-                if (make.isNotEmpty()) params["Make"] = make
-                if (make.isNotEmpty() && mv.isNotEmpty()) params["Model"] = mv
-
+            if (bodyTypeQuery.isNotEmpty() && model.isEmpty()) {
+                val btParams = LinkedHashMap<String, String>()
+                btParams["BodyType"] = bodyTypeQuery
+                if (make.isNotEmpty()) btParams["Make"] = make
                 var totalPages = 1
                 var page = 1
-                while (page <= totalPages && page <= 12) {
-                    val res = querySinglePage(pid, params, page)
+                while (page <= totalPages && page <= 15) {
+                    val res = querySinglePage(pid, btParams, page)
                     if (res.third) fetchSucceeded = true
                     totalPages = res.second
                     for (v in res.first) {
@@ -587,6 +673,31 @@ object NativeBackgroundMatchScanner {
                         }
                     }
                     page++
+                }
+            }
+
+            val skipBroadUnfiltered = bodyTypeQuery.isNotEmpty() && make.isEmpty() && model.isEmpty() && byVin.isNotEmpty()
+            if (!skipBroadUnfiltered) {
+                val modelRuns = if (make.isNotEmpty() && variants.isNotEmpty()) variants else listOf("")
+                for (mv in modelRuns) {
+                    val params = LinkedHashMap<String, String>()
+                    if (make.isNotEmpty()) params["Make"] = make
+                    if (make.isNotEmpty() && mv.isNotEmpty()) params["Model"] = mv
+
+                    var totalPages = 1
+                    var page = 1
+                    while (page <= totalPages && page <= 12) {
+                        val res = querySinglePage(pid, params, page)
+                        if (res.third) fetchSucceeded = true
+                        totalPages = res.second
+                        for (v in res.first) {
+                            val vin = v.optString("vin", "")
+                            if (vin.isNotEmpty() && !byVin.containsKey(vin)) {
+                                byVin[vin] = v
+                            }
+                        }
+                        page++
+                    }
                 }
             }
         }
@@ -606,7 +717,11 @@ object NativeBackgroundMatchScanner {
 
         val queryString = qp.entries.joinToString("&") { (k, v) ->
             val encodedVal = URLEncoder.encode(v, "UTF-8")
-            val finalVal = if (k == "Vin") encodedVal.replace("%2C", ",", ignoreCase = true) else encodedVal
+            val finalVal = if (k == "Vin" || k == "BodyType") {
+                encodedVal.replace("%2C", ",", ignoreCase = true)
+            } else {
+                encodedVal
+            }
             "${URLEncoder.encode(k, "UTF-8")}=$finalVal"
         }
         val urlStr =
@@ -834,6 +949,7 @@ object NativeBackgroundMatchScanner {
             put("model", modelStr)
             put("trim", trimStr)
             put("bodyStyle", bodyStyle)
+            put("bodyType", bodyType)
             put("doors", doors)
             put("bedLength", bedLength)
             put("cabStyle", cabStyle)
@@ -853,6 +969,11 @@ object NativeBackgroundMatchScanner {
     }
 
     private fun matchesTargetCriteria(target: JSONObject, v: JSONObject): Boolean {
+        val targetVehicleType = normalizeVehicleType(target.optString("vehicleType", "Any"))
+        if (targetVehicleType != "Any") {
+            val classified = classifyVehicleType(v)
+            if (classified.isEmpty() || classified != targetVehicleType) return false
+        }
         val make = target.optString("make", "").trim().lowercase(Locale.US)
         if (make.isNotEmpty()) {
             val hay = "${v.optString("make")} ${v.optString("title")}".lowercase(Locale.US)

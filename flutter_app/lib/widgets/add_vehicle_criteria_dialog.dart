@@ -34,6 +34,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
   final _notesCtrl = TextEditingController();
 
   String _condition = 'Any';
+  String _vehicleType = 'Any';
   String _transmission = 'Any';
   String _drivetrain = 'Any';
   String _doors = '';
@@ -53,6 +54,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
   String _lastNoteSyncedMinYear = '';
   String _lastNoteSyncedMaxYear = '';
   String _lastNoteSyncedCondition = 'Any';
+  String _lastNoteSyncedVehicleType = 'Any';
   String _lastNoteSyncedDrivetrain = 'Any';
   String _lastNoteSyncedTransmission = 'Any';
 
@@ -107,10 +109,14 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     final t = widget.existingTarget;
     if (t != null) {
       const validConditions = {'Any', 'New', 'Pre-Owned', 'CPO'};
+      const validVehicleTypes = {'Any', 'Car', 'SUV', 'Truck', 'Van'};
       const validTransmissions = {'Any', 'Automatic', 'Manual'};
       const validDrivetrains = {'Any', '4WD', 'AWD', 'FWD', 'RWD'};
       const validDoors = {'', '2', '3', '4', '5'};
       _condition = validConditions.contains(t.condition) ? t.condition : 'Any';
+      final normType =
+          NaturalLanguageVehicleParser.normalizeVehicleTypeSpec(t.vehicleType);
+      _vehicleType = validVehicleTypes.contains(normType) ? normType : 'Any';
       final normTrans =
           NaturalLanguageVehicleParser.normalizeTransmissionSpec(t.transmission);
       _transmission = validTransmissions.contains(normTrans) ? normTrans : 'Any';
@@ -155,6 +161,8 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
         _lastNoteSyncedMaxYear = pMaxYr != null ? '$pMaxYr' : '';
         _lastNoteSyncedCondition =
             noteParsed['condition']?.toString() ?? 'Any';
+        _lastNoteSyncedVehicleType =
+            noteParsed['vehicleType']?.toString() ?? 'Any';
         _lastNoteSyncedDrivetrain =
             noteParsed['drivetrain']?.toString() ?? 'Any';
         _lastNoteSyncedTransmission =
@@ -198,6 +206,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
       final pMaxYr = (noteParsed['maxYear'] as num?)?.toInt();
       final newMaxYr = pMaxYr != null ? '$pMaxYr' : '';
       final newCond = noteParsed['condition']?.toString() ?? 'Any';
+      final newVType = noteParsed['vehicleType']?.toString() ?? 'Any';
       final newDt = noteParsed['drivetrain']?.toString() ?? 'Any';
       final newTrans = noteParsed['transmission']?.toString() ?? 'Any';
 
@@ -247,6 +256,11 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           newCond != _lastNoteSyncedCondition) {
         _condition = newCond;
         _lastNoteSyncedCondition = newCond;
+      }
+      if (_vehicleType == _lastNoteSyncedVehicleType &&
+          newVType != _lastNoteSyncedVehicleType) {
+        _vehicleType = newVType;
+        _lastNoteSyncedVehicleType = newVType;
       }
       if (_drivetrain == _lastNoteSyncedDrivetrain &&
           newDt != _lastNoteSyncedDrivetrain) {
@@ -454,6 +468,18 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
       }
+      if (_vehicleType != prev.vehicleType && prev.vehicleType != 'Any') {
+        notes = notes
+            .replaceAll(
+              RegExp(
+                r'\b(?:pickup\s+trucks?|pickups?|pick[\s-]*ups?|trucks?|suvs?|cuvs?|crossovers?|sport\s+utility(?:\s+vehicles?)?|cargo\s+vans?|passenger\s+vans?|work\s+vans?|commercial\s+vans?|minivans?|mini[\s-]*vans?|vans?|sedans?|coupes?|hatchbacks?|convertibles?|sportbacks?|fastbacks?|roadsters?|wagons?|cars?)\b[.,;]*',
+                caseSensitive: false,
+              ),
+              ' ',
+            )
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+      }
       if (combinedColors.isEmpty && prev.exteriorColor.isNotEmpty) {
         final prevColors =
             NaturalLanguageVehicleParser.parseExteriorColors(prev.exteriorColor);
@@ -483,13 +509,14 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
         maxYear != null ||
         _selectedFeatures.isNotEmpty ||
         _condition != 'Any' ||
+        _vehicleType != 'Any' ||
         _drivetrain != 'Any' ||
         _transmission != 'Any';
 
     if (!hasAnyCriteria) {
       setState(() {
         _errorText =
-            'Enter a make, model, price range, color, or requirement for the vehicle.';
+            'Enter a make, model, vehicle type, price range, color, or requirement for the vehicle.';
       });
       return;
     }
@@ -507,6 +534,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           guestId: widget.guest.id,
           targetId: widget.existingTarget!.id,
           condition: _condition,
+          vehicleType: _vehicleType,
           minYear: minYear,
           maxYear: maxYear,
           make: make,
@@ -527,6 +555,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
         res = await ApiService.addVehicleToGuest(
           guestId: widget.guest.id,
           condition: _condition,
+          vehicleType: _vehicleType,
           minYear: minYear,
           maxYear: maxYear,
           make: make,
@@ -702,6 +731,27 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                       selected: {_condition},
                       onSelectionChanged: (s) =>
                           setState(() => _condition = s.first),
+                    ),
+
+                    const SizedBox(height: 16),
+                    Text(
+                      'Vehicle Type',
+                      style: textTheme.labelLarge
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 8),
+                    SegmentedButton<String>(
+                      key: const ValueKey('dialog_vehicle_type_segmented'),
+                      segments: const [
+                        ButtonSegment(value: 'Any', label: Text('Any')),
+                        ButtonSegment(value: 'Car', label: Text('Car')),
+                        ButtonSegment(value: 'SUV', label: Text('SUV')),
+                        ButtonSegment(value: 'Truck', label: Text('Truck')),
+                        ButtonSegment(value: 'Van', label: Text('Van')),
+                      ],
+                      selected: {_vehicleType},
+                      onSelectionChanged: (s) =>
+                          setState(() => _vehicleType = s.first),
                     ),
 
                     const SizedBox(height: 16),
@@ -1205,6 +1255,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                     if (_notesCtrl.text.trim().isNotEmpty ||
                         _minPriceCtrl.text.trim().isNotEmpty ||
                         _maxPriceCtrl.text.trim().isNotEmpty ||
+                        _vehicleType != 'Any' ||
                         _transmission != 'Any' ||
                         _selectedColors.isNotEmpty ||
                         _doors.isNotEmpty ||
@@ -1215,6 +1266,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                           final chips =
                               NaturalLanguageVehicleParser.buildPreviewChips({
                             'condition': _condition,
+                            'vehicleType': _vehicleType,
                             'minYear': int.tryParse(_minYearCtrl.text.trim()),
                             'maxYear': int.tryParse(_maxYearCtrl.text.trim()),
                             'make': _makeCtrl.text.trim(),

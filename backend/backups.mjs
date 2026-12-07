@@ -18,6 +18,7 @@ function computeSnapshotSignature(guests, matches) {
       targets: (g.vehicleTargets || []).map((t) => ({
         id: t.id,
         condition: t.condition,
+        vehicleType: t.vehicleType || 'Any',
         minYear: t.minYear,
         maxYear: t.maxYear,
         make: t.make,
@@ -30,6 +31,7 @@ function computeSnapshotSignature(guests, matches) {
         maxPrice: t.maxPrice,
         maxMileage: t.maxMileage,
         drivetrain: t.drivetrain,
+        transmission: t.transmission || 'Any',
         exteriorColor: t.exteriorColor,
         features: t.features || [],
         notes: t.notes || '',
@@ -55,6 +57,7 @@ function buildGuestComparableSignature(g, matchCount) {
     email: String(g.email || '').trim(),
     targets: (g.vehicleTargets || []).map((t) => ({
       condition: t.condition || 'Any',
+      vehicleType: t.vehicleType || 'Any',
       minYear: t.minYear ?? null,
       maxYear: t.maxYear ?? null,
       make: t.make || '',
@@ -67,6 +70,7 @@ function buildGuestComparableSignature(g, matchCount) {
       maxPrice: t.maxPrice ?? null,
       maxMileage: t.maxMileage ?? null,
       drivetrain: t.drivetrain || 'Any',
+      transmission: t.transmission || 'Any',
       exteriorColor: t.exteriorColor || '',
       features: t.features || [],
       notes: t.notes || '',
@@ -359,14 +363,14 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
 
   const upsertGuestStmt = db.prepare(`
     INSERT INTO guests (
-      id, name, phone, email, condition, min_year, max_year, make, model, trim,
-      min_price, max_price, max_mileage, drivetrain, exterior_color, features_json, notes,
+      id, name, phone, email, condition, vehicle_type, min_year, max_year, make, model, trim,
+      min_price, max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
       vehicle_targets_json, client_notes_json, deleted_note_ids_json,
       initial_search_completed, seen_match_vins_json, scheduled_call_vins_json,
       active, last_searched_at, last_search_summary, created_at, updated_at
     ) VALUES (
-      @id, @name, @phone, @email, @condition, @min_year, @max_year, @make, @model, @trim,
-      @min_price, @max_price, @max_mileage, @drivetrain, @exterior_color, @features_json, @notes,
+      @id, @name, @phone, @email, @condition, @vehicle_type, @min_year, @max_year, @make, @model, @trim,
+      @min_price, @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
       @vehicle_targets_json, @client_notes_json, @deleted_note_ids_json,
       @initial_search_completed, @seen_match_vins_json, @scheduled_call_vins_json,
       @active, @last_searched_at, @last_search_summary, @created_at, @updated_at
@@ -376,6 +380,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
       phone = excluded.phone,
       email = excluded.email,
       condition = excluded.condition,
+      vehicle_type = excluded.vehicle_type,
       min_year = excluded.min_year,
       max_year = excluded.max_year,
       make = excluded.make,
@@ -385,6 +390,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
       max_price = excluded.max_price,
       max_mileage = excluded.max_mileage,
       drivetrain = excluded.drivetrain,
+      transmission = excluded.transmission,
       exterior_color = excluded.exterior_color,
       features_json = excluded.features_json,
       notes = excluded.notes,
@@ -462,6 +468,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
             {
               id: `${targetGuestId}-primary`,
               condition: bg.condition || 'Any',
+              vehicleType: bg.vehicleType || 'Any',
               minYear: bg.minYear ?? null,
               maxYear: bg.maxYear ?? null,
               make: bg.make || '',
@@ -471,6 +478,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
               maxPrice: bg.maxPrice ?? null,
               maxMileage: bg.maxMileage ?? null,
               drivetrain: bg.drivetrain || 'Any',
+              transmission: bg.transmission || 'Any',
               exteriorColor: bg.exteriorColor || '',
               features: Array.isArray(bg.features) ? bg.features : [],
               notes: bg.notes || '',
@@ -527,6 +535,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
         phone: String(bg.phone || ''),
         email: String(bg.email || ''),
         condition: String(primary.condition || 'Any'),
+        vehicle_type: String(primary.vehicleType || 'Any'),
         min_year: primary.minYear != null ? Number(primary.minYear) : null,
         max_year: primary.maxYear != null ? Number(primary.maxYear) : null,
         make: String(primary.make || ''),
@@ -536,6 +545,7 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
         max_price: primary.maxPrice != null ? Number(primary.maxPrice) : null,
         max_mileage: primary.maxMileage != null ? Number(primary.maxMileage) : null,
         drivetrain: String(primary.drivetrain || 'Any'),
+        transmission: String(primary.transmission || 'Any'),
         exterior_color: String(primary.exteriorColor || ''),
         features_json: JSON.stringify(
           Array.isArray(primary.features) ? primary.features : []

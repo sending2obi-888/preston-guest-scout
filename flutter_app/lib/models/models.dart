@@ -3,6 +3,7 @@ import '../services/natural_language_parser.dart';
 class VehicleSearchTarget {
   final String id;
   final String condition;
+  final String vehicleType;
   final int? minYear;
   final int? maxYear;
   final String make;
@@ -27,6 +28,7 @@ class VehicleSearchTarget {
   const VehicleSearchTarget({
     required this.id,
     this.condition = 'Any',
+    this.vehicleType = 'Any',
     this.minYear,
     this.maxYear,
     this.make = '',
@@ -56,6 +58,7 @@ class VehicleSearchTarget {
     return VehicleSearchTarget(
       id: json['id']?.toString() ?? '',
       condition: norm['condition']?.toString() ?? 'Any',
+      vehicleType: norm['vehicleType']?.toString() ?? 'Any',
       minYear: (norm['minYear'] as num?)?.toInt(),
       maxYear: (norm['maxYear'] as num?)?.toInt(),
       make: norm['make']?.toString() ?? '',
@@ -85,6 +88,7 @@ class VehicleSearchTarget {
   Map<String, dynamic> toJson() => {
         'id': id,
         'condition': condition,
+        'vehicleType': vehicleType,
         'minYear': minYear,
         'maxYear': maxYear,
         'make': make,
@@ -119,9 +123,15 @@ class VehicleSearchTarget {
     }
     if (make.isNotEmpty) parts.add(make);
     if (model.isNotEmpty) parts.add(model);
+    if (model.isEmpty && vehicleType != 'Any' && vehicleType.isNotEmpty) {
+      parts.add(vehicleType);
+    }
     if (trim.isNotEmpty) parts.add(trim);
 
     final qualifiers = <String>[];
+    if (model.isNotEmpty && vehicleType != 'Any' && vehicleType.isNotEmpty) {
+      qualifiers.add(vehicleType);
+    }
     if (doors.isNotEmpty) {
       qualifiers.add(NaturalLanguageVehicleParser.formatDoorsLabel(doors));
     }
@@ -189,6 +199,7 @@ class GuestProfile {
   final String phone;
   final String email;
   final String condition;
+  final String vehicleType;
   final int? minYear;
   final int? maxYear;
   final String make;
@@ -227,6 +238,7 @@ class GuestProfile {
     this.phone = '',
     this.email = '',
     this.condition = 'Any',
+    this.vehicleType = 'Any',
     this.minYear,
     this.maxYear,
     this.make = '',
@@ -293,6 +305,7 @@ class GuestProfile {
         VehicleSearchTarget.fromJson(<String, dynamic>{
           'id': guestId.isNotEmpty ? '$guestId-primary' : 'primary',
           'condition': json['condition']?.toString() ?? 'Any',
+          'vehicleType': json['vehicleType']?.toString() ?? 'Any',
           'minYear': json['minYear'],
           'maxYear': json['maxYear'],
           'make': json['make']?.toString() ?? '',
@@ -375,6 +388,7 @@ class GuestProfile {
       phone: json['phone']?.toString() ?? '',
       email: json['email']?.toString() ?? '',
       condition: first.condition,
+      vehicleType: first.vehicleType,
       minYear: first.minYear,
       maxYear: first.maxYear,
       make: first.make,
@@ -419,6 +433,7 @@ class GuestProfile {
       VehicleSearchTarget.fromJson(<String, dynamic>{
         'id': id.isNotEmpty ? '$id-primary' : 'primary',
         'condition': condition,
+        'vehicleType': vehicleType,
         'minYear': minYear,
         'maxYear': maxYear,
         'make': make,
@@ -464,6 +479,8 @@ class GuestProfile {
       buf
         ..write(' ')
         ..write(t.condition)
+        ..write(' ')
+        ..write(t.vehicleType != 'Any' ? t.vehicleType : '')
         ..write(' ')
         ..write(t.make)
         ..write(' ')

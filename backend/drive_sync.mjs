@@ -235,13 +235,13 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
     // 2. Merge remote guests (including conflict-free union merge of dated clientNotes, seenMatchVins, & scheduledCallVins)
     const upsertGuestStmt = db.prepare(`
       INSERT INTO guests (
-        id, name, phone, email, condition, min_year, max_year, make, model, trim,
+        id, name, phone, email, condition, vehicle_type, min_year, max_year, make, model, trim,
         min_price, max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
         vehicle_targets_json, client_notes_json, deleted_note_ids_json,
         initial_search_completed, seen_match_vins_json, scheduled_call_vins_json,
         active, last_searched_at, last_full_scan_at, last_search_summary, created_at, updated_at, criteria_updated_at
       ) VALUES (
-        @id, @name, @phone, @email, @condition, @min_year, @max_year, @make, @model, @trim,
+        @id, @name, @phone, @email, @condition, @vehicle_type, @min_year, @max_year, @make, @model, @trim,
         @min_price, @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
         @vehicle_targets_json, @client_notes_json, @deleted_note_ids_json,
         @initial_search_completed, @seen_match_vins_json, @scheduled_call_vins_json,
@@ -252,6 +252,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         phone = excluded.phone,
         email = excluded.email,
         condition = excluded.condition,
+        vehicle_type = excluded.vehicle_type,
         min_year = excluded.min_year,
         max_year = excluded.max_year,
         make = excluded.make,
@@ -421,6 +422,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           phone: String(rg.phone || ''),
           email: String(rg.email || ''),
           condition: String(rg.condition || 'Any'),
+          vehicle_type: String(rg.vehicleType || 'Any'),
           min_year: rg.minYear != null ? Number(rg.minYear) : null,
           max_year: rg.maxYear != null ? Number(rg.maxYear) : null,
           make: String(rg.make || ''),

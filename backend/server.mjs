@@ -127,6 +127,7 @@ function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
     cabStyle: (rawSpec.cabStyle || '').trim(),
     engineSpec: (rawSpec.engineSpec || '').trim(),
     condition: rawSpec.condition || 'Any',
+    vehicleType: rawSpec.vehicleType || 'Any',
     drivetrain: rawSpec.drivetrain || 'Any',
     transmission: rawSpec.transmission || 'Any',
     minYear: rawSpec.minYear ? Number(rawSpec.minYear) : null,
@@ -142,6 +143,7 @@ function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
   return {
     id: String(rawSpec.id || fallbackId),
     condition: normalized.condition || 'Any',
+    vehicleType: normalized.vehicleType || 'Any',
     minYear: normalized.minYear ?? null,
     maxYear: normalized.maxYear ?? null,
     make: normalized.make || '',
@@ -510,11 +512,11 @@ const server = http.createServer(async (req, res) => {
 
       db.prepare(`
         INSERT INTO guests (
-          id, name, phone, email, condition, min_year, max_year, make, model, trim,
+          id, name, phone, email, condition, vehicle_type, min_year, max_year, make, model, trim,
           min_price, max_price, max_mileage, drivetrain, transmission, exterior_color, features_json, notes,
           vehicle_targets_json, active, created_at, updated_at
         ) VALUES (
-          @id, @name, @phone, @email, @condition, @min_year, @max_year, @make, @model, @trim,
+          @id, @name, @phone, @email, @condition, @vehicle_type, @min_year, @max_year, @make, @model, @trim,
           @min_price, @max_price, @max_mileage, @drivetrain, @transmission, @exterior_color, @features_json, @notes,
           @vehicle_targets_json, 1, @created_at, @updated_at
         )
@@ -524,6 +526,7 @@ const server = http.createServer(async (req, res) => {
         phone: (body.phone || '').trim(),
         email: (body.email || '').trim(),
         condition: primary.condition || 'Any',
+        vehicle_type: primary.vehicleType || 'Any',
         min_year: primary.minYear,
         max_year: primary.maxYear,
         make: primary.make || '',
@@ -1127,12 +1130,13 @@ const server = http.createServer(async (req, res) => {
             newTarget.notes ||
             (newTarget.features && newTarget.features.length > 0) ||
             newTarget.condition !== 'Any' ||
+            newTarget.vehicleType !== 'Any' ||
             newTarget.drivetrain !== 'Any' ||
             newTarget.transmission !== 'Any'
         );
         if (!hasAnyCriteria) {
           return sendJson(res, 400, {
-            error: 'Please enter at least a make, model, budget, color, or requirement for the vehicle.',
+            error: 'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
           });
         }
 
@@ -1240,12 +1244,13 @@ const server = http.createServer(async (req, res) => {
             updatedTarget.notes ||
             (updatedTarget.features && updatedTarget.features.length > 0) ||
             updatedTarget.condition !== 'Any' ||
+            updatedTarget.vehicleType !== 'Any' ||
             updatedTarget.drivetrain !== 'Any' ||
             updatedTarget.transmission !== 'Any'
         );
         if (!hasAnyCriteria) {
           return sendJson(res, 400, {
-            error: 'Please enter at least a make, model, budget, color, or requirement for the vehicle.',
+            error: 'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
           });
         }
 
@@ -1263,12 +1268,13 @@ const server = http.createServer(async (req, res) => {
 
         db.prepare(
           `UPDATE guests SET
-             condition = ?, min_year = ?, max_year = ?, make = ?, model = ?, trim = ?,
+             condition = ?, vehicle_type = ?, min_year = ?, max_year = ?, make = ?, model = ?, trim = ?,
              doors = ?, min_price = ?, max_price = ?, max_mileage = ?, drivetrain = ?, transmission = ?, exterior_color = ?,
              features_json = ?, notes = ?, vehicle_targets_json = ?, updated_at = ?, criteria_updated_at = ?
            WHERE id = ?`
         ).run(
           primary.condition || 'Any',
+          primary.vehicleType || 'Any',
           primary.minYear,
           primary.maxYear,
           primary.make || '',
@@ -1383,12 +1389,13 @@ const server = http.createServer(async (req, res) => {
 
         db.prepare(
           `UPDATE guests SET
-             condition = ?, min_year = ?, max_year = ?, make = ?, model = ?, trim = ?,
-             doors = ?, min_price = ?, max_price = ?, max_mileage = ?, drivetrain = ?, exterior_color = ?,
+             condition = ?, vehicle_type = ?, min_year = ?, max_year = ?, make = ?, model = ?, trim = ?,
+             doors = ?, min_price = ?, max_price = ?, max_mileage = ?, drivetrain = ?, transmission = ?, exterior_color = ?,
              features_json = ?, notes = ?, vehicle_targets_json = ?, updated_at = ?, criteria_updated_at = ?
            WHERE id = ?`
         ).run(
           primary.condition || 'Any',
+          primary.vehicleType || 'Any',
           primary.minYear,
           primary.maxYear,
           primary.make || '',
@@ -1399,6 +1406,7 @@ const server = http.createServer(async (req, res) => {
           primary.maxPrice,
           primary.maxMileage,
           primary.drivetrain || 'Any',
+          primary.transmission || 'Any',
           primary.exteriorColor || '',
           JSON.stringify(primary.features || []),
           primary.notes || '',

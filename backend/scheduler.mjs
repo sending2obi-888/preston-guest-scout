@@ -387,6 +387,7 @@ async function evaluateTargetsForGuest(guest, targetsToRun) {
       id: guest.id,
       name: guest.name,
       condition: target.condition || 'Any',
+      vehicleType: target.vehicleType || 'Any',
       minYear: target.minYear,
       maxYear: target.maxYear,
       make: target.make || '',

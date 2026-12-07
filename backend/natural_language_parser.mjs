@@ -1619,6 +1619,17 @@ export function parseNaturalLanguageCriteria(guest = {}) {
     }
   }
 
+  let vehicleType = normalizeVehicleTypeSpec(guest.vehicleType);
+  if (vehicleType === 'Any' && strictNotes) {
+    const extractedType = extractVehicleTypeFromText(strictNotes, {
+      resolvedMake: make,
+      resolvedModel: model,
+    });
+    if (extractedType) {
+      vehicleType = extractedType;
+    }
+  }
+
   // 9. Exterior Color(s) — supports single or multiple chosen colors
   const explicitColors = parseExteriorColors(
     Array.isArray(guest.exteriorColors) && guest.exteriorColors.length > 0
@@ -1642,6 +1653,7 @@ export function parseNaturalLanguageCriteria(guest = {}) {
 
   return {
     ...guest,
+    vehicleType,
     make,
     model,
     trim,
@@ -2329,3 +2341,166 @@ export function doesVehicleMatchTransmission(targetTransmission, vehicle) {
   }
   return true;
 }
+
+export const VEHICLE_TYPE_VALUES = ['Car', 'SUV', 'Truck', 'Van'];
+
+export function normalizeVehicleTypeSpec(raw) {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!s || s === 'any' || s === 'all' || s === 'any type' || s === 'any vehicle type') {
+    return 'Any';
+  }
+  if (
+    /^(?:car|cars|sedan|sedans|coupe|coupes|hatchback|hatchbacks|convertible|convertibles|wagon|wagons|sportback|fastback|roadster|passenger\s+car|sports\s+car)$/i.test(
+      s
+    )
+  ) {
+    return 'Car';
+  }
+  if (/^(?:suv|suvs|cuv|cuvs|crossover|crossovers|sport\s+utility(?:\s+vehicle)?)$/i.test(s)) {
+    return 'SUV';
+  }
+  if (/^(?:truck|trucks|pickup|pickups|pick[\s-]*up|pickup\s+trucks?)$/i.test(s)) {
+    return 'Truck';
+  }
+  if (
+    /^(?:van|vans|minivan|minivans|mini[\s-]*vans?|cargo\s+vans?|passenger\s+vans?|work\s+vans?|commercial\s+vans?)$/i.test(
+      s
+    )
+  ) {
+    return 'Van';
+  }
+  return 'Any';
+}
+
+export function vehicleTypeToCosmosBodyTypeQuery(rawType) {
+  const norm = normalizeVehicleTypeSpec(rawType);
+  switch (norm) {
+    case 'Car':
+      return 'Sedan,Coupe,Hatchback,Convertible';
+    case 'SUV':
+      return 'SUV,Crossover';
+    case 'Truck':
+      return 'Truck - Crew Cab,Truck - Extended Cab,Truck - Regular Cab';
+    case 'Van':
+      return 'Van,Minivan,Cargo Van';
+    default:
+      return '';
+  }
+}
+
+const VAN_MODEL_REGEX =
+  /\b(?:e[\s-]*transit|transit(?:\s+connect|\s+cargo|\s+crew|\s+passenger|\s+wagon)?|econoline|e[\s-]*150|e[\s-]*250|e[\s-]*350|e[\s-]*450|windstar|freestar|aerostar|savana|express|astro|uplander|venture|odyssey|sienna|pacifica|voyager|town\s*(?:&|and)\s*country|grand\s+caravan|caravan|carnival|sedona|sprinter|metris|promaster(?:\s+city)?|nv\s*1500|nv\s*2500|nv\s*3500|nv200|quest|id\.?\s*buzz)\b/i;
+
+const TRUCK_MODEL_REGEX =
+  /\b(?:f[\s-]*150|f[\s-]*250|f[\s-]*350|f[\s-]*450|f[\s-]*550|f[\s-]*600|f[\s-]*650|f[\s-]*750|super\s*duty|maverick|ranger|sport\s+trac|silverado|colorado|avalanche|s[\s-]*10|sierra|canyon|hummer\s+ev\s+pickup|ram\s*(?:1500|2500|3500|4500|5500|pickup|trx|rho)|dakota|gladiator|santa\s+cruz|tacoma|tundra|frontier|titan|ridgeline|cybertruck|r1t|b[\s-]*2300|b[\s-]*3000|b[\s-]*4000)\b/i;
+
+const SUV_MODEL_REGEX =
+  /\b(?:mach[\s-]*e|corolla\s+cross|ecosport|escape|bronco(?:\s+sport)?|edge|explorer|expedition|flex|freestyle|excursion|corsair|nautilus|aviator|navigator|mkc|mkx|mkt|trax|trailblazer|equinox|blazer|traverse|tahoe|suburban|captiva|tracker|encore(?:\s+gx)?|envista|envision|enclave|terranza|terrain|acadia|yukon|hummer\s+ev\s+suv|venue|kona|tucson|santa\s+fe|palisade|ioniq\s*[59]|nexo|cx[\s-]*3|cx[\s-]*30|cx[\s-]*5|cx[\s-]*50|cx[\s-]*7|cx[\s-]*70|cx[\s-]*9|cx[\s-]*90|mx[\s-]*30|tribute|kicks|rogue(?:\s+sport)?|murano|pathfinder|armada|ariya|xterra|juke|wrangler|cherokee|grand\s+cherokee|compass|renegade|patriot|liberty|commander|wagoneer|grand\s+wagoneer|durango|hornet|journey|nitro|rav4|highlander|grand\s+highlander|4runner|sequoia|venza|land\s+cruiser|bz4x|c[\s-]*hr|fj\s+cruiser|hr[\s-]*v|cr[\s-]*v|passport|pilot|prologue|crosstour|element|soul|seltos|sportage|sorento|telluride|niro|ev6|ev9|crosstrek|forester|outback|ascent|solterra|taos|tiguan|atlas(?:\s+cross\s+sport)?|id\.?\s*4|gv60|gv70|gv80|xt4|xt5|xt6|escalade|lyriq|optiq|vistiq|rdx|mdx|zdx|adx|ux\s*\d*|nx\s*\d*|rx\s*\d*|gx\s*\d*|tx\s*\d*|lx\s*\d*|rz\s*\d*|qx30|qx50|qx55|qx60|qx80|x1|x2|x3|x4|x5|x6|x7|ix|gla|glb|glc|gle|gls|eqb|eqe\s+suv|eqs\s+suv|g[\s-]*550|g[\s-]*63|q3|q4|q5|q7|q8|sq5|sq7|sq8|xc40|xc60|xc90|ex30|ex90|macan|cayenne|range\s+rover|defender|discovery|velar|evoque|f[\s-]*pace|e[\s-]*pace|i[\s-]*pace|r1s|model\s+[xy])\b/i;
+
+const CAR_MODEL_REGEX =
+  /\b(?:mustang|fusion|focus|fiesta|taurus|crown\s+victoria|five\s+hundred|ford\s+gt|mkz|continental|town\s+car|zephyr|malibu|impala|camaro|corvette|cruze|sonic|spark|bolt\s+ev|volt|cobalt|aveo|monte\s+carlo|cavalier|elantra|sonata|accent|veloster|ioniq\s*6|azera|genesis\s+coupe|tiburon|mazda\s*3|mazda3|mazda\s*6|mazda6|mazda\s*2|mazda2|mx[\s-]*5|miata|rx[\s-]*8|versa|sentra|altima|maxima|leaf|350z|370z|gt[\s-]*r|charger|challenger|chrysler\s+300|dart|avenger|caliber|neon|viper|chrysler\s+200|sebring|pt\s+cruiser|corolla|camry|prius|crown|avalon|yaris|gr86|supra|mirai|celica|solara|civic|accord|insight|fit|prelude|s2000|cr[\s-]*z|forte|k4|k5|optima|rio|stinger|cadenza|k900|impreza|legacy|wrx|brz|jetta|passat|golf|gti|arteon|beetle|cc|eos|g70|g80|g90|ct4|ct5|ct6|ats|cts|xts|integra|tlx|ilx|tsx|rsx|is\s*\d+|es\s*\d+|gs\s*\d+|ls\s*\d+|rc\s*\d+|lc\s*\d+|q50|q60|g35|g37|model\s+[3s]|taycan|panamera|911|718|boxster|cayman)\b/i;
+
+export function classifyVehicleType(vehicle = {}) {
+  if (!vehicle || typeof vehicle !== 'object') return '';
+  const bodyRaw = `${vehicle.bodyType || ''} ${vehicle.bodyStyle || ''}`.trim();
+  const modelText = `${vehicle.make || ''} ${vehicle.model || ''} ${vehicle.title || ''} ${
+    vehicle.trim || ''
+  }`.trim();
+
+  // 1. Explicit DMS BodyType / BodyStyle keywords (ignoring 1-char codes like "C")
+  if (/\b(?:minivan|mini[\s-]*van|cargo\s+van|passenger\s+van|work\s+van|van)\b/i.test(bodyRaw)) {
+    return 'Van';
+  }
+  if (
+    /\b(?:truck|pickup|pick[\s-]*up|crew\s+cab|super\s*crew|super\s*cab|regular\s+cab|extended\s+cab|double\s+cab|quad\s+cab|mega\s+cab|king\s+cab|chassis\s+cab|cutaway)\b/i.test(
+      bodyRaw
+    )
+  ) {
+    return 'Truck';
+  }
+  if (/\b(?:suv|sport\s+utility|crossover|cuv)\b/i.test(bodyRaw)) {
+    return 'SUV';
+  }
+  if (
+    /\b(?:sedan|coupe|hatchback|convertible|cabriolet|roadster|fastback|sportback|liftback|notchback|hardtop|saloon|passenger\s+car)\b/i.test(
+      bodyRaw
+    )
+  ) {
+    return 'Car';
+  }
+
+  // 2. Bed length / Cab style structural truck signals
+  if (String(vehicle.bedLength || '').trim() || String(vehicle.cabStyle || '').trim()) {
+    return 'Truck';
+  }
+
+  // 3. Model-level ground truth (covers in-transit units with blank/1-char DMS BodyType & stored matches)
+  if (VAN_MODEL_REGEX.test(modelText)) return 'Van';
+  if (TRUCK_MODEL_REGEX.test(modelText)) return 'Truck';
+  if (SUV_MODEL_REGEX.test(modelText)) return 'SUV';
+  if (CAR_MODEL_REGEX.test(modelText)) return 'Car';
+
+  // 4. Secondary title/comments keywords & wagon fallback
+  const fullText = `${modelText} ${bodyRaw}`;
+  if (/\b(?:cargo\s+van|passenger\s+van|minivan)\b/i.test(fullText)) return 'Van';
+  if (/\b(?:pickup|crew\s+cab|supercrew|supercab|regular\s+cab)\b/i.test(fullText)) return 'Truck';
+  if (/\b(?:sport\s+utility|crossover|\bsuv\b)\b/i.test(fullText)) return 'SUV';
+  if (/\b(?:sedan|coupe|hatchback|convertible|wagon)\b/i.test(fullText)) return 'Car';
+
+  return '';
+}
+
+export function doesVehicleMatchVehicleType(targetVehicleType, vehicle) {
+  const normTarget = normalizeVehicleTypeSpec(targetVehicleType);
+  if (normTarget === 'Any') return true;
+  const classified = classifyVehicleType(vehicle);
+  if (!classified) return false;
+  return classified === normTarget;
+}
+
+export function extractVehicleTypeFromText(
+  text = '',
+  { resolvedMake = '', resolvedModel = '' } = {}
+) {
+  const s = String(text || '').trim();
+  if (!s) return '';
+
+  const matchedTypes = new Set();
+
+  if (
+    /\b(?:minivans?|mini[\s-]*vans?|cargo\s+vans?|passenger\s+vans?|work\s+vans?|commercial\s+vans?|sprinter\s+vans?|vans?)\b/i.test(
+      s
+    )
+  ) {
+    matchedTypes.add('Van');
+  }
+  if (/\b(?:pickup\s+trucks?|pickups?|pick[\s-]*ups?|trucks?)\b/i.test(s)) {
+    matchedTypes.add('Truck');
+  }
+  if (/\b(?:suvs?|cuvs?|crossovers?|sport\s+utility(?:\s+vehicles?)?)\b/i.test(s)) {
+    matchedTypes.add('SUV');
+  }
+  if (
+    /\b(?:sedans?|coupes?|hatchbacks?|convertibles?|sportbacks?|fastbacks?|roadsters?|station\s+wagons?|wagons?)\b/i.test(
+      s
+    )
+  ) {
+    matchedTypes.add('Car');
+  } else if (/\bcars?\b(?!\s*(?:play\b|fax\b|seat\b|seats\b|wash\b))/i.test(s)) {
+    // Only treat generic "car" / "cars" as Vehicle Type = Car when no conflicting SUV/Truck/Van model is named
+    const modelType = resolvedModel
+      ? classifyVehicleType({ make: resolvedMake, model: resolvedModel })
+      : '';
+    if (!modelType || modelType === 'Car') {
+      matchedTypes.add('Car');
+    }
+  }
+
+  if (matchedTypes.size === 1) {
+    return [...matchedTypes][0];
+  }
+  return '';
+}
+

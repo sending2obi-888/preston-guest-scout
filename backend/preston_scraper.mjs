@@ -11,6 +11,7 @@ import {
   parseLincolnTrimDescriptor,
   parseNaturalLanguageCriteria,
   upgradeLincolnVehicleTrimAndTitle,
+  vehicleTypeToCosmosBodyTypeQuery,
 } from './natural_language_parser.mjs';
 
 const PRESTON_HOST = 'www.prestonmotor.com';
@@ -355,7 +356,7 @@ async function fetchSingleCosmosPage(
   const qs = new URLSearchParams(queryObj);
   const qsStr = qs
     .toString()
-    .replace(/Vin=([^&]*)/g, (_, val) => `Vin=${val.replace(/%2C/gi, ',')}`);
+    .replace(/(Vin|BodyType)=([^&]*)/g, (_, key, val) => `${key}=${val.replace(/%2C/gi, ',')}`);
   const url = `${BASE_URL}/api/vhcliaa/vehicle-pages/cosmos/srp/vehicles/${dealerId}/${pageId}?${qsStr}`;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -467,6 +468,10 @@ function cleanKeywordFromNotes(notes) {
       ' '
     )
     .replace(/\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*\+?/gi, ' ')
+    .replace(
+      /\b(?:pickup\s+trucks?|pickups?|trucks?|suvs?|cuvs?|crossovers?|sport\s+utility(?:\s+vehicles?)?|cargo\s+vans?|passenger\s+vans?|work\s+vans?|minivans?|vans?|sedans?|coupes?|hatchbacks?|convertibles?|wagons?|cars?|new|used|pre-owned|certified|cpo|4wd|4x4|awd|fwd|rwd|automatic|manual)\b/gi,
+      ' '
+    )
     .replace(/\b(?:looking\s+for|wants?|needs?|targeting|a|an|the|at|in|with)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -501,6 +506,7 @@ export async function searchPrestonInventoryWithMeta(rawGuest) {
   const maxPrice = guest.maxPrice;
   const modelVariants = expandPrestonModelVariants(make, model);
   const bedFacetValues = bedLengthToCosmosFacetValues(bedLength);
+  const bodyTypeQuery = vehicleTypeToCosmosBodyTypeQuery(guest.vehicleType);
 
   for (const pageId of pageIds) {
     const mergedBatch = [];
@@ -526,6 +532,23 @@ export async function searchPrestonInventoryWithMeta(rawGuest) {
             // Ignore individual facet query error
           }
         }
+      }
+    }
+
+    // Strategy 0b: Direct DealerOn BodyType facet query when Vehicle Type (Car, SUV, Truck, Van)
+    // is specified without a Make/Model (e.g. "Van under $45K" or Vehicle Type = Truck).
+    if (!make && modelVariants.length === 0 && bodyTypeQuery) {
+      try {
+        const btRes = await fetchAllCosmosPages(
+          cfg.dealerId,
+          pageId,
+          { BodyType: bodyTypeQuery },
+          { maxPrice }
+        );
+        fetchSucceeded = true;
+        mergedBatch.push(...btRes);
+      } catch {
+        // Ignore individual BodyType facet query error
       }
     }
 

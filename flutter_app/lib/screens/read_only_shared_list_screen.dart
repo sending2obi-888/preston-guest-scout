@@ -833,6 +833,9 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
       if (t.condition != 'Any' && t.condition.isNotEmpty) {
         chips.add(t.condition);
       }
+      if (t.vehicleType != 'Any' && t.vehicleType.isNotEmpty) {
+        chips.add(t.vehicleType);
+      }
       if (t.drivetrain != 'Any' && t.drivetrain.isNotEmpty) {
         chips.add(t.drivetrain);
       }

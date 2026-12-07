@@ -2166,6 +2166,12 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                         spacing: 8,
                         runSpacing: 6,
                         children: [
+                          if (t.vehicleType != 'Any' && t.vehicleType.isNotEmpty)
+                            _specChip(
+                              Icons.directions_car_outlined,
+                              'Type: ${t.vehicleType}',
+                              scheme,
+                            ),
                           if (t.trim.isNotEmpty)
                             _specChip(
                               Icons.workspace_premium_outlined,

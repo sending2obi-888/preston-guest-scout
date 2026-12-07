@@ -30,6 +30,7 @@ db.exec(`
     phone TEXT DEFAULT '',
     email TEXT DEFAULT '',
     condition TEXT DEFAULT 'Any',
+    vehicle_type TEXT DEFAULT 'Any',
     min_year INTEGER,
     max_year INTEGER,
     make TEXT DEFAULT '',
@@ -39,6 +40,7 @@ db.exec(`
     max_price REAL,
     max_mileage INTEGER,
     drivetrain TEXT DEFAULT 'Any',
+    transmission TEXT DEFAULT 'Any',
     exterior_color TEXT DEFAULT '',
       features_json TEXT DEFAULT '[]',
     notes TEXT DEFAULT '',
@@ -200,6 +202,7 @@ for (const ddl of [
   `ALTER TABLE guests ADD COLUMN doors TEXT DEFAULT ''`,
   `ALTER TABLE guests ADD COLUMN min_price REAL`,
   `ALTER TABLE guests ADD COLUMN transmission TEXT DEFAULT 'Any'`,
+  `ALTER TABLE guests ADD COLUMN vehicle_type TEXT DEFAULT 'Any'`,
   `ALTER TABLE guests ADD COLUMN criteria_updated_at TEXT`,
   `ALTER TABLE guests ADD COLUMN last_full_scan_at TEXT`,
   `ALTER TABLE matches ADD COLUMN target_id TEXT DEFAULT ''`,
@@ -297,9 +300,11 @@ export function formatVehicleTargetLabel(rawTarget) {
   }
   if (t.make) parts.push(t.make);
   if (t.model) parts.push(t.model);
+  if (!t.model && t.vehicleType && t.vehicleType !== 'Any') parts.push(t.vehicleType);
   if (t.trim) parts.push(t.trim);
 
   const qualifiers = [];
+  if (t.model && t.vehicleType && t.vehicleType !== 'Any') qualifiers.push(t.vehicleType);
   if (t.transmission && t.transmission !== 'Any') qualifiers.push(t.transmission);
   if (t.doors) qualifiers.push(formatDoorsLabel(t.doors));
   if (t.cabStyle) qualifiers.push(t.cabStyle);
@@ -345,6 +350,7 @@ export function mapGuestRow(row) {
       return {
         id: String(t.id || `${row.id}-vt-${idx + 1}`),
         condition: String(norm.condition || 'Any'),
+        vehicleType: String(norm.vehicleType || 'Any'),
         minYear: norm.minYear != null ? Number(norm.minYear) : null,
         maxYear: norm.maxYear != null ? Number(norm.maxYear) : null,
         make: String(norm.make || ''),
@@ -371,6 +377,7 @@ export function mapGuestRow(row) {
   if (normalizedTargets.length === 0) {
     const normPrimary = parseNaturalLanguageCriteria({
       condition: row.condition || 'Any',
+      vehicleType: row.vehicle_type || 'Any',
       minYear: row.min_year ?? null,
       maxYear: row.max_year ?? null,
       make: row.make || '',
@@ -389,6 +396,7 @@ export function mapGuestRow(row) {
     normalizedTargets.push({
       id: `${row.id}-primary`,
       condition: normPrimary.condition || 'Any',
+      vehicleType: normPrimary.vehicleType || 'Any',
       minYear: normPrimary.minYear ?? null,
       maxYear: normPrimary.maxYear ?? null,
       make: normPrimary.make || '',
@@ -469,6 +477,7 @@ export function mapGuestRow(row) {
     phone: row.phone || '',
     email: row.email || '',
     condition: primary.condition || 'Any',
+    vehicleType: primary.vehicleType || 'Any',
     minYear: primary.minYear,
     maxYear: primary.maxYear,
     make: primary.make || '',
