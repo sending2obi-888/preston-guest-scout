@@ -91,6 +91,19 @@
         } catch (_) {}
       };
 
+      window.prestonSaveExpiredWebSession = function (email, displayName, photoUrl) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            signedIn: false,
+            sessionExpired: true,
+            email: email || '',
+            displayName: displayName || '',
+            photoUrl: photoUrl || '',
+            authMethod: 'web_gis_sso'
+          }));
+        } catch (_) {}
+      };
+
       window.prestonGoogleWebSignIn = function (clientId, driveScope) {
         return new Promise(function (resolve) {
           if (!clientId || !clientId.trim()) {

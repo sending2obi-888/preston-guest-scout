@@ -191,6 +191,7 @@ class _MainShellScreenState extends State<MainShellScreen>
 
     // Keep status and twice-daily match counts & notifications fresh automatically
     _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      unawaited(GoogleDriveSyncService.instance.checkSessionExpiry());
       _refreshAll(silent: true);
       unawaited(_reconcileWebsiteInventorySilently());
     });
@@ -387,6 +388,163 @@ class _MainShellScreenState extends State<MainShellScreen>
     );
   }
 
+  Future<void> _handleReconnectExpiredLogin() async {
+    final sync = GoogleDriveSyncService.instance;
+    final ok = await sync.signInWithGoogle();
+    if (!mounted) return;
+    if (ok) {
+      await _refreshAll(silent: true);
+      if (!mounted) return;
+      final label = sync.userEmail.isNotEmpty
+          ? sync.userEmail
+          : sync.userDisplayName;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Logged in as $label — Google Drive multi-device sync resumed!',
+          ),
+        ),
+      );
+    } else if (!sync.isSigningIn) {
+      _openGoogleAccountSyncDialog();
+    }
+  }
+
+  Widget _buildExpiredLoginBanner(BuildContext context, ColorScheme scheme) {
+    return ListenableBuilder(
+      listenable: GoogleDriveSyncService.instance,
+      builder: (context, _) {
+        final sync = GoogleDriveSyncService.instance;
+        if (!sync.shouldShowExpiredLoginBanner) {
+          return const SizedBox.shrink();
+        }
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final bgColor =
+            isDark ? const Color(0xFF3A2810) : const Color(0xFFFFF4E5);
+        final borderColor =
+            isDark ? const Color(0xFFF5A623) : const Color(0xFFE69500);
+        final titleColor =
+            isDark ? const Color(0xFFFFE3B3) : const Color(0xFF5C3200);
+        final bodyColor =
+            isDark ? const Color(0xFFFAD390) : const Color(0xFF6E3D00);
+        final accountLabel = sync.expiredAccountLabel;
+        final message = accountLabel.isNotEmpty
+            ? 'Your login for $accountLabel has expired. Please log in again to keep your guests and vehicle matches synced across devices.'
+            : 'Your Google login has expired. Please log in again to keep your guests and vehicle matches synced across devices.';
+
+        return Material(
+          color: bgColor,
+          child: Container(
+            key: const ValueKey('login_expired_banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+            decoration: BoxDecoration(
+              color: bgColor,
+              border: Border(
+                bottom: BorderSide(color: borderColor, width: 1.4),
+              ),
+            ),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.lock_clock_rounded,
+                        color: borderColor,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Your login has expired',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13.5,
+                                color: titleColor,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              message,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12.5,
+                                color: bodyColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FilledButton.icon(
+                      key: const ValueKey('login_expired_banner_login_button'),
+                      onPressed: sync.isSigningIn
+                          ? null
+                          : _handleReconnectExpiredLogin,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFC26400),
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                      ),
+                      icon: sync.isSigningIn
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.login_rounded, size: 17),
+                      label: Text(
+                        sync.isSigningIn ? 'Logging In...' : 'Log In Again',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      key:
+                          const ValueKey('login_expired_banner_dismiss_button'),
+                      tooltip: 'Dismiss for now',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: sync.dismissExpiredSessionBanner,
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: titleColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _openLauncherWidgetPreview() {
     showDialog(
       context: context,
@@ -458,6 +616,62 @@ class _MainShellScreenState extends State<MainShellScreen>
       ),
     ];
 
+    final mainContent = wideChromebook
+        ? Row(
+            children: [
+              NavigationRail(
+                extended: MediaQuery.of(context).size.width >= 1120,
+                labelType: MediaQuery.of(context).size.width >= 1120
+                    ? NavigationRailLabelType.none
+                    : NavigationRailLabelType.all,
+                selectedIndex: _selectedPageIndex,
+                onDestinationSelected: (idx) {
+                  setState(() => _selectedPageIndex = idx);
+                  if (idx == 1) _queryDriveAndRefresh();
+                },
+                destinations: [
+                  const NavigationRailDestination(
+                    icon: Icon(Icons.person_add_outlined),
+                    selectedIcon: Icon(Icons.person_add),
+                    label: Text('Guest & Vehicle Input'),
+                  ),
+                  NavigationRailDestination(
+                    icon: Badge(
+                      isLabelVisible: _guests.isNotEmpty,
+                      label: Text('${_guests.length}'),
+                      child: const Icon(Icons.fact_check_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      isLabelVisible: _guests.isNotEmpty,
+                      label: Text('${_guests.length}'),
+                      child: const Icon(Icons.fact_check),
+                    ),
+                    label: const Text('Monitored Guests'),
+                  ),
+                  const NavigationRailDestination(
+                    icon: Icon(Icons.verified_user_outlined),
+                    selectedIcon: Icon(Icons.verified_user_rounded),
+                    label: Text('VIN Recall Check'),
+                  ),
+                  const NavigationRailDestination(
+                    icon: Icon(Icons.receipt_long_outlined),
+                    selectedIcon: Icon(Icons.receipt_long_rounded),
+                    label: Text('Window Sticker'),
+                  ),
+                  const NavigationRailDestination(
+                    icon: Icon(Icons.manage_search_outlined),
+                    selectedIcon: Icon(Icons.manage_search_rounded),
+                    label: Text('Inventory Search'),
+                  ),
+                ],
+              ),
+              VerticalDivider(
+                  width: 1, thickness: 1, color: scheme.outlineVariant),
+              Expanded(child: pages[_selectedPageIndex]),
+            ],
+          )
+        : pages[_selectedPageIndex];
+
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -519,6 +733,49 @@ class _MainShellScreenState extends State<MainShellScreen>
                     final sync = GoogleDriveSyncService.instance;
                     final signedIn = sync.isSignedIn;
                     final syncing = sync.isSyncing || sync.isSigningIn;
+
+                    if (!signedIn && sync.isSessionExpired) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: screenWidth < 960
+                            ? IconButton.filledTonal(
+                                key: const ValueKey(
+                                    'appbar_expired_login_button'),
+                                tooltip:
+                                    'Google Login Expired — Tap to Log In Again',
+                                style: IconButton.styleFrom(
+                                  backgroundColor: const Color(0xFFFFE5B4),
+                                  foregroundColor: const Color(0xFF994D00),
+                                ),
+                                onPressed: _openGoogleAccountSyncDialog,
+                                icon: const Icon(
+                                  Icons.lock_clock_rounded,
+                                  size: 18,
+                                ),
+                              )
+                            : FilledButton.tonalIcon(
+                                key: const ValueKey(
+                                    'appbar_expired_login_button'),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFFFFE5B4),
+                                  foregroundColor: const Color(0xFF8A4300),
+                                ),
+                                onPressed: _openGoogleAccountSyncDialog,
+                                icon: const Icon(
+                                  Icons.lock_clock_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  screenWidth >= 1320
+                                      ? 'Login Expired • Log In'
+                                      : 'Log In Again',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                      );
+                    }
 
                     if (!signedIn) {
                       return Padding(
@@ -660,61 +917,12 @@ class _MainShellScreenState extends State<MainShellScreen>
           ),
         ],
       ),
-      body: wideChromebook
-          ? Row(
-              children: [
-                NavigationRail(
-                  extended: MediaQuery.of(context).size.width >= 1120,
-                  labelType: MediaQuery.of(context).size.width >= 1120
-                      ? NavigationRailLabelType.none
-                      : NavigationRailLabelType.all,
-                  selectedIndex: _selectedPageIndex,
-                  onDestinationSelected: (idx) {
-                    setState(() => _selectedPageIndex = idx);
-                    if (idx == 1) _queryDriveAndRefresh();
-                  },
-                  destinations: [
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.person_add_outlined),
-                      selectedIcon: Icon(Icons.person_add),
-                      label: Text('Guest & Vehicle Input'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Badge(
-                        isLabelVisible: _guests.isNotEmpty,
-                        label: Text('${_guests.length}'),
-                        child: const Icon(Icons.fact_check_outlined),
-                      ),
-                      selectedIcon: Badge(
-                        isLabelVisible: _guests.isNotEmpty,
-                        label: Text('${_guests.length}'),
-                        child: const Icon(Icons.fact_check),
-                      ),
-                      label: const Text('Monitored Guests'),
-                    ),
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.verified_user_outlined),
-                      selectedIcon: Icon(Icons.verified_user_rounded),
-                      label: Text('VIN Recall Check'),
-                    ),
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.receipt_long_outlined),
-                      selectedIcon: Icon(Icons.receipt_long_rounded),
-                      label: Text('Window Sticker'),
-                    ),
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.manage_search_outlined),
-                      selectedIcon: Icon(Icons.manage_search_rounded),
-                      label: Text('Inventory Search'),
-                    ),
-                  ],
-                ),
-                VerticalDivider(
-                    width: 1, thickness: 1, color: scheme.outlineVariant),
-                Expanded(child: pages[_selectedPageIndex]),
-              ],
-            )
-          : pages[_selectedPageIndex],
+      body: Column(
+        children: [
+          _buildExpiredLoginBanner(context, scheme),
+          Expanded(child: mainContent),
+        ],
+      ),
       bottomNavigationBar: wideChromebook
           ? null
           : NavigationBar(

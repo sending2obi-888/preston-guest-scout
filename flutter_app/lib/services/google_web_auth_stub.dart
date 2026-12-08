@@ -12,4 +12,10 @@ Map<String, dynamic>? readSavedGoogleWebSession() => null;
 
 void clearSavedGoogleWebSession() {}
 
+void saveExpiredGoogleWebSession({
+  String email = '',
+  String displayName = '',
+  String photoUrl = '',
+}) {}
+
 void registerWebAppReopenListener(void Function() onReopen) {}

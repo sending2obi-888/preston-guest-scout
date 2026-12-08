@@ -28,9 +28,13 @@ class GoogleDriveSyncService extends ChangeNotifier {
   bool _deviceFlowCanceled = false;
 
   bool _isSignedIn = false;
+  bool _isSessionExpired = false;
+  bool _sessionExpiredBannerDismissed = false;
   String _userEmail = '';
   String _userDisplayName = '';
   String _userPhotoUrl = '';
+  String _expiredAccountEmail = '';
+  String _expiredAccountName = '';
   String _accessToken = '';
   String _refreshToken = '';
   int _expiresAtMs = 0;
@@ -65,6 +69,14 @@ class GoogleDriveSyncService extends ChangeNotifier {
   bool get isSigningIn => _isSigningIn;
   bool get isSyncing => _isSyncing;
   bool get isSignedIn => _isSignedIn;
+  bool get isSessionExpired => _isSessionExpired;
+  bool get shouldShowExpiredLoginBanner =>
+      _isSessionExpired && !_isSignedIn && !_sessionExpiredBannerDismissed;
+  String get expiredAccountEmail => _expiredAccountEmail;
+  String get expiredAccountName => _expiredAccountName;
+  String get expiredAccountLabel => _expiredAccountEmail.trim().isNotEmpty
+      ? _expiredAccountEmail.trim()
+      : _expiredAccountName.trim();
   String get userEmail => _userEmail;
   String get userDisplayName => _userDisplayName;
   String get userPhotoUrl => _userPhotoUrl;
@@ -97,6 +109,120 @@ class GoogleDriveSyncService extends ChangeNotifier {
   DateTime? get lastQueriedAt => _lastQueriedAt;
   DateTime? get lastSavedAt => _lastSavedAt;
   String? get lastError => _lastError;
+
+  @visibleForTesting
+  void resetForTest() {
+    _autoSaveDebounce?.cancel();
+    _autoSaveDebounce = null;
+    _syncInFlight = null;
+    _initialized = false;
+    _isSigningIn = false;
+    _isSyncing = false;
+    _deviceFlowCanceled = false;
+    _isSignedIn = false;
+    _isSessionExpired = false;
+    _sessionExpiredBannerDismissed = false;
+    _userEmail = '';
+    _userDisplayName = '';
+    _userPhotoUrl = '';
+    _expiredAccountEmail = '';
+    _expiredAccountName = '';
+    _accessToken = '';
+    _refreshToken = '';
+    _expiresAtMs = 0;
+    _authMethod = '';
+    _connectedDriveAvailable = false;
+    _driveFileId = '';
+    _globalWebOAuthClientId = OAuthDefaults.builtInWebClientId;
+    _customOAuthClientId = '';
+    _customOAuthClientSecret = '';
+    _syncServerUrl = '';
+    _pendingSelectedEmail = '';
+    _needsOAuthSetup = false;
+    _deviceUserCode = '';
+    _deviceVerificationUrl = '';
+    _lastQueriedAt = null;
+    _lastSavedAt = null;
+    _lastError = null;
+    ApiService.setAuthBearerToken('');
+    notifyListeners();
+  }
+
+  void dismissExpiredSessionBanner() {
+    if (!_sessionExpiredBannerDismissed) {
+      _sessionExpiredBannerDismissed = true;
+      notifyListeners();
+    }
+  }
+
+  /// Marks the user's Google login session as expired so the app surfaces the
+  /// re-login banner prompting the user to sign back in.
+  Future<void> markSessionExpired({
+    String? reason,
+    bool persist = true,
+  }) async {
+    if (_userEmail.trim().isNotEmpty) {
+      _expiredAccountEmail = _userEmail.trim();
+    }
+    if (_userDisplayName.trim().isNotEmpty &&
+        _userDisplayName.trim() != 'Google Account') {
+      _expiredAccountName = _userDisplayName.trim();
+    }
+    _isSignedIn = false;
+    _isSessionExpired = true;
+    _sessionExpiredBannerDismissed = false;
+    _accessToken = '';
+    _expiresAtMs = 0;
+    _lastError = reason ??
+        'Your Google login has expired. Please log in again to resume Google Drive sync.';
+    ApiService.setAuthBearerToken('');
+
+    if (persist) {
+      if (kIsWeb) {
+        saveExpiredGoogleWebSession(
+          email: _expiredAccountEmail,
+          displayName: _expiredAccountName,
+          photoUrl: _userPhotoUrl,
+        );
+      } else {
+        await LocalScoutEngine.saveLocalAuthConfig(
+          driveSyncFileId: _driveFileId,
+          syncServerUrl: _syncServerUrl,
+          session: <String, dynamic>{
+            'signedIn': false,
+            'sessionExpired': true,
+            'email': _expiredAccountEmail,
+            'displayName': _expiredAccountName,
+            'photoUrl': _userPhotoUrl,
+            'authMethod': _authMethod,
+          },
+        );
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Checks whether the current token's `expiresAtMs` has elapsed and attempts
+  /// silent renewal where supported; if renewal cannot complete, marks the login expired.
+  Future<bool> checkSessionExpiry() async {
+    await initialize();
+    if (!_isSignedIn) return _isSessionExpired;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (_expiresAtMs > 0 && nowMs >= _expiresAtMs) {
+      if (kIsWeb) {
+        if (_authMethod != 'connected_drive') {
+          await markSessionExpired();
+          return true;
+        }
+      } else {
+        final refreshed = await _restoreOrRefreshNativeSession(
+          invalidateToken: _accessToken.isNotEmpty ? _accessToken : null,
+        );
+        return !refreshed && _isSessionExpired;
+      }
+    }
+    return _isSessionExpired;
+  }
 
   void setGlobalWebOAuthClientIdForTest(String value) {
     _globalWebOAuthClientId =
@@ -164,8 +290,21 @@ class GoogleDriveSyncService extends ChangeNotifier {
       await ApiService.ensureWebBackendChecked();
       await _loadRemoteWebOAuthConfig();
       final savedWeb = readSavedGoogleWebSession();
-      if (savedWeb != null && savedWeb['signedIn'] == true) {
-        _applySessionMap(savedWeb);
+      if (savedWeb != null) {
+        if (savedWeb['signedIn'] == true) {
+          _applySessionMap(savedWeb);
+        } else if (savedWeb['sessionExpired'] == true) {
+          _isSignedIn = false;
+          _isSessionExpired = true;
+          _sessionExpiredBannerDismissed = false;
+          _expiredAccountEmail = savedWeb['email']?.toString() ?? '';
+          _expiredAccountName = savedWeb['displayName']?.toString() ?? '';
+          _userPhotoUrl = savedWeb['photoUrl']?.toString() ?? '';
+          _authMethod = savedWeb['authMethod']?.toString() ?? 'web_gis_sso';
+          _lastError =
+              'Your Google login has expired. Please log in again to resume Google Drive sync.';
+          notifyListeners();
+        }
       }
       if (ApiService.isUsingLocalEngine) {
         final localCfg = await LocalScoutEngine.getLocalAuthConfig();
@@ -221,11 +360,24 @@ class GoogleDriveSyncService extends ChangeNotifier {
     _driveFileId = localCfg['driveSyncFileId']?.toString() ?? '';
 
     final savedSession = localCfg['session'];
-    if (savedSession is Map && savedSession['signedIn'] == true) {
-      _applySessionMap(Map<String, dynamic>.from(savedSession));
+    if (savedSession is Map) {
+      if (savedSession['signedIn'] == true) {
+        _applySessionMap(Map<String, dynamic>.from(savedSession));
+      } else if (savedSession['sessionExpired'] == true) {
+        _isSignedIn = false;
+        _isSessionExpired = true;
+        _sessionExpiredBannerDismissed = false;
+        _expiredAccountEmail = savedSession['email']?.toString() ?? '';
+        _expiredAccountName = savedSession['displayName']?.toString() ?? '';
+        _userPhotoUrl = savedSession['photoUrl']?.toString() ?? '';
+        _authMethod = savedSession['authMethod']?.toString() ?? '';
+        _lastError =
+            'Your Google login has expired. Please log in again to resume Google Drive sync.';
+        notifyListeners();
+      }
     }
 
-    // Attempt silent session refresh on startup
+    // Attempt silent session refresh on startup (or mark expired if token has elapsed and silent renewal fails)
     await _restoreOrRefreshNativeSession(invalidateToken: null);
   }
 
@@ -251,7 +403,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
         if (lp.isNotEmpty) _lastSavedAt = DateTime.tryParse(lp);
 
         // If connected workspace Google Drive is authenticated and no manual GIS override is active
-        if (_connectedDriveAvailable && !_isSignedIn) {
+        if (_connectedDriveAvailable && !_isSignedIn && !_isSessionExpired) {
           _isSignedIn = true;
           _authMethod = 'connected_drive';
           _userEmail = data['connectedAccountEmail']?.toString() ??
@@ -278,6 +430,10 @@ class GoogleDriveSyncService extends ChangeNotifier {
     _expiresAtMs = (map['expiresAtMs'] as num?)?.toInt() ?? 0;
     _authMethod = map['authMethod']?.toString() ?? 'native_google_sso';
     if (_isSignedIn) {
+      _isSessionExpired = false;
+      _sessionExpiredBannerDismissed = false;
+      _expiredAccountEmail = '';
+      _expiredAccountName = '';
       _needsOAuthSetup = false;
       _lastError = null;
     }
@@ -655,9 +811,13 @@ class GoogleDriveSyncService extends ChangeNotifier {
     }
 
     _isSignedIn = false;
+    _isSessionExpired = false;
+    _sessionExpiredBannerDismissed = false;
     _userEmail = '';
     _userDisplayName = '';
     _userPhotoUrl = '';
+    _expiredAccountEmail = '';
+    _expiredAccountName = '';
     _accessToken = '';
     _refreshToken = '';
     _expiresAtMs = 0;
@@ -694,9 +854,12 @@ class GoogleDriveSyncService extends ChangeNotifier {
       return _isSignedIn;
     }
 
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final hadActiveLogin = _isSignedIn;
+    final isPastExpiry = _expiresAtMs > 0 && nowMs >= _expiresAtMs;
+
     // 1. If signed in via OAuth PKCE / Device Flow with a refresh token, refresh silently if needed
     if (_authMethod == 'oauth_pkce' && _refreshToken.isNotEmpty) {
-      final nowMs = DateTime.now().millisecondsSinceEpoch;
       if (invalidateToken == null &&
           _accessToken.isNotEmpty &&
           _expiresAtMs > nowMs + 60000) {
@@ -729,6 +892,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
               final exp = (data['expires_in'] as num?)?.toInt() ?? 3500;
               _expiresAtMs = DateTime.now().millisecondsSinceEpoch + exp * 1000;
               _isSignedIn = true;
+              _isSessionExpired = false;
+              _sessionExpiredBannerDismissed = false;
               ApiService.setAuthBearerToken(_accessToken);
               await _persistNativeSession();
               notifyListeners();
@@ -742,7 +907,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
     if (_authMethod == 'web_gis_sso' &&
         invalidateToken == null &&
         _accessToken.isNotEmpty &&
-        _expiresAtMs > DateTime.now().millisecondsSinceEpoch + 60000) {
+        _expiresAtMs > nowMs + 60000) {
       return true;
     }
 
@@ -760,7 +925,14 @@ class GoogleDriveSyncService extends ChangeNotifier {
       }
     } catch (_) {}
 
-    return _isSignedIn && _accessToken.isNotEmpty;
+    // If a previously signed-in token expired or was invalidated (401) and silent renewal failed,
+    // mark the user's login as expired so the app prompts them to log in again.
+    if (hadActiveLogin && (isPastExpiry || invalidateToken != null)) {
+      await markSessionExpired();
+      return false;
+    }
+
+    return _isSignedIn && _accessToken.isNotEmpty && !isPastExpiry;
   }
 
   /// Automatically saves the latest guest & vehicle search info to Google Drive
@@ -776,6 +948,11 @@ class GoogleDriveSyncService extends ChangeNotifier {
   /// stay continuously up to date.
   Future<bool> queryDriveOnAppOpen() async {
     await initialize();
+    if (_isSessionExpired && !_isSignedIn && _sessionExpiredBannerDismissed) {
+      _sessionExpiredBannerDismissed = false;
+      notifyListeners();
+    }
+    await checkSessionExpiry();
     return queryAndSyncDrive(pushAfterMerge: true);
   }
 
@@ -791,6 +968,14 @@ class GoogleDriveSyncService extends ChangeNotifier {
     try {
       if (kIsWeb) {
         await ApiService.ensureWebBackendChecked();
+        if (_isSignedIn &&
+            _authMethod != 'connected_drive' &&
+            _expiresAtMs > 0 &&
+            DateTime.now().millisecondsSinceEpoch >= _expiresAtMs) {
+          await markSessionExpired();
+          completer.complete(false);
+          return false;
+        }
         if (ApiService.isUsingLocalEngine) {
           if (!_isSignedIn || _accessToken.isEmpty) {
             completer.complete(false);
@@ -818,7 +1003,10 @@ class GoogleDriveSyncService extends ChangeNotifier {
         return ok;
       }
 
-      if (!_isSignedIn || _accessToken.isEmpty) {
+      if (!_isSignedIn ||
+          _accessToken.isEmpty ||
+          (_expiresAtMs > 0 &&
+              DateTime.now().millisecondsSinceEpoch >= _expiresAtMs)) {
         final restored = await _restoreOrRefreshNativeSession();
         if (!restored || _accessToken.isEmpty) {
           completer.complete(false);
@@ -881,6 +1069,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
         } else if (data['error'] != null) {
           _lastError = data['error'].toString();
         }
+      } else if (res.statusCode == 401) {
+        await markSessionExpired();
       } else {
         _lastError = 'Sync server returned HTTP ${res.statusCode}.';
       }
@@ -931,6 +1121,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
         } else if (data['error'] != null) {
           _lastError = data['error'].toString();
         }
+      } else if (res.statusCode == 401 && _accessToken.isNotEmpty) {
+        await markSessionExpired();
       }
       return false;
     } catch (e) {
@@ -951,6 +1143,10 @@ class GoogleDriveSyncService extends ChangeNotifier {
     notifyListeners();
 
     try {
+      if (_expiresAtMs > 0 &&
+          DateTime.now().millisecondsSinceEpoch >= _expiresAtMs) {
+        throw const _DriveUnauthorizedException();
+      }
       final remoteMeta = await _findCloudFileInDrive(_accessToken);
       if (remoteMeta != null && (remoteMeta['id']?.toString() ?? '').isNotEmpty) {
         _driveFileId = remoteMeta['id'].toString();
@@ -1005,8 +1201,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
           );
         }
       }
-      _lastError =
-          'Google Drive session expired. Tap Sign in with Google to reconnect.';
+      await markSessionExpired();
       return false;
     } catch (e) {
       _lastError = e.toString();

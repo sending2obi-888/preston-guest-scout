@@ -13,6 +13,13 @@ external JSString _prestonReadSavedWebSession();
 @JS('prestonClearSavedWebSession')
 external void _prestonClearSavedWebSession();
 
+@JS('prestonSaveExpiredWebSession')
+external void _prestonSaveExpiredWebSession(
+  JSString email,
+  JSString displayName,
+  JSString photoUrl,
+);
+
 @JS('prestonRegisterVisibilityListener')
 external void _prestonRegisterVisibilityListener(JSFunction callback);
 
@@ -43,10 +50,29 @@ Map<String, dynamic>? readSavedGoogleWebSession() {
     final raw = _prestonReadSavedWebSession().toDart;
     if (raw.trim().isEmpty) return null;
     final decoded = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    if (decoded['sessionExpired'] == true) {
+      return decoded;
+    }
     final exp = (decoded['expiresAtMs'] as num?)?.toInt() ?? 0;
-    if (exp > 0 && DateTime.now().millisecondsSinceEpoch >= exp) {
-      _prestonClearSavedWebSession();
-      return null;
+    if (decoded['signedIn'] == true &&
+        exp > 0 &&
+        DateTime.now().millisecondsSinceEpoch >= exp) {
+      final email = decoded['email']?.toString() ?? '';
+      final displayName = decoded['displayName']?.toString() ?? '';
+      final photoUrl = decoded['photoUrl']?.toString() ?? '';
+      saveExpiredGoogleWebSession(
+        email: email,
+        displayName: displayName,
+        photoUrl: photoUrl,
+      );
+      return <String, dynamic>{
+        'signedIn': false,
+        'sessionExpired': true,
+        'email': email,
+        'displayName': displayName,
+        'photoUrl': photoUrl,
+        'authMethod': decoded['authMethod']?.toString() ?? 'web_gis_sso',
+      };
     }
     return decoded;
   } catch (_) {
@@ -57,6 +83,20 @@ Map<String, dynamic>? readSavedGoogleWebSession() {
 void clearSavedGoogleWebSession() {
   try {
     _prestonClearSavedWebSession();
+  } catch (_) {}
+}
+
+void saveExpiredGoogleWebSession({
+  String email = '',
+  String displayName = '',
+  String photoUrl = '',
+}) {
+  try {
+    _prestonSaveExpiredWebSession(
+      email.toJS,
+      displayName.toJS,
+      photoUrl.toJS,
+    );
   } catch (_) {}
 }
 

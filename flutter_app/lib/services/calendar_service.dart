@@ -316,6 +316,8 @@ class CalendarService extends ChangeNotifier {
             externalEventId = data['id']?.toString() ?? '';
             calendarLink = data['htmlLink']?.toString() ?? '';
             provider = 'google_calendar_oauth';
+          } else if (res.statusCode == 401) {
+            unawaited(GoogleDriveSyncService.instance.markSessionExpired());
           }
         } catch (_) {}
       }

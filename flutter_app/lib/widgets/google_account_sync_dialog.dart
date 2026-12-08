@@ -204,6 +204,58 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                     ),
                     const SizedBox(height: 20),
 
+                    if (_sync.isSessionExpired && !signedIn) ...[
+                      Container(
+                        key: const ValueKey('dialog_login_expired_banner'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF4E5),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFFE69500),
+                            width: 1.4,
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.lock_clock_rounded,
+                              color: Color(0xFFB36200),
+                              size: 22,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Your login has expired',
+                                    style: textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: const Color(0xFF5C3200),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    _sync.expiredAccountLabel.isNotEmpty
+                                        ? 'Your Google session for ${_sync.expiredAccountLabel} has expired. Please log in again below to resume multi-device Google Drive sync.'
+                                        : 'Your Google session has expired. Please log in again below to resume multi-device Google Drive sync.',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: const Color(0xFF6E3D00),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+
                     // 1. Account / SSO Section
                     Container(
                       width: double.infinity,
@@ -553,7 +605,12 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                     ],
 
                     if (_sync.lastError != null &&
-                        _sync.lastError!.trim().isNotEmpty) ...[
+                        _sync.lastError!.trim().isNotEmpty &&
+                        !(_sync.isSessionExpired &&
+                            !signedIn &&
+                            _sync.lastError!
+                                .toLowerCase()
+                                .contains('has expired'))) ...[
                       const SizedBox(height: 12),
                       Container(
                         width: double.infinity,

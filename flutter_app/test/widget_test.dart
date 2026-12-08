@@ -9038,6 +9038,165 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  testWidgets(
+      'Expired Google login shows a top "Your login has expired" banner upon opening the app and prompts 1-tap Log In Again',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((_) async => null);
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const authChannel = MethodChannel('com.prestonmotor.scout/google_auth');
+
+    // Seed an expired Google login session (expiresAtMs 2 hours in the past)
+    final expiredAtMs =
+        DateTime.now().subtract(const Duration(hours: 2)).millisecondsSinceEpoch;
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {
+        'calendarPromptDismissed': true,
+        'googleAuthSession': {
+          'signedIn': true,
+          'email': 'obi@prestonmotor.com',
+          'displayName': 'Obi Onyeador',
+          'accessToken': 'expired-access-token-xyz',
+          'expiresAtMs': expiredAtMs,
+          'authMethod': 'web_gis_sso',
+        },
+      },
+    });
+
+    int interactiveSignInCalls = 0;
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      authChannel,
+      (call) async {
+        if (call.method == 'getSigningInfo') {
+          return <String, dynamic>{
+            'packageName': 'com.prestonmotor.preston_guest_scout',
+            'sha1': OAuthDefaults.kConfiguredAndroidSigningSha1,
+            'savedEmail': 'obi@prestonmotor.com',
+          };
+        }
+        if (call.method == 'silentSignIn') {
+          // Simulate silent renewal unable to renew expired session -> requires user re-login
+          return <String, dynamic>{'signedIn': false};
+        }
+        if (call.method == 'signInWithGoogle') {
+          interactiveSignInCalls++;
+          return <String, dynamic>{
+            'signedIn': true,
+            'email': 'obi@prestonmotor.com',
+            'displayName': 'Obi Onyeador',
+            'accessToken': 'fresh-valid-token-999',
+            'expiresAtMs': DateTime.now()
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'authMethod': 'native_google_sso',
+          };
+        }
+        return null;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1360, 900);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    // 1. Upon opening the app with an expired login, the top Login Expired banner & AppBar indicator appear
+    expect(GoogleDriveSyncService.instance.isSessionExpired, isTrue);
+    expect(GoogleDriveSyncService.instance.isSignedIn, isFalse);
+    expect(
+      find.byKey(const ValueKey('login_expired_banner')),
+      findsOneWidget,
+    );
+    expect(find.text('Your login has expired'), findsOneWidget);
+    expect(
+      find.textContaining('obi@prestonmotor.com'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('login_expired_banner_login_button')),
+      findsOneWidget,
+    );
+    expect(find.text('Log In Again'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('appbar_expired_login_button')),
+      findsOneWidget,
+    );
+
+    // 2. Dismissing temporarily hides the top banner while keeping AppBar "Login Expired • Log In" active,
+    //    and reopening/foregrounding (`queryDriveOnAppOpen`) re-surfaces the banner
+    await tester.tap(
+      find.byKey(const ValueKey('login_expired_banner_dismiss_button')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('login_expired_banner')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('appbar_expired_login_button')),
+      findsOneWidget,
+    );
+
+    // Tapping the AppBar expired-login button also shows the expired banner inside GoogleAccountSyncDialog
+    await tester.tap(find.byKey(const ValueKey('appbar_expired_login_button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('dialog_login_expired_banner')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+
+    // Foreground/reopen re-surfaces the top banner until the user logs back in
+    await GoogleDriveSyncService.instance.queryDriveOnAppOpen();
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('login_expired_banner')),
+      findsOneWidget,
+    );
+
+    // 3. Tap "Log In Again" directly on the banner -> triggers Google Sign-In and clears the expired banner
+    await tester.tap(
+      find.byKey(const ValueKey('login_expired_banner_login_button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(interactiveSignInCalls, 1);
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(GoogleDriveSyncService.instance.isSessionExpired, isFalse);
+    expect(find.byKey(const ValueKey('login_expired_banner')), findsNothing);
+    expect(find.text('Obi • Drive Synced'), findsOneWidget);
+
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(authChannel, null);
+  });
 }
 
 
