@@ -4,18 +4,25 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/natural_language_parser.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import 'vin_recall_screen.dart';
 import 'window_sticker_screen.dart';
 
 class _RecentInventoryLookup {
-  final String query;
+  final String displayQuery;
+  final String vinOrStockQuery;
+  final String naturalLanguageQuery;
+  final String queryType;
   final bool isExternalDealer;
   final String dealerWebsiteUrl;
   final String dealershipName;
 
   const _RecentInventoryLookup({
-    required this.query,
+    required this.displayQuery,
+    required this.vinOrStockQuery,
+    required this.naturalLanguageQuery,
+    required this.queryType,
     required this.isExternalDealer,
     required this.dealerWebsiteUrl,
     required this.dealershipName,
@@ -37,6 +44,8 @@ class InventorySearchScreen extends StatefulWidget {
 }
 
 class _InventorySearchScreenState extends State<InventorySearchScreen> {
+  final TextEditingController _naturalLanguageController =
+      TextEditingController();
   final TextEditingController _queryController = TextEditingController();
   final TextEditingController _dealerWebsiteController = TextEditingController();
   final FocusNode _dealerWebsiteFocusNode = FocusNode();
@@ -56,21 +65,24 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
   @override
   void initState() {
     super.initState();
-    _queryController.addListener(_clearErrorOnInput);
-    _dealerWebsiteController.addListener(_clearErrorOnInput);
+    _naturalLanguageController.addListener(_onInputChanged);
+    _queryController.addListener(_onInputChanged);
+    _dealerWebsiteController.addListener(_onInputChanged);
   }
 
   @override
   void dispose() {
-    _queryController.removeListener(_clearErrorOnInput);
-    _dealerWebsiteController.removeListener(_clearErrorOnInput);
+    _naturalLanguageController.removeListener(_onInputChanged);
+    _queryController.removeListener(_onInputChanged);
+    _dealerWebsiteController.removeListener(_onInputChanged);
+    _naturalLanguageController.dispose();
     _queryController.dispose();
     _dealerWebsiteController.dispose();
     _dealerWebsiteFocusNode.dispose();
     super.dispose();
   }
 
-  void _clearErrorOnInput() {
+  void _onInputChanged() {
     if (!mounted) return;
     setState(() {
       if (_errorMessage != null) _errorMessage = null;
@@ -88,6 +100,16 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
         if (mounted) _dealerWebsiteFocusNode.requestFocus();
       });
     }
+  }
+
+  Future<void> _pasteIntoNaturalLanguage() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = (data?.text ?? '').trim();
+    if (raw.isEmpty) return;
+    _naturalLanguageController.value = TextEditingValue(
+      text: raw,
+      selection: TextSelection.collapsed(offset: raw.length),
+    );
   }
 
   Future<void> _pasteIntoQuery() async {
@@ -111,11 +133,12 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
   }
 
   Future<void> _runInventorySearch() async {
+    final rawNlQuery = _naturalLanguageController.text.trim();
     final rawQuery = _queryController.text.trim();
-    if (rawQuery.isEmpty) {
+    if (rawNlQuery.isEmpty && rawQuery.isEmpty) {
       setState(() {
         _errorMessage =
-            'Please enter a VIN number or Stock Number to search.';
+            'Please enter a natural-language vehicle search (for example: "honda passport") or a VIN / Stock Number.';
       });
       return;
     }
@@ -138,6 +161,7 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
     try {
       final res = await ApiService.lookupInventoryByVinOrStock(
         query: rawQuery,
+        naturalLanguageQuery: rawNlQuery,
         dealerWebsiteUrl: _useOtherDealerWebsite ? rawDealerUrl : null,
       );
       if (!mounted) return;
@@ -146,7 +170,7 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
         _isSearching = false;
         _recentLookups.removeWhere(
           (item) =>
-              item.query.toUpperCase() == res.query.toUpperCase() &&
+              item.displayQuery.toUpperCase() == res.query.toUpperCase() &&
               item.isExternalDealer == res.isExternalDealer &&
               item.dealerWebsiteUrl.toLowerCase() ==
                   (_useOtherDealerWebsite ? rawDealerUrl.toLowerCase() : ''),
@@ -154,7 +178,10 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
         _recentLookups.insert(
           0,
           _RecentInventoryLookup(
-            query: res.query,
+            displayQuery: res.query,
+            vinOrStockQuery: rawQuery,
+            naturalLanguageQuery: rawNlQuery,
+            queryType: res.queryType,
             isExternalDealer: res.isExternalDealer,
             dealerWebsiteUrl: _useOtherDealerWebsite ? rawDealerUrl : '',
             dealershipName: res.dealershipName,
@@ -246,6 +273,12 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
     final submitLabel = _useOtherDealerWebsite
         ? 'Search Dealer Website'
         : "Search Preston's Inventory";
+    final liveNlText = _naturalLanguageController.text.trim();
+    final livePreviewChips = liveNlText.isNotEmpty
+        ? NaturalLanguageVehicleParser.buildNaturalLanguageSearchPreviewChips(
+            liveNlText,
+          )
+        : const <String>[];
 
     return Card(
       elevation: 0,
@@ -287,7 +320,7 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Enter a VIN number or Stock Number to search Preston Automotive Group inventory — or select the dealer website modifier to search another dealership for that same VIN or Stock Number.',
+                        'Search in plain English (like "honda passport" or "2024 Honda Passport AWD under \$35k") or enter a VIN / Stock Number to search Preston Automotive Group inventory — or select the dealer website modifier to search another dealership.',
                         style: textTheme.bodyMedium?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
@@ -298,6 +331,126 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
               ],
             ),
             const SizedBox(height: 20),
+
+            // Natural-Language Vehicle Search Input
+            TextField(
+              key: const ValueKey('inventory_natural_language_input'),
+              controller: _naturalLanguageController,
+              textCapitalization: TextCapitalization.none,
+              textInputAction: _useOtherDealerWebsite
+                  ? TextInputAction.next
+                  : TextInputAction.search,
+              onSubmitted: (_) {
+                if (_useOtherDealerWebsite &&
+                    _dealerWebsiteController.text.trim().isEmpty) {
+                  _dealerWebsiteFocusNode.requestFocus();
+                } else {
+                  _runInventorySearch();
+                }
+              },
+              decoration: InputDecoration(
+                labelText: 'Natural-Language Vehicle Search',
+                hintText:
+                    'e.g. honda passport, 2023 Honda Passport AWD under \$35k, white F-150 XLT',
+                prefixIcon: const Icon(Icons.auto_awesome_rounded),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Paste Natural-Language Search',
+                      icon: const Icon(Icons.content_paste_rounded, size: 20),
+                      onPressed:
+                          _isSearching ? null : _pasteIntoNaturalLanguage,
+                    ),
+                    if (_naturalLanguageController.text.isNotEmpty)
+                      IconButton(
+                        tooltip: 'Clear Natural-Language Search',
+                        icon: const Icon(Icons.clear_rounded, size: 20),
+                        onPressed: _isSearching
+                            ? null
+                            : () {
+                                _naturalLanguageController.clear();
+                                setState(() {});
+                              },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+
+            if (livePreviewChips.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                key: const ValueKey('inventory_nl_preview_chips'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: scheme.secondary.withValues(alpha: 0.28),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.check_circle_outline_rounded,
+                          size: 15,
+                          color: scheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Understood Search Criteria',
+                          style: textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: livePreviewChips
+                          .map(
+                            (chip) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surface,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: scheme.outlineVariant,
+                                ),
+                              ),
+                              child: Text(
+                                chip,
+                                style: textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
 
             // VIN or Stock Number Input
             TextField(
@@ -522,7 +675,7 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Searches that dealership\'s live inventory for the exact same VIN or Stock Number entered above.',
+                              'Searches that dealership\'s live inventory for the natural-language search or VIN / Stock Number entered above.',
                               style: textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -618,7 +771,7 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Recent VIN / Stock Searches',
+              'Recent Inventory Searches',
               style: textTheme.labelLarge?.copyWith(
                 fontWeight: FontWeight.w700,
                 color: scheme.onSurfaceVariant,
@@ -636,15 +789,31 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
                   avatar: Icon(
                     entry.isExternalDealer
                         ? Icons.public_rounded
-                        : Icons.storefront_rounded,
+                        : (entry.queryType == 'natural_language'
+                            ? Icons.auto_awesome_rounded
+                            : Icons.storefront_rounded),
                     size: 16,
                   ),
-                  label: Text('${entry.query} • $sourceTag'),
+                  label: Text('${entry.displayQuery} • $sourceTag'),
                   onPressed: _isSearching
                       ? null
                       : () {
                           setState(() {
-                            _queryController.text = entry.query;
+                            if (entry.naturalLanguageQuery.isNotEmpty) {
+                              _naturalLanguageController.text =
+                                  entry.naturalLanguageQuery;
+                              _queryController.text = entry.vinOrStockQuery;
+                            } else if (entry.queryType == 'natural_language') {
+                              _naturalLanguageController.text =
+                                  entry.displayQuery;
+                              _queryController.clear();
+                            } else {
+                              _naturalLanguageController.clear();
+                              _queryController.text =
+                                  entry.vinOrStockQuery.isNotEmpty
+                                      ? entry.vinOrStockQuery
+                                      : entry.displayQuery;
+                            }
                             _useOtherDealerWebsite = entry.isExternalDealer;
                             if (entry.isExternalDealer) {
                               _dealerWebsiteController.text =
@@ -668,7 +837,9 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
     TextTheme textTheme,
   ) {
     final foundCount = res.vehicles.length;
-    final queryLabel = res.queryType == 'vin' ? 'VIN' : 'Stock #';
+    final queryLabel = res.queryType == 'vin'
+        ? 'VIN'
+        : (res.queryType == 'natural_language' ? 'Search' : 'Stock #');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -767,6 +938,7 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
     ColorScheme scheme,
     TextTheme textTheme,
   ) {
+    final isNl = res.queryType == 'natural_language';
     return Card(
       key: const ValueKey('inventory_search_empty_banner'),
       elevation: 0,
@@ -785,7 +957,9 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
             ),
             const SizedBox(height: 12),
             Text(
-              'No Matching Vehicle Found for "${res.query}"',
+              isNl
+                  ? 'No Matching Vehicles Found for "${res.query}"'
+                  : 'No Matching Vehicle Found for "${res.query}"',
               textAlign: TextAlign.center,
               style: textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w800,
@@ -793,9 +967,13 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              res.isExternalDealer
-                  ? 'No active vehicle listing with VIN or Stock Number "${res.query}" was found on ${res.dealershipName} (${res.websiteHostLabel}).'
-                  : 'No active vehicle listing with VIN or Stock Number "${res.query}" is currently in stock at Preston Automotive Group.',
+              isNl
+                  ? (res.isExternalDealer
+                      ? 'No active vehicle listings matching "${res.query}" were found on ${res.dealershipName} (${res.websiteHostLabel}).'
+                      : 'No active vehicle listings matching "${res.query}" are currently in stock at Preston Automotive Group.')
+                  : (res.isExternalDealer
+                      ? 'No active vehicle listing with VIN or Stock Number "${res.query}" was found on ${res.dealershipName} (${res.websiteHostLabel}).'
+                      : 'No active vehicle listing with VIN or Stock Number "${res.query}" is currently in stock at Preston Automotive Group.'),
               textAlign: TextAlign.center,
               style: textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,

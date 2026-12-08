@@ -591,6 +591,11 @@ class NaturalLanguageVehicleParser {
     ),
     (
       make: 'Honda',
+      model: 'Prologue',
+      regex: RegExp(r'\bprologue\b', caseSensitive: false),
+    ),
+    (
+      make: 'Honda',
       model: 'Odyssey',
       regex: RegExp(r'\bodyssey\b', caseSensitive: false),
     ),
@@ -887,6 +892,18 @@ class NaturalLanguageVehicleParser {
       regex: RegExp(r'\bcarbon\s+edition\b', caseSensitive: false),
     ),
     (
+      canonical: 'Black Edition',
+      regex: RegExp(r'\bblack\s+edition\b', caseSensitive: false),
+    ),
+    (
+      canonical: 'TrailSport Elite',
+      regex: RegExp(r'\btrail\s*sport\s+elite\b', caseSensitive: false),
+    ),
+    (
+      canonical: 'TrailSport',
+      regex: RegExp(r'\btrail\s*sport\b', caseSensitive: false),
+    ),
+    (
       canonical: 'N Line',
       regex: RegExp(r'\bn[\s-]+line\b', caseSensitive: false),
     ),
@@ -971,6 +988,7 @@ class NaturalLanguageVehicleParser {
     ),
     (canonical: 'Summit', regex: RegExp(r'\bsummit\b', caseSensitive: false)),
     (canonical: 'Touring', regex: RegExp(r'\btouring\b', caseSensitive: false)),
+    (canonical: 'Elite', regex: RegExp(r'\belite\b', caseSensitive: false)),
     (
       canonical: 'Preferred',
       regex: RegExp(r'\bpreferred\b', caseSensitive: false),
@@ -979,6 +997,7 @@ class NaturalLanguageVehicleParser {
     (canonical: 'XSE', regex: RegExp(r'\bxse\b', caseSensitive: false)),
     (canonical: 'XLE', regex: RegExp(r'\bxle\b', caseSensitive: false)),
     (canonical: 'EX-L', regex: RegExp(r'\bex-l\b', caseSensitive: false)),
+    (canonical: 'RTL', regex: RegExp(r'\brtl\b', caseSensitive: false)),
     (
       canonical: 'PRO-4X',
       regex: RegExp(r'\bpro[\s-]*4x\b', caseSensitive: false),
@@ -1667,7 +1686,7 @@ class NaturalLanguageVehicleParser {
     if (strictText.trim().isEmpty) return '';
     var cleaned = strictText.toLowerCase().replaceAll(
           RegExp(
-            r'\b(?:black\s+appearance|black\s+label|black\s+widow|black\s+diamond|blue\s*cruise|blue\s+advantage|gold\s+certified|silver\s+certified|red\s+carpet|green\s+vehicle|dark\s+horse|dark\s+slate|medium\s+dark\s+slate|black\s+interior|gray\s+interior|tan\s+interior)\b',
+            r'\b(?:black\s+appearance|black\s+label|black\s+edition|black\s+widow|black\s+diamond|blue\s*cruise|blue\s+advantage|gold\s+certified|silver\s+certified|red\s+carpet|green\s+vehicle|dark\s+horse|dark\s+slate|medium\s+dark\s+slate|black\s+interior|gray\s+interior|tan\s+interior)\b',
             caseSensitive: false,
           ),
           ' ',
@@ -3741,5 +3760,255 @@ class NaturalLanguageVehicleParser {
       return matchedTypes.first;
     }
     return '';
+  }
+
+  static const Set<String> _nlQueryStopwords = {
+    'a', 'an', 'the', 'and', 'or', 'with', 'without', 'in', 'on', 'at', 'for',
+    'to', 'of', 'by', 'from', 'under', 'over', 'below', 'above', 'between',
+    'around', 'about', 'less', 'more', 'than', 'up', 'max', 'min', 'maximum',
+    'minimum', 'price', 'priced', 'budget', 'miles', 'mileage', 'mi', 'only',
+    'any', 'all', 'looking', 'want', 'wants', 'need', 'needs', 'search', 'find',
+    'show', 'me', 'vehicle', 'vehicles', 'auto', 'autos', 'preston',
+    'inventory', 'stock', 'available', 'edition', 'package', 'pkg', 'trim',
+    'model', 'year', 'years', 'newer', 'older', 'least', 'starting',
+  };
+
+  /// Extracts any meaningful non-stopword query tokens from [rawNotes] that were
+  /// not already captured as structured fields (`make`, `model`, `trim`, `year`,
+  /// `price`, `mileage`, `drivetrain`, `transmission`, `vehicleType`, `color`,
+  /// `bedLength`, `cabStyle`, `doors`, `engineSpec`, `condition`, `packages`, `location`).
+  static List<String> extractUnmatchedQueryKeywords(
+    String rawNotes, [
+    Map<String, dynamic>? parsedSpec,
+  ]) {
+    final s = rawNotes.trim();
+    if (s.isEmpty) return const [];
+    final spec = parsedSpec ?? parseCriteriaMap({'notes': s});
+    final strictText = splitClauses(s)
+        .where((c) => !isPreferenceClause(c))
+        .join(' ');
+    var working = strictText.toLowerCase();
+
+    working = working
+        .replaceAll(
+          RegExp(
+            r'(?:between\s+|from\s+)?(?:\$\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*(?:to|and|through|thru|[-–—])\s*(?:\$\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'(?:\b(?:under|below|over|above|max|min|maximum|minimum|up\s+to|less\s+than|more\s+than|no\s+more\s+than|around|budget(?:\s+of)?|at\s+least|starting\s+(?:at|from)|priced?\s+from)\s*)?(?:\$\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*\+?', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'(?:under|below|less\s+than|max|up\s+to|<=?)?\s*\d{1,3}(?:,\d{3})*\s*k?\s*(?:miles?|mi\.?)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'\b20[0-3]\d\s*(?:[-–—]|to|through|thru)\s*20[0-3]\d\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'\b(?:199\d|20[0-3]\d)\+?\b', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r"\b(?:\d(?:\.\d+)?|\d[\s-]*[13]\/[24])\s*(?:ft\.?|foot|feet|')\s*(?:pickup\s*)?(?:bed|box)?\b",
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'\b(?:short|long)\s+(?:pickup\s+)?(?:bed|box)\b',
+              caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'\b[2345][\s-]*(?:doors?|dr)\b', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'\b(?:regular\s+cab|reg\s+cab|single\s+cab|super\s*cab|extended\s+cab|super\s*crew|crew\s+cab|quad\s+cab|mega\s+cab|double\s+cab|king\s+cab)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'\b(?:certified\s+pre-?owned|pre-?owned|certified|cpo|used|new)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'\b(?:all[\s-]wheel[\s-]drive|four[\s-]wheel[\s-]drive|4[\s-]wheel[\s-]drive|front[\s-]wheel[\s-]drive|rear[\s-]wheel[\s-]drive|4wd|4x4|awd|fwd|rwd|2wd|4x2)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'\b(?:automatic\s+transmission|manual\s+transmission|stick\s*shift|automatic|manual|e?cvt)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'\b(?:sport\s+utility(?:\s+vehicles?)?|pickup\s+trucks?|cargo\s+vans?|passenger\s+vans?|work\s+vans?|commercial\s+vans?|minivans?|mini[\s-]*vans?|pickups?|pick[\s-]*ups?|trucks?|suvs?|cuvs?|crossovers?|vans?|sedans?|coupes?|hatchbacks?|convertibles?|wagons?|cars?)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        );
+
+    final engineSpec = (spec['engineSpec']?.toString() ?? '').trim();
+    if (engineSpec.isNotEmpty) {
+      working = working.replaceAll(
+        RegExp(
+          r'\b(?:plug[\s-]*in\s+hybrid|phev|power\s*boost|ecoboost|power\s*stroke|duramax|cummins|hybrid|diesel|v8|v6|\d\.\d\s*l?)\b',
+          caseSensitive: false,
+        ),
+        ' ',
+      );
+    }
+
+    for (final loc in locationKeywords) {
+      working = working.replaceAll(loc.toLowerCase(), ' ');
+    }
+    for (final rule in _strictPackageRules) {
+      working = working.replaceAll(rule.regex, ' ');
+    }
+
+    final colors =
+        parseExteriorColors(spec['exteriorColors'] ?? spec['exteriorColor']);
+    if (colors.isNotEmpty) {
+      for (final sc in _specificColors) {
+        working = working.replaceAll(sc, ' ');
+      }
+      for (final bc in _basicColors) {
+        working = working.replaceAll(
+          RegExp('\\b$bc\\b', caseSensitive: false),
+          ' ',
+        );
+      }
+    }
+
+    void blankPhrase(String? phrase) {
+      final p = (phrase ?? '').trim().toLowerCase();
+      if (p.isEmpty) return;
+      final escaped = RegExp.escape(p)
+          .replaceAll(RegExp(r'[\s\\-]+'), r'[\s+-]*');
+      working = working.replaceAll(
+        RegExp('\\b$escaped\\b', caseSensitive: false),
+        ' ',
+      );
+    }
+
+    final make = (spec['make']?.toString() ?? '').trim();
+    final model = (spec['model']?.toString() ?? '').trim();
+    final trim = (spec['trim']?.toString() ?? '').trim();
+    if (make.isNotEmpty) {
+      blankPhrase(make);
+      final aliases = knownMakes[make] ?? const [];
+      for (final a in aliases) {
+        blankPhrase(a);
+      }
+    }
+    if (model.isNotEmpty) blankPhrase(model);
+    if (trim.isNotEmpty) blankPhrase(trim);
+
+    final seen = <String>{};
+    final out = <String>[];
+    for (final rawTok in working.split(RegExp(r'[^a-z0-9-]+'))) {
+      final tok = rawTok.replaceAll(RegExp(r'^-+|-+$'), '').toLowerCase();
+      if (tok.length < 2) continue;
+      if (_nlQueryStopwords.contains(tok)) continue;
+      if (RegExp(r'^\d+$').hasMatch(tok)) continue;
+      if (seen.add(tok)) out.add(tok);
+    }
+    return out;
+  }
+
+  static bool doesVehicleMatchResidualKeywords(
+    List<String> keywords,
+    Map<String, dynamic> vehicle,
+  ) {
+    if (keywords.isEmpty) return true;
+    final hl = (vehicle['highlights'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .join(' ');
+    final hay = [
+      vehicle['title'] ?? '',
+      vehicle['make'] ?? '',
+      vehicle['model'] ?? '',
+      vehicle['trim'] ?? '',
+      vehicle['bodyStyle'] ?? '',
+      vehicle['bodyType'] ?? '',
+      vehicle['exteriorColor'] ?? '',
+      vehicle['interiorColor'] ?? '',
+      vehicle['engine'] ?? '',
+      vehicle['fuelType'] ?? '',
+      vehicle['drivetrain'] ?? '',
+      vehicle['transmission'] ?? '',
+      vehicle['location'] ?? '',
+      vehicle['vin'] ?? '',
+      vehicle['stockNumber'] ?? '',
+      hl,
+      vehicle['fullCommentsSearchText'] ?? '',
+      vehicle['commentsSummary'] ?? '',
+    ].join(' ').toLowerCase();
+    final compactHay = _compactAlnum(hay);
+
+    for (final kw in keywords) {
+      final clean = kw.trim().toLowerCase();
+      if (clean.isEmpty) continue;
+      if (hay.contains(clean)) continue;
+      final compactKw = _compactAlnum(clean);
+      if (compactKw.length >= 3 && compactHay.contains(compactKw)) continue;
+      return false;
+    }
+    return true;
+  }
+
+  /// Builds live preview chips for Page 5's Natural-Language Search field,
+  /// combining structured `buildPreviewChips` with any residual keyword tokens.
+  static List<String> buildNaturalLanguageSearchPreviewChips(String rawQuery) {
+    final s = rawQuery.trim();
+    if (s.isEmpty) return const [];
+    final rawMap = <String, dynamic>{'notes': s};
+    final chips = List<String>.from(buildPreviewChips(rawMap));
+    final spec = parseCriteriaMap(rawMap);
+    final locHints = (spec['locationHints'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString().trim())
+        .where((e) => e.isNotEmpty);
+    for (final loc in locHints) {
+      final titleLoc = loc
+          .split(' ')
+          .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}')
+          .join(' ');
+      chips.add('Location: $titleLoc');
+    }
+    final residual = extractUnmatchedQueryKeywords(s, spec);
+    for (final kw in residual) {
+      chips.add('Keyword: $kw');
+    }
+    return chips;
   }
 }

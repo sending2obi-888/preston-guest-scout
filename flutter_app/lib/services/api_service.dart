@@ -1436,22 +1436,26 @@ class ApiService {
   }
 
   static Future<InventoryLookupResult> lookupInventoryByVinOrStock({
-    required String query,
+    String query = '',
+    String naturalLanguageQuery = '',
     String? dealerWebsiteUrl,
   }) async {
     if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.lookupInventoryByVinOrStock(
         query: query,
+        naturalLanguageQuery: naturalLanguageQuery,
         dealerWebsiteUrl: dealerWebsiteUrl,
       );
     }
     final cleanDealer = (dealerWebsiteUrl ?? '').trim();
+    final cleanNl = naturalLanguageQuery.trim();
     final res = await http.post(
       Uri.parse('$baseUrl/api/inventory-lookup'),
       headers: _headers(jsonBody: true),
       body: jsonEncode(<String, dynamic>{
         'query': query.trim(),
+        if (cleanNl.isNotEmpty) 'naturalLanguageQuery': cleanNl,
         if (cleanDealer.isNotEmpty) 'websiteUrl': cleanDealer,
       }),
     );

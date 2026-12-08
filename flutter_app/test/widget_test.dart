@@ -9,6 +9,7 @@ import 'package:preston_guest_scout/models/models.dart';
 import 'package:preston_guest_scout/screens/guest_list_screen.dart';
 import 'package:preston_guest_scout/screens/guest_matches_screen.dart';
 import 'package:preston_guest_scout/screens/home_intake_screen.dart';
+import 'package:preston_guest_scout/screens/inventory_search_screen.dart';
 import 'package:preston_guest_scout/screens/match_detail_screen.dart';
 import 'package:preston_guest_scout/screens/read_only_shared_list_screen.dart';
 import 'package:preston_guest_scout/screens/vin_recall_screen.dart';
@@ -8522,6 +8523,322 @@ void main() {
     ReadOnlyShareService.resetForTest();
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+
+  test(
+      'LocalScoutEngine.lookupInventoryByVinOrStock supports natural-language queries like "honda passport" and rich trim/price filters across Preston and external dealers',
+      () async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, (call) async {
+      if (call.method == 'readLocalStore') {
+        return jsonEncode({
+          'guests': [],
+          'matches': [],
+          'settings': {'calendarPromptDismissed': true},
+        });
+      }
+      return true;
+    });
+
+    LocalScoutEngine.setMockPrestonCatalogForTest(<Map<String, dynamic>>[
+      {
+        'vin': '5FNYF8H55PB012345',
+        'stockNumber': 'P24881',
+        'title': '2023 Honda Passport EX-L AWD',
+        'year': 2023,
+        'make': 'Honda',
+        'model': 'Passport',
+        'trim': 'EX-L',
+        'condition': 'Pre-Owned',
+        'price': 32990.0,
+        'mileage': 21450,
+        'location': 'Preston Ford of Hurlock',
+        'drivetrain': 'AWD',
+        'transmission': 'Automatic',
+        'exteriorColor': 'Platinum White Pearl',
+      },
+      {
+        'vin': '5FNYF8H69RB054321',
+        'stockNumber': 'P25102',
+        'title': '2024 Honda Passport Black Edition AWD',
+        'year': 2024,
+        'make': 'Honda',
+        'model': 'Passport',
+        'trim': 'Black Edition',
+        'condition': 'Certified Pre-Owned',
+        'price': 39450.0,
+        'mileage': 11800,
+        'location': 'Preston Mazda',
+        'drivetrain': 'AWD',
+        'transmission': 'Automatic',
+        'exteriorColor': 'Sonic Gray Pearl',
+      },
+      {
+        'vin': '5FNYG1H71RB099999',
+        'stockNumber': 'P25999',
+        'title': '2024 Honda Pilot TrailSport AWD',
+        'year': 2024,
+        'make': 'Honda',
+        'model': 'Pilot',
+        'trim': 'TrailSport',
+        'condition': 'Pre-Owned',
+        'price': 41900.0,
+        'mileage': 15200,
+        'location': 'Preston Hyundai',
+        'drivetrain': 'AWD',
+        'transmission': 'Automatic',
+        'exteriorColor': 'Diffused Sky Blue',
+      },
+      {
+        'vin': '1FMSK8DH0RGA77777',
+        'stockNumber': 'F26777',
+        'title': '2024 Ford Explorer XLT 4WD',
+        'year': 2024,
+        'make': 'Ford',
+        'model': 'Explorer',
+        'trim': 'XLT',
+        'condition': 'Pre-Owned',
+        'price': 33800.0,
+        'mileage': 18400,
+        'location': 'Preston Ford',
+        'drivetrain': '4WD',
+        'transmission': 'Automatic',
+        'exteriorColor': 'Oxford White',
+      },
+    ]);
+
+    // 1. Search "honda passport" -> matches both Honda Passports, excludes Honda Pilot & Ford Explorer
+    final passportRes = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      naturalLanguageQuery: 'honda passport',
+    );
+    expect(passportRes.queryType, 'natural_language');
+    expect(passportRes.isExternalDealer, isFalse);
+    expect(passportRes.parsedCriteriaChips, contains('Make: Honda'));
+    expect(passportRes.parsedCriteriaChips, contains('Model: Passport'));
+    expect(passportRes.vehicles.length, 2);
+    expect(
+      passportRes.vehicles.map((v) => v.vin),
+      containsAll(['5FNYF8H55PB012345', '5FNYF8H69RB054321']),
+    );
+
+    // 2. Search "honda passport under $35k" -> strictly filters to the $32,990 EX-L
+    final under35k = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      naturalLanguageQuery: 'honda passport under \$35k',
+    );
+    expect(under35k.vehicles.length, 1);
+    expect(under35k.vehicles.single.vin, '5FNYF8H55PB012345');
+
+    // 3. Search "honda passport black edition" -> matches Sonic Gray Black Edition without false black exterior color filter
+    final blackEdition = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      naturalLanguageQuery: 'honda passport black edition',
+    );
+    expect(blackEdition.vehicles.length, 1);
+    expect(blackEdition.vehicles.single.vin, '5FNYF8H69RB054321');
+
+    // 4. External dealer modifier with natural-language search
+    ThirdPartyDealerService.mockInventoryFetcher = (url, guest) async {
+      expect(guest.make, 'Honda');
+      expect(guest.model, 'Passport');
+      return (
+        dealershipName: 'Pohanka Honda of Salisbury',
+        vehicles: <Map<String, dynamic>>[
+          {
+            'vin': '5FNYF8H62SB011111',
+            'stockNumber': 'PH1111',
+            'title': '2025 Honda Passport TrailSport AWD',
+            'year': 2025,
+            'make': 'Honda',
+            'model': 'Passport',
+            'trim': 'TrailSport',
+            'condition': 'New',
+            'price': 45450.0,
+            'location': 'Pohanka Honda of Salisbury',
+            'drivetrain': 'AWD',
+            'transmission': 'Automatic',
+          },
+          {
+            'vin': '2HKRS4H74SH522222',
+            'stockNumber': 'PH2222',
+            'title': '2025 Honda CR-V EX-L AWD',
+            'year': 2025,
+            'make': 'Honda',
+            'model': 'CR-V',
+            'trim': 'EX-L',
+            'condition': 'New',
+            'price': 36900.0,
+            'location': 'Pohanka Honda of Salisbury',
+            'drivetrain': 'AWD',
+            'transmission': 'Automatic',
+          },
+        ],
+      );
+    };
+
+    final extRes = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      naturalLanguageQuery: 'honda passport',
+      dealerWebsiteUrl: 'pohankahondaofsalisbury.com',
+    );
+    expect(extRes.isExternalDealer, isTrue);
+    expect(extRes.dealershipName, 'Pohanka Honda of Salisbury');
+    expect(extRes.vehicles.length, 1);
+    expect(extRes.vehicles.single.vin, '5FNYF8H62SB011111');
+
+    ThirdPartyDealerService.resetMocksForTest();
+    LocalScoutEngine.resetForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  testWidgets(
+      'Page 5 InventorySearchScreen natural-language search field previews criteria chips and finds "honda passport" on Preston and external dealer websites',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') {
+          return jsonEncode({
+            'guests': [],
+            'matches': [],
+            'settings': {'calendarPromptDismissed': true},
+          });
+        }
+        return true;
+      },
+    );
+
+    LocalScoutEngine.setMockPrestonCatalogForTest(<Map<String, dynamic>>[
+      {
+        'vin': '5FNYF8H55PB012345',
+        'stockNumber': 'P24881',
+        'title': '2023 Honda Passport EX-L AWD',
+        'year': 2023,
+        'make': 'Honda',
+        'model': 'Passport',
+        'trim': 'EX-L',
+        'condition': 'Pre-Owned',
+        'price': 32990.0,
+        'mileage': 21450,
+        'location': 'Preston Ford of Hurlock',
+        'drivetrain': 'AWD',
+        'transmission': 'Automatic',
+        'exteriorColor': 'Platinum White Pearl',
+      },
+      {
+        'vin': '5FNYG1H71RB099999',
+        'stockNumber': 'P25999',
+        'title': '2024 Honda Pilot TrailSport AWD',
+        'year': 2024,
+        'make': 'Honda',
+        'model': 'Pilot',
+        'trim': 'TrailSport',
+        'condition': 'Pre-Owned',
+        'price': 41900.0,
+        'location': 'Preston Hyundai',
+      },
+    ]);
+
+    ThirdPartyDealerService.mockInventoryFetcher = (url, guest) async {
+      return (
+        dealershipName: 'Pohanka Honda of Salisbury',
+        vehicles: <Map<String, dynamic>>[
+          {
+            'vin': '5FNYF8H62SB011111',
+            'stockNumber': 'PH1111',
+            'title': '2025 Honda Passport TrailSport AWD',
+            'year': 2025,
+            'make': 'Honda',
+            'model': 'Passport',
+            'trim': 'TrailSport',
+            'condition': 'New',
+            'price': 45450.0,
+            'location': 'Pohanka Honda of Salisbury',
+            'drivetrain': 'AWD',
+            'transmission': 'Automatic',
+          },
+        ],
+      );
+    };
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1180, 900);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: InventorySearchScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final nlField =
+        find.byKey(const ValueKey('inventory_natural_language_input'));
+    final submitBtn =
+        find.byKey(const ValueKey('inventory_search_submit_button'));
+    expect(nlField, findsOneWidget);
+
+    // 1. Type "honda passport" -> live Understood Search Criteria chips appear immediately
+    await tester.enterText(nlField, 'honda passport');
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('inventory_nl_preview_chips')),
+      findsOneWidget,
+    );
+    expect(find.text('Understood Search Criteria'), findsOneWidget);
+    expect(find.text('Make: Honda'), findsOneWidget);
+    expect(find.text('Model: Passport'), findsOneWidget);
+
+    // 2. Submit -> matches ONLY the 2023 Honda Passport EX-L AWD (not the Honda Pilot)
+    await tester.ensureVisible(submitBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('inventory_result_card_5FNYF8H55PB012345')),
+      findsOneWidget,
+    );
+    expect(find.text('2023 Honda Passport EX-L AWD'), findsOneWidget);
+    expect(find.text('2024 Honda Pilot TrailSport AWD'), findsNothing);
+
+    // 3. Toggle "Search Different Dealer Website" modifier and search "honda passport" externally
+    final modifierBtn =
+        find.byKey(const ValueKey('other_dealer_modifier_button'));
+    await tester.ensureVisible(modifierBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(modifierBtn);
+    await tester.pumpAndSettle();
+
+    final dealerUrlField =
+        find.byKey(const ValueKey('other_dealer_website_input'));
+    await tester.enterText(dealerUrlField, 'pohankahondaofsalisbury.com');
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(submitBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('inventory_result_card_5FNYF8H62SB011111')),
+      findsOneWidget,
+    );
+    expect(find.text('2025 Honda Passport TrailSport AWD'), findsOneWidget);
+    expect(find.text('Pohanka Honda of Salisbury'), findsOneWidget);
+
+    ThirdPartyDealerService.resetMocksForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
   });
 }
 

@@ -2973,6 +2973,8 @@ class InventoryQueryHelper {
 class InventoryLookupResult {
   final String query;
   final String queryType;
+  final String naturalLanguageQuery;
+  final List<String> parsedCriteriaChips;
   final bool isExternalDealer;
   final String dealershipName;
   final String websiteUrl;
@@ -2984,6 +2986,8 @@ class InventoryLookupResult {
   const InventoryLookupResult({
     required this.query,
     required this.queryType,
+    this.naturalLanguageQuery = '',
+    this.parsedCriteriaChips = const [],
     required this.isExternalDealer,
     required this.dealershipName,
     required this.websiteUrl,
@@ -3004,9 +3008,15 @@ class InventoryLookupResult {
 
   factory InventoryLookupResult.fromJson(Map<String, dynamic> json) {
     final rawVehicles = (json['vehicles'] ?? json['matches']) as List<dynamic>? ?? const [];
+    final rawChips = json['parsedCriteriaChips'] as List<dynamic>? ?? const [];
     return InventoryLookupResult(
       query: json['query']?.toString() ?? '',
       queryType: json['queryType']?.toString() ?? 'vin',
+      naturalLanguageQuery: json['naturalLanguageQuery']?.toString() ?? '',
+      parsedCriteriaChips: rawChips
+          .map((c) => c.toString().trim())
+          .where((c) => c.isNotEmpty)
+          .toList(),
       isExternalDealer: json['isExternalDealer'] == true,
       dealershipName:
           json['dealershipName']?.toString() ?? 'Preston Automotive Group',
@@ -3026,6 +3036,8 @@ class InventoryLookupResult {
   Map<String, dynamic> toJson() => {
         'query': query,
         'queryType': queryType,
+        'naturalLanguageQuery': naturalLanguageQuery,
+        'parsedCriteriaChips': parsedCriteriaChips,
         'isExternalDealer': isExternalDealer,
         'dealershipName': dealershipName,
         'websiteUrl': websiteUrl,

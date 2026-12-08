@@ -56,7 +56,8 @@ class LocalScoutEngine {
     List<String> vins,
   )? _mockWebsiteVinsVerifier;
   static Future<InventoryLookupResult> Function({
-    required String query,
+    String query,
+    String naturalLanguageQuery,
     String? dealerWebsiteUrl,
   })? _mockInventoryLookupHandler;
   static List<Map<String, dynamic>>? _mockPrestonCatalogForTest;
@@ -83,7 +84,8 @@ class LocalScoutEngine {
   @visibleForTesting
   static void setMockInventoryLookupHandlerForTest(
     Future<InventoryLookupResult> Function({
-      required String query,
+      String query,
+      String naturalLanguageQuery,
       String? dealerWebsiteUrl,
     })? handler,
   ) {
@@ -6275,6 +6277,9 @@ class LocalScoutEngine {
     required bool isExternalDealer,
     required String nowIso,
     required int seq,
+    List<String> matchedFeatures = const [],
+    int matchScore = 100,
+    String? agentSummary,
   }) {
     final upgraded =
         NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(v);
@@ -6314,13 +6319,13 @@ class LocalScoutEngine {
       listingUrl: (upgraded['listingUrl']?.toString() ?? '').trim().isNotEmpty
           ? upgraded['listingUrl'].toString().trim()
           : websiteUrl,
-      matchedFeatures: const [],
+      matchedFeatures: matchedFeatures,
       allHighlights: rawHighlights
           .map((e) => e.toString().trim())
           .where((s) => s.isNotEmpty)
           .toList(),
-      agentSummary: 'Live inventory lookup at $dealershipName',
-      matchScore: 100,
+      agentSummary: agentSummary ?? 'Live inventory lookup at $dealershipName',
+      matchScore: matchScore,
       foundAt: nowIso,
       searchSlot: 'Simple Inventory Search • $dealershipName',
       lastSeenAt: nowIso,
@@ -6329,21 +6334,316 @@ class LocalScoutEngine {
     );
   }
 
+  static bool _looksLikeNaturalLanguageVehicleQuery(String rawQuery) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return false;
+    // Never treat explicit VIN / Stock # prefixes or 17-char VINs as natural language
+    if (RegExp(
+      r'^\s*(?:vin\s*(?:number|#|no\.?)?|stock\s*(?:number|#|no\.?)?|stk\s*(?:number|#|no\.?)?|#)',
+      caseSensitive: false,
+    ).hasMatch(trimmed)) {
+      return false;
+    }
+    if (RegExp(r'\b[A-HJ-NPR-Z0-9]{17}\b', caseSensitive: false)
+            .hasMatch(trimmed) &&
+        RegExp(r'[A-Za-z]').hasMatch(trimmed) &&
+        RegExp(r'\d').hasMatch(trimmed)) {
+      return false;
+    }
+    if (!RegExp(r'\s').hasMatch(trimmed)) {
+      // Single-word known Make or Model (e.g. "Passport", "Bronco", "Honda")
+      final spec =
+          NaturalLanguageVehicleParser.parseCriteriaMap({'notes': trimmed});
+      final hasMakeOrModel =
+          (spec['make']?.toString() ?? '').trim().isNotEmpty ||
+              (spec['model']?.toString() ?? '').trim().isNotEmpty ||
+              ((spec['vehicleType']?.toString() ?? 'Any') != 'Any');
+      return hasMakeOrModel && !RegExp(r'\d').hasMatch(trimmed);
+    }
+    final spec =
+        NaturalLanguageVehicleParser.parseCriteriaMap({'notes': trimmed});
+    return (spec['make']?.toString() ?? '').trim().isNotEmpty ||
+        (spec['model']?.toString() ?? '').trim().isNotEmpty ||
+        ((spec['vehicleType']?.toString() ?? 'Any') != 'Any') ||
+        (spec['minPrice'] != null) ||
+        (spec['maxPrice'] != null);
+  }
+
+  static Future<InventoryLookupResult> _lookupInventoryByNaturalLanguage({
+    required String naturalLanguageQuery,
+    String vinOrStockFilter = '',
+    String? dealerWebsiteUrl,
+    List<Map<String, dynamic>>? mockPrestonCatalogOverride,
+  }) async {
+    final cleanNl = naturalLanguageQuery.trim();
+    final cleanVinOrStock = vinOrStockFilter.trim();
+    final rawDealerUrl = (dealerWebsiteUrl ?? '').trim();
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final spec =
+        NaturalLanguageVehicleParser.parseCriteriaMap({'notes': cleanNl});
+    final residualKeywords =
+        NaturalLanguageVehicleParser.extractUnmatchedQueryKeywords(
+      cleanNl,
+      spec,
+    );
+    final previewChips =
+        NaturalLanguageVehicleParser.buildNaturalLanguageSearchPreviewChips(
+      cleanNl,
+    );
+    final qFilter = cleanVinOrStock.isNotEmpty
+        ? InventoryQueryHelper.normalizeQuery(cleanVinOrStock)
+        : null;
+
+    final specGuest = GuestProfile(
+      id: 'inventory-nl-lookup',
+      name: 'Inventory Search',
+      createdAt: nowIso,
+      condition: (spec['condition']?.toString() ?? 'Any').trim(),
+      vehicleType: (spec['vehicleType']?.toString() ?? 'Any').trim(),
+      minYear: _asInt(spec['minYear']),
+      maxYear: _asInt(spec['maxYear']),
+      make: (spec['make']?.toString() ?? '').trim(),
+      model: (spec['model']?.toString() ?? '').trim(),
+      trim: (spec['trim']?.toString() ?? '').trim(),
+      doors: (spec['doors']?.toString() ?? '').trim(),
+      bedLength: (spec['bedLength']?.toString() ?? '').trim(),
+      cabStyle: (spec['cabStyle']?.toString() ?? '').trim(),
+      engineSpec: (spec['engineSpec']?.toString() ?? '').trim(),
+      minPrice: _asDouble(spec['minPrice']),
+      maxPrice: _asDouble(spec['maxPrice']),
+      maxMileage: _asInt(spec['maxMileage']),
+      drivetrain: (spec['drivetrain']?.toString() ?? 'Any').trim(),
+      transmission: (spec['transmission']?.toString() ?? 'Any').trim(),
+      exteriorColor: (spec['exteriorColor']?.toString() ?? '').trim(),
+      notes: cleanNl,
+    );
+
+    List<VehicleMatch> evaluateAndConvert(
+      List<Map<String, dynamic>> rawItems, {
+      required String dealershipName,
+      required String websiteUrl,
+      required bool isExternalDealer,
+    }) {
+      final deduped = <Map<String, dynamic>>[];
+      final seenKeys = <String>{};
+      for (final rawItem in rawItems) {
+        final upgraded =
+            NaturalLanguageVehicleParser.upgradeLincolnVehicleTrimAndTitle(
+          rawItem,
+        );
+        final vin = (upgraded['vin']?.toString() ?? '').trim();
+        final stock = (upgraded['stockNumber']?.toString() ?? '').trim();
+        final key = vin.isNotEmpty
+            ? vin.toUpperCase()
+            : (stock.isNotEmpty
+                ? 'STK:${stock.toUpperCase()}'
+                : (upgraded['listingUrl']?.toString() ??
+                    upgraded['title']?.toString() ??
+                    ''));
+        if (key.isEmpty || !seenKeys.add(key)) continue;
+
+        if (qFilter != null) {
+          final mType = InventoryQueryHelper.matchTypeForVehicle(
+            vin: vin,
+            stockNumber: stock,
+            cleanAlnum: qFilter.cleanAlnum,
+          );
+          if (mType == null) continue;
+        }
+        deduped.add(upgraded);
+      }
+
+      final structMatched = _preFilter(specGuest, deduped)
+          .where(
+            (v) => NaturalLanguageVehicleParser.doesVehicleMatchResidualKeywords(
+              residualKeywords,
+              v,
+            ),
+          )
+          .toList();
+
+      final evaluated = _deterministicEvaluate(specGuest, structMatched);
+      evaluated.sort((a, b) {
+        final sa = _asInt(a['matchScore']) ?? 80;
+        final sb = _asInt(b['matchScore']) ?? 80;
+        if (sb != sa) return sb.compareTo(sa);
+        final va = a['vehicle'] as Map<String, dynamic>;
+        final vb = b['vehicle'] as Map<String, dynamic>;
+        final ya = _asInt(va['year']) ?? 0;
+        final yb = _asInt(vb['year']) ?? 0;
+        if (yb != ya) return yb.compareTo(ya);
+        final pa = _asDouble(va['price']) ?? double.maxFinite;
+        final pb = _asDouble(vb['price']) ?? double.maxFinite;
+        return pa.compareTo(pb);
+      });
+
+      int seq = 0;
+      return evaluated.map((entry) {
+        seq++;
+        final vMap = Map<String, dynamic>.from(entry['vehicle'] as Map);
+        final mf = (entry['matchedFeatures'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList();
+        final ms = _asInt(entry['matchScore']) ?? 95;
+        return _rawVehicleMapToLookupMatch(
+          vMap,
+          dealershipName: dealershipName,
+          websiteUrl: websiteUrl,
+          isExternalDealer: isExternalDealer,
+          nowIso: nowIso,
+          seq: seq,
+          matchedFeatures: mf,
+          matchScore: ms,
+          agentSummary: entry['agentSummary']?.toString(),
+        );
+      }).toList();
+    }
+
+    final displayQuery = qFilter != null
+        ? '$cleanNl (${qFilter.cleanQuery})'
+        : cleanNl;
+
+    if (rawDealerUrl.isNotEmpty) {
+      final apiKey = (_settings['geminiApiKey']?.toString() ?? '').trim();
+      final geminiModel =
+          (_settings['geminiModel']?.toString() ?? 'gemini-2.5-flash').trim();
+      final fetched = await ThirdPartyDealerService.fetchDealershipInventory(
+        rawWebsiteUrl: rawDealerUrl,
+        guest: specGuest,
+        geminiApiKey: apiKey,
+        geminiModel: geminiModel.isNotEmpty ? geminiModel : 'gemini-2.5-flash',
+      );
+      final vehicles = evaluateAndConvert(
+        fetched.vehicles,
+        dealershipName: fetched.dealershipName,
+        websiteUrl: fetched.websiteUrl,
+        isExternalDealer: true,
+      );
+      final summary = vehicles.isNotEmpty
+          ? 'Found ${vehicles.length} matching vehicle${vehicles.length == 1 ? '' : 's'} for "$displayQuery" at ${fetched.dealershipName}.'
+          : 'No in-stock vehicles matching "$displayQuery" were found at ${fetched.dealershipName}.';
+      return InventoryLookupResult(
+        query: displayQuery,
+        queryType: 'natural_language',
+        naturalLanguageQuery: cleanNl,
+        parsedCriteriaChips: previewChips,
+        isExternalDealer: true,
+        dealershipName: fetched.dealershipName,
+        websiteUrl: fetched.websiteUrl,
+        searchedAt: nowIso,
+        totalInventoryScanned: fetched.vehicles.length,
+        vehicles: vehicles,
+        summary: summary,
+      );
+    }
+
+    List<VehicleMatch> vehicles = [];
+    int totalScanned = 0;
+
+    final injectedCatalog =
+        mockPrestonCatalogOverride ?? _mockPrestonCatalogForTest;
+    if (injectedCatalog != null) {
+      totalScanned = injectedCatalog.length;
+      vehicles = evaluateAndConvert(
+        injectedCatalog,
+        dealershipName: 'Preston Automotive Group',
+        websiteUrl: _prestonBase,
+        isExternalDealer: false,
+      );
+    } else if (kIsWeb || _cachedFullCatalog.isNotEmpty) {
+      final catalog = await fetchEntirePrestonCatalog();
+      totalScanned = catalog.length;
+      vehicles = evaluateAndConvert(
+        catalog,
+        dealershipName: 'Preston Automotive Group',
+        websiteUrl: _prestonBase,
+        isExternalDealer: false,
+      );
+    } else {
+      final fetchRes = await _fetchPrestonCandidatesWithMeta(specGuest);
+      totalScanned = fetchRes.vehicles.length;
+      vehicles = evaluateAndConvert(
+        fetchRes.vehicles,
+        dealershipName: 'Preston Automotive Group',
+        websiteUrl: _prestonBase,
+        isExternalDealer: false,
+      );
+      if (vehicles.isEmpty) {
+        final catalog = await fetchEntirePrestonCatalog();
+        totalScanned = catalog.length;
+        vehicles = evaluateAndConvert(
+          catalog,
+          dealershipName: 'Preston Automotive Group',
+          websiteUrl: _prestonBase,
+          isExternalDealer: false,
+        );
+      }
+    }
+
+    final summary = vehicles.isNotEmpty
+        ? 'Found ${vehicles.length} matching vehicle${vehicles.length == 1 ? '' : 's'} for "$displayQuery" in Preston Automotive Group inventory.'
+        : 'No in-stock vehicles matching "$displayQuery" were found in Preston Automotive Group inventory.';
+
+    return InventoryLookupResult(
+      query: displayQuery,
+      queryType: 'natural_language',
+      naturalLanguageQuery: cleanNl,
+      parsedCriteriaChips: previewChips,
+      isExternalDealer: false,
+      dealershipName: 'Preston Automotive Group',
+      websiteUrl: _prestonBase,
+      searchedAt: nowIso,
+      totalInventoryScanned: totalScanned,
+      vehicles: vehicles,
+      summary: summary,
+    );
+  }
+
   /// Searches Preston Automotive Group (`prestonmotor.com`) by default — or an external
-  /// dealership website when [dealerWebsiteUrl] is provided — for a matching VIN or Stock Number.
+  /// dealership website when [dealerWebsiteUrl] is provided — for a natural-language
+  /// vehicle query (such as `"honda passport"`), a VIN, or a Stock Number.
   static Future<InventoryLookupResult> lookupInventoryByVinOrStock({
-    required String query,
+    String query = '',
+    String naturalLanguageQuery = '',
     String? dealerWebsiteUrl,
     @visibleForTesting List<Map<String, dynamic>>? mockPrestonCatalogOverride,
   }) async {
     if (_mockInventoryLookupHandler != null) {
       return _mockInventoryLookupHandler!(
         query: query,
+        naturalLanguageQuery: naturalLanguageQuery,
         dealerWebsiteUrl: dealerWebsiteUrl,
       );
     }
 
     await ensureInitialized();
+    final cleanNl = naturalLanguageQuery.trim();
+    final cleanQuery = query.trim();
+
+    if (cleanNl.isNotEmpty) {
+      return _lookupInventoryByNaturalLanguage(
+        naturalLanguageQuery: cleanNl,
+        vinOrStockFilter: cleanQuery,
+        dealerWebsiteUrl: dealerWebsiteUrl,
+        mockPrestonCatalogOverride: mockPrestonCatalogOverride,
+      );
+    }
+
+    if (cleanQuery.isEmpty) {
+      throw Exception(
+        'Please enter a natural-language vehicle search (for example: "honda passport") or a VIN / Stock Number.',
+      );
+    }
+
+    if (_looksLikeNaturalLanguageVehicleQuery(cleanQuery)) {
+      return _lookupInventoryByNaturalLanguage(
+        naturalLanguageQuery: cleanQuery,
+        dealerWebsiteUrl: dealerWebsiteUrl,
+        mockPrestonCatalogOverride: mockPrestonCatalogOverride,
+      );
+    }
+
     final q = InventoryQueryHelper.normalizeQuery(query);
     final rawDealerUrl = (dealerWebsiteUrl ?? '').trim();
     final nowIso = DateTime.now().toUtc().toIso8601String();

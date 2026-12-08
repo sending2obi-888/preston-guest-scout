@@ -199,6 +199,7 @@ const MODEL_PATTERNS = [
   { make: 'Honda', model: 'HR-V', regex: /\bhr[\s-]*v\b/i },
   { make: 'Honda', model: 'Pilot', regex: /\bpilot\b/i },
   { make: 'Honda', model: 'Passport', regex: /\bpassport\b/i },
+  { make: 'Honda', model: 'Prologue', regex: /\bprologue\b/i },
   { make: 'Honda', model: 'Odyssey', regex: /\bodyssey\b/i },
   { make: 'Honda', model: 'Ridgeline', regex: /\bridgeline\b/i },
   { make: 'Honda', model: 'Accord', regex: /\baccord\b/i },
@@ -289,6 +290,9 @@ const TRIM_PATTERNS = [
   { canonical: 'TRD Sport', regex: /\btrd\s+sport\b/i },
   { canonical: '1794 Edition', regex: /\b1794(?:\s+edition)?\b/i },
   { canonical: 'Carbon Edition', regex: /\bcarbon\s+edition\b/i },
+  { canonical: 'Black Edition', regex: /\bblack\s+edition\b/i },
+  { canonical: 'TrailSport Elite', regex: /\btrail\s*sport\s+elite\b/i },
+  { canonical: 'TrailSport', regex: /\btrail\s*sport\b/i },
   { canonical: 'N Line', regex: /\bn[\s-]+line\b/i },
   { canonical: 'Badlands', regex: /\bbadlands\b/i },
   { canonical: 'Wildtrak', regex: /\bwildtrak\b/i },
@@ -329,11 +333,13 @@ const TRIM_PATTERNS = [
   { canonical: 'Overland', regex: /\boverland\b/i },
   { canonical: 'Summit', regex: /\bsummit\b/i },
   { canonical: 'Touring', regex: /\btouring\b/i },
+  { canonical: 'Elite', regex: /\belite\b/i },
   { canonical: 'Preferred', regex: /\bpreferred\b/i },
   { canonical: 'SR5', regex: /\bsr5\b/i },
   { canonical: 'XSE', regex: /\bxse\b/i },
   { canonical: 'XLE', regex: /\bxle\b/i },
   { canonical: 'EX-L', regex: /\bex-l\b/i },
+  { canonical: 'RTL', regex: /\brtl\b/i },
   { canonical: 'PRO-4X', regex: /\bpro[\s-]*4x\b/i },
   { canonical: 'SV', regex: /\bsv\b/i },
   { canonical: 'SL', regex: /\bsl\b/i },
@@ -863,7 +869,7 @@ function extractColorFromStrictNotes(strictText) {
   let cleaned = strictText
     .toLowerCase()
     .replace(
-      /\b(?:black\s+appearance|black\s+label|black\s+widow|black\s+diamond|blue\s*cruise|blue\s+advantage|gold\s+certified|silver\s+certified|red\s+carpet|green\s+vehicle|dark\s+horse|dark\s+slate|medium\s+dark\s+slate|black\s+interior|gray\s+interior|tan\s+interior)\b/gi,
+      /\b(?:black\s+appearance|black\s+label|black\s+edition|black\s+widow|black\s+diamond|blue\s*cruise|blue\s+advantage|gold\s+certified|silver\s+certified|red\s+carpet|green\s+vehicle|dark\s+horse|dark\s+slate|medium\s+dark\s+slate|black\s+interior|gray\s+interior|tan\s+interior)\b/gi,
       ' '
     );
 
@@ -2503,4 +2509,191 @@ export function extractVehicleTypeFromText(
   }
   return '';
 }
+
+const NL_QUERY_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'with', 'without', 'in', 'on', 'at', 'for',
+  'to', 'of', 'by', 'from', 'under', 'over', 'below', 'above', 'between',
+  'around', 'about', 'less', 'more', 'than', 'up', 'max', 'min', 'maximum',
+  'minimum', 'price', 'priced', 'budget', 'miles', 'mileage', 'mi', 'only',
+  'any', 'all', 'looking', 'want', 'wants', 'need', 'needs', 'search', 'find',
+  'show', 'me', 'vehicle', 'vehicles', 'auto', 'autos', 'preston', 'inventory',
+  'stock', 'available', 'edition', 'package', 'pkg', 'trim', 'model', 'year',
+  'years', 'newer', 'older', 'least', 'starting',
+]);
+
+export function extractUnmatchedQueryKeywords(rawNotes, parsedSpec = null) {
+  const s = String(rawNotes || '').trim();
+  if (!s) return [];
+  const spec = parsedSpec || parseNaturalLanguageCriteria({ notes: s });
+  const strictText = splitClauses(s)
+    .filter((c) => !isPreferenceClause(c))
+    .join(' ');
+  let working = strictText.toLowerCase();
+
+  // Blank out structured price, mileage, year, bed, door, cab, condition, drivetrain, transmission, vehicleType, engine, package, location, color
+  working = working
+    .replace(
+      /(?:between\s+|from\s+)?(?:\$\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\s*(?:to|and|through|thru|[-–—])\s*(?:\$\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)?\b/gi,
+      ' '
+    )
+    .replace(
+      /(?:\b(?:under|below|over|above|max|min|maximum|minimum|up\s+to|less\s+than|more\s+than|no\s+more\s+than|around|budget(?:\s+of)?|at\s+least|starting\s+(?:at|from)|priced?\s+from)\s*)?(?:\$\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:k|thousand)\b/gi,
+      ' '
+    )
+    .replace(/\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*\+?/gi, ' ')
+    .replace(
+      /(?:under|below|less\s+than|max|up\s+to|<=?)?\s*\d{1,3}(?:,\d{3})*\s*k?\s*(?:miles?|mi\.?)\b/gi,
+      ' '
+    )
+    .replace(/\b20[0-3]\d\s*(?:[-–—]|to|through|thru)\s*20[0-3]\d\b/gi, ' ')
+    .replace(/\b(?:199\d|20[0-3]\d)\+?\b/gi, ' ')
+    .replace(
+      /\b(?:\d(?:\.\d+)?|\d[\s-]*[13]\/[24])\s*(?:ft\.?|foot|feet|')\s*(?:pickup\s*)?(?:bed|box)?\b/gi,
+      ' '
+    )
+    .replace(/\b(?:short|long)\s+(?:pickup\s+)?(?:bed|box)\b/gi, ' ')
+    .replace(/\b[2345][\s-]*(?:doors?|dr)\b/gi, ' ')
+    .replace(
+      /\b(?:regular\s+cab|reg\s+cab|single\s+cab|super\s*cab|extended\s+cab|super\s*crew|crew\s+cab|quad\s+cab|mega\s+cab|double\s+cab|king\s+cab)\b/gi,
+      ' '
+    )
+    .replace(/\b(?:certified\s+pre-?owned|pre-?owned|certified|cpo|used|new)\b/gi, ' ')
+    .replace(
+      /\b(?:all[\s-]wheel[\s-]drive|four[\s-]wheel[\s-]drive|4[\s-]wheel[\s-]drive|front[\s-]wheel[\s-]drive|rear[\s-]wheel[\s-]drive|4wd|4x4|awd|fwd|rwd|2wd|4x2)\b/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:automatic\s+transmission|manual\s+transmission|stick\s*shift|automatic|manual|e?cvt)\b/gi,
+      ' '
+    )
+    .replace(
+      /\b(?:sport\s+utility(?:\s+vehicles?)?|pickup\s+trucks?|cargo\s+vans?|passenger\s+vans?|work\s+vans?|commercial\s+vans?|minivans?|mini[\s-]*vans?|pickups?|pick[\s-]*ups?|trucks?|suvs?|cuvs?|crossovers?|vans?|sedans?|coupes?|hatchbacks?|convertibles?|wagons?|cars?)\b/gi,
+      ' '
+    );
+
+  if (spec.engineSpec) {
+    working = working.replace(
+      /\b(?:plug[\s-]*in\s+hybrid|phev|power\s*boost|ecoboost|power\s*stroke|duramax|cummins|hybrid|diesel|v8|v6|\d\.\d\s*l?)\b/gi,
+      ' '
+    );
+  }
+
+  for (const loc of LOCATION_KEYWORDS) {
+    working = working.split(loc.toLowerCase()).join(' ');
+  }
+
+  for (const rule of STRICT_PACKAGE_RULES) {
+    working = working.replace(rule.regex, ' ');
+  }
+
+  const colors = parseExteriorColors(spec.exteriorColors || spec.exteriorColor);
+  if (colors.length > 0) {
+    for (const sc of SPECIFIC_COLORS) {
+      working = working.split(sc).join(' ');
+    }
+    for (const bc of BASIC_COLORS) {
+      working = working.replace(new RegExp(`\\b${bc}\\b`, 'gi'), ' ');
+    }
+  }
+
+  const blankPhrase = (phrase) => {
+    const p = String(phrase || '').trim().toLowerCase();
+    if (!p) return;
+    const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[\s-]+/g, '[\\s+-]*');
+    working = working.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), ' ');
+  };
+
+  if (spec.make) {
+    blankPhrase(spec.make);
+    const aliases = KNOWN_MAKES[spec.make] || [];
+    for (const a of aliases) blankPhrase(a);
+  }
+  if (spec.model) {
+    blankPhrase(spec.model);
+  }
+  if (spec.trim) {
+    blankPhrase(spec.trim);
+  }
+
+  const tokens = working
+    .split(/[^a-z0-9-]+/i)
+    .map((t) => t.replace(/^-+|-+$/g, '').toLowerCase())
+    .filter((t) => t.length >= 2 && !NL_QUERY_STOPWORDS.has(t) && !/^\d+$/.test(t));
+
+  return [...new Set(tokens)];
+}
+
+export function doesVehicleMatchResidualKeywords(keywords, vehicle) {
+  if (!Array.isArray(keywords) || keywords.length === 0) return true;
+  const hl = Array.isArray(vehicle?.highlights) ? vehicle.highlights.join(' ') : '';
+  const hay = [
+    vehicle?.title || '',
+    vehicle?.make || '',
+    vehicle?.model || '',
+    vehicle?.trim || '',
+    vehicle?.bodyStyle || '',
+    vehicle?.bodyType || '',
+    vehicle?.exteriorColor || '',
+    vehicle?.interiorColor || '',
+    vehicle?.engine || '',
+    vehicle?.fuelType || '',
+    vehicle?.drivetrain || '',
+    vehicle?.transmission || '',
+    vehicle?.location || '',
+    vehicle?.vin || '',
+    vehicle?.stockNumber || '',
+    hl,
+    vehicle?.fullCommentsSearchText || '',
+    vehicle?.commentsSummary || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  const compactHay = hay.replace(/[^a-z0-9]+/g, '');
+
+  for (const kw of keywords) {
+    const clean = String(kw || '').trim().toLowerCase();
+    if (!clean) continue;
+    if (hay.includes(clean)) continue;
+    const compactKw = clean.replace(/[^a-z0-9]+/g, '');
+    if (compactKw.length >= 3 && compactHay.includes(compactKw)) continue;
+    return false;
+  }
+  return true;
+}
+
+export function buildNaturalLanguageSearchPreviewChips(rawQuery) {
+  const s = String(rawQuery || '').trim();
+  if (!s) return [];
+  const spec = parseNaturalLanguageCriteria({ notes: s });
+  const chips = [];
+  if (spec.condition && spec.condition !== 'Any') chips.push(`Condition: ${spec.condition}`);
+  if (spec.vehicleType && spec.vehicleType !== 'Any') chips.push(`Type: ${spec.vehicleType}`);
+  if (spec.minYear && spec.maxYear) {
+    chips.push(`Year: ${spec.minYear === spec.maxYear ? spec.minYear : `${spec.minYear}–${spec.maxYear}`}`);
+  } else if (spec.minYear) {
+    chips.push(`Year: ${spec.minYear}+`);
+  } else if (spec.maxYear) {
+    chips.push(`Year: Up to ${spec.maxYear}`);
+  }
+  if (spec.make) chips.push(`Make: ${spec.make}`);
+  if (spec.model) chips.push(`Model: ${spec.model}`);
+  if (spec.trim) chips.push(`Trim: ${spec.trim}`);
+  if (spec.drivetrain && spec.drivetrain !== 'Any') chips.push(`Drivetrain: ${spec.drivetrain}`);
+  if (spec.transmission && spec.transmission !== 'Any') chips.push(`Transmission: ${spec.transmission}`);
+  if (spec.exteriorColor) chips.push(`Color: ${spec.exteriorColor}`);
+  if (spec.minPrice && spec.maxPrice) {
+    chips.push(`Price: $${Math.round(spec.minPrice).toLocaleString()}–$${Math.round(spec.maxPrice).toLocaleString()}`);
+  } else if (spec.minPrice) {
+    chips.push(`Min Price: $${Math.round(spec.minPrice).toLocaleString()}`);
+  } else if (spec.maxPrice) {
+    chips.push(`Max Price: $${Math.round(spec.maxPrice).toLocaleString()}`);
+  }
+  if (spec.maxMileage) chips.push(`Max Miles: ${spec.maxMileage} mi`);
+  const residual = extractUnmatchedQueryKeywords(s, spec);
+  for (const kw of residual) {
+    chips.push(`Keyword: ${kw}`);
+  }
+  return chips;
+}
+
 

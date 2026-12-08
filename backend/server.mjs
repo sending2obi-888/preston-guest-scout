@@ -15,6 +15,11 @@ import {
 import {
   normalizeGuestSpecs,
   lookupPrestonVehicleByVinOrStock,
+  searchPrestonInventory,
+  fetchEntirePrestonInventory,
+  formatLookupVehicleMatch,
+  matchTypeForVehicleLookup,
+  normalizeInventoryLookupQuery,
 } from './preston_scraper.mjs';
 import {
   queryAndSyncWithGoogleDrive,
@@ -59,7 +64,15 @@ import {
 import {
   searchThirdPartyDealershipForGuest,
   lookupThirdPartyVehicleByVinOrStock,
+  fetchThirdPartyDealershipInventory,
 } from './third_party_scraper.mjs';
+import { preFilterCandidates } from './gemini_agent.mjs';
+import {
+  buildNaturalLanguageSearchPreviewChips,
+  doesVehicleMatchResidualKeywords,
+  extractUnmatchedQueryKeywords,
+  parseNaturalLanguageCriteria,
+} from './natural_language_parser.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_BUILD_DIR = path.resolve(__dirname, '../flutter_app/build/web');
@@ -1614,7 +1627,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // Simple Inventory Search by VIN or Stock Number (Preston by default, or external dealership URL modifier)
+    // Simple Inventory Search by Natural Language (e.g. "honda passport") or VIN / Stock Number
     if (
       pathname === '/api/inventory-lookup' &&
       (req.method === 'POST' || req.method === 'GET')
@@ -1627,6 +1640,15 @@ const server = http.createServer(async (req, res) => {
           parsedUrl.searchParams.get('q') ||
           ''
       ).trim();
+      const naturalLanguageQuery = String(
+        body.naturalLanguageQuery ||
+          body.naturalLanguage ||
+          body.nl ||
+          parsedUrl.searchParams.get('naturalLanguageQuery') ||
+          parsedUrl.searchParams.get('naturalLanguage') ||
+          parsedUrl.searchParams.get('nl') ||
+          ''
+      ).trim();
       const websiteUrl = String(
         body.websiteUrl ||
           body.dealerWebsiteUrl ||
@@ -1634,17 +1656,132 @@ const server = http.createServer(async (req, res) => {
           ''
       ).trim();
       try {
-        const result = websiteUrl
-          ? await lookupThirdPartyVehicleByVinOrStock({
-              rawQuery: query,
+        let result;
+        if (naturalLanguageQuery) {
+          const nowIso = new Date().toISOString();
+          const spec = parseNaturalLanguageCriteria({ notes: naturalLanguageQuery });
+          const residualKeywords = extractUnmatchedQueryKeywords(naturalLanguageQuery, spec);
+          const parsedCriteriaChips = buildNaturalLanguageSearchPreviewChips(naturalLanguageQuery);
+          const qFilter = query ? normalizeInventoryLookupQuery(query) : null;
+          const displayQuery = qFilter
+            ? `${naturalLanguageQuery} (${qFilter.cleanQuery})`
+            : naturalLanguageQuery;
+
+          const filterAndSort = (rawList, { dealershipName, targetWebsiteUrl, isExternalDealer }) => {
+            const deduped = [];
+            const seen = new Set();
+            for (const item of rawList || []) {
+              if (!item) continue;
+              const vin = String(item.vin || '').trim();
+              const stock = String(item.stockNumber || '').trim();
+              const key = (vin || stock || item.listingUrl || item.title || '').toUpperCase();
+              if (!key || seen.has(key)) continue;
+              seen.add(key);
+              if (qFilter) {
+                const mType = matchTypeForVehicleLookup({
+                  vin,
+                  stockNumber: stock,
+                  cleanAlnum: qFilter.cleanAlnum,
+                });
+                if (!mType) continue;
+              }
+              deduped.push(item);
+            }
+            const filtered = preFilterCandidates({ notes: naturalLanguageQuery }, deduped).filter(
+              (v) => doesVehicleMatchResidualKeywords(residualKeywords, v)
+            );
+            filtered.sort((a, b) => {
+              const ya = Number(a.year || 0);
+              const yb = Number(b.year || 0);
+              if (yb !== ya) return yb - ya;
+              const pa = typeof a.price === 'number' && a.price > 0 ? a.price : Number.MAX_SAFE_INTEGER;
+              const pb = typeof b.price === 'number' && b.price > 0 ? b.price : Number.MAX_SAFE_INTEGER;
+              return pa - pb;
+            });
+            return filtered.map((v, idx) =>
+              formatLookupVehicleMatch(v, {
+                dealershipName,
+                websiteUrl: targetWebsiteUrl,
+                isExternalDealer,
+                nowIso,
+                seq: idx + 1,
+              })
+            );
+          };
+
+          if (websiteUrl) {
+            const ext = await fetchThirdPartyDealershipInventory({
               rawWebsiteUrl: websiteUrl,
-            })
-          : await lookupPrestonVehicleByVinOrStock(query);
+              targets: [spec],
+            });
+            const vehicles = filterAndSort(ext.vehicles, {
+              dealershipName: ext.dealershipName,
+              targetWebsiteUrl: ext.websiteUrl,
+              isExternalDealer: true,
+            });
+            result = {
+              query: displayQuery,
+              queryType: 'natural_language',
+              naturalLanguageQuery,
+              parsedCriteriaChips,
+              isExternalDealer: true,
+              dealershipName: ext.dealershipName,
+              websiteUrl: ext.websiteUrl,
+              searchedAt: nowIso,
+              totalInventoryScanned: (ext.vehicles || []).length,
+              vehicles,
+              summary:
+                vehicles.length > 0
+                  ? `Found ${vehicles.length} matching vehicle${vehicles.length === 1 ? '' : 's'} for "${displayQuery}" at ${ext.dealershipName}.`
+                  : `No in-stock vehicles matching "${displayQuery}" were found at ${ext.dealershipName}.`,
+            };
+          } else {
+            let candidates = await searchPrestonInventory({ notes: naturalLanguageQuery });
+            let vehicles = filterAndSort(candidates, {
+              dealershipName: 'Preston Automotive Group',
+              targetWebsiteUrl: 'https://www.prestonmotor.com',
+              isExternalDealer: false,
+            });
+            let totalInventoryScanned = candidates.length;
+            if (vehicles.length === 0) {
+              const fullCatalog = await fetchEntirePrestonInventory();
+              totalInventoryScanned = fullCatalog.length;
+              vehicles = filterAndSort(fullCatalog, {
+                dealershipName: 'Preston Automotive Group',
+                targetWebsiteUrl: 'https://www.prestonmotor.com',
+                isExternalDealer: false,
+              });
+            }
+            result = {
+              query: displayQuery,
+              queryType: 'natural_language',
+              naturalLanguageQuery,
+              parsedCriteriaChips,
+              isExternalDealer: false,
+              dealershipName: 'Preston Automotive Group',
+              websiteUrl: 'https://www.prestonmotor.com',
+              searchedAt: nowIso,
+              totalInventoryScanned,
+              vehicles,
+              summary:
+                vehicles.length > 0
+                  ? `Found ${vehicles.length} matching vehicle${vehicles.length === 1 ? '' : 's'} for "${displayQuery}" in Preston Automotive Group inventory.`
+                  : `No in-stock vehicles matching "${displayQuery}" were found in Preston Automotive Group inventory.`,
+            };
+          }
+        } else {
+          result = websiteUrl
+            ? await lookupThirdPartyVehicleByVinOrStock({
+                rawQuery: query,
+                rawWebsiteUrl: websiteUrl,
+              })
+            : await lookupPrestonVehicleByVinOrStock(query);
+        }
         return sendJson(res, 200, { ok: true, result, ...result });
       } catch (err) {
         const code = Number(err.statusCode) || 500;
         return sendJson(res, code, {
-          error: err.message || 'Unable to search inventory by VIN or Stock Number.',
+          error: err.message || 'Unable to search inventory.',
         });
       }
     }
