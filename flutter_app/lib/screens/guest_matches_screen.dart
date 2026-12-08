@@ -688,6 +688,16 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     }).toList();
 
     switch (_sortBy) {
+      case 'date_found_desc':
+        filtered.sort(
+          (a, b) => _compareMatchesByDateFound(a, b, newestFirst: true),
+        );
+        break;
+      case 'date_found_asc':
+        filtered.sort(
+          (a, b) => _compareMatchesByDateFound(a, b, newestFirst: false),
+        );
+        break;
       case 'selected_first':
         filtered.sort((a, b) {
           if (a.isSelectedCandidate != b.isSelectedCandidate) {
@@ -718,6 +728,61 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
         });
     }
     return filtered;
+  }
+
+  static int? _parseFoundEpochMs(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    return DateTime.tryParse(trimmed)?.toUtc().millisecondsSinceEpoch;
+  }
+
+  static int _compareMatchesByDateFound(
+    VehicleMatch a,
+    VehicleMatch b, {
+    required bool newestFirst,
+  }) {
+    final aMs = _parseFoundEpochMs(a.foundAt);
+    final bMs = _parseFoundEpochMs(b.foundAt);
+    if (aMs != null && bMs != null) {
+      final cmp = newestFirst ? bMs.compareTo(aMs) : aMs.compareTo(bMs);
+      if (cmp != 0) return cmp;
+    } else if (aMs != null && bMs == null) {
+      return -1;
+    } else if (aMs == null && bMs != null) {
+      return 1;
+    } else if (a.foundAt.trim() != b.foundAt.trim()) {
+      if (a.foundAt.trim().isEmpty) return 1;
+      if (b.foundAt.trim().isEmpty) return -1;
+      final cmp = newestFirst
+          ? b.foundAt.compareTo(a.foundAt)
+          : a.foundAt.compareTo(b.foundAt);
+      if (cmp != 0) return cmp;
+    }
+    final scoreCmp = b.matchScore.compareTo(a.matchScore);
+    if (scoreCmp != 0) return scoreCmp;
+    final priceCmp =
+        (a.price ?? double.maxFinite).compareTo(b.price ?? double.maxFinite);
+    if (priceCmp != 0) return priceCmp;
+    return a.vin.compareTo(b.vin);
+  }
+
+  String _sortButtonLabel() {
+    switch (_sortBy) {
+      case 'date_found_desc':
+        return 'Sort: Date Found (Newest)';
+      case 'date_found_asc':
+        return 'Sort: Date Found (Oldest)';
+      case 'selected_first':
+        return 'Sort: Selected First';
+      case 'price_asc':
+        return 'Sort: Price ↑';
+      case 'price_desc':
+        return 'Sort: Price ↓';
+      case 'year_desc':
+        return 'Sort: Newest Year';
+      default:
+        return 'Sort';
+    }
   }
 
   Future<void> _openShareReadOnlyDialog({bool markedOnly = false}) async {
@@ -1048,6 +1113,38 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                 onSelected: (sel) =>
                     setState(() => _onlySelectedCandidates = sel),
               ),
+              FilterChip(
+                key: const ValueKey('quick_sort_date_found_chip'),
+                showCheckmark: false,
+                avatar: Icon(
+                  _sortBy == 'date_found_desc'
+                      ? Icons.arrow_downward_rounded
+                      : (_sortBy == 'date_found_asc'
+                          ? Icons.arrow_upward_rounded
+                          : Icons.schedule_rounded),
+                  size: 16,
+                ),
+                label: Text(
+                  _sortBy == 'date_found_desc'
+                      ? 'Date Found: Newest'
+                      : (_sortBy == 'date_found_asc'
+                          ? 'Date Found: Oldest'
+                          : 'Date Found'),
+                ),
+                selected: _sortBy == 'date_found_desc' ||
+                    _sortBy == 'date_found_asc',
+                onSelected: (_) {
+                  setState(() {
+                    if (_sortBy == 'date_found_desc') {
+                      _sortBy = 'date_found_asc';
+                    } else if (_sortBy == 'date_found_asc') {
+                      _sortBy = 'score';
+                    } else {
+                      _sortBy = 'date_found_desc';
+                    }
+                  });
+                },
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -1120,10 +1217,21 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
               ),
               const SizedBox(width: 10),
               PopupMenuButton<String>(
+                key: const ValueKey('guest_matches_sort_button'),
                 tooltip: 'Sort Matches',
                 initialValue: _sortBy,
                 onSelected: (v) => setState(() => _sortBy = v),
                 itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    key: ValueKey('sort_menu_date_found_desc'),
+                    value: 'date_found_desc',
+                    child: Text('Date Found: Newest First'),
+                  ),
+                  PopupMenuItem(
+                    key: ValueKey('sort_menu_date_found_asc'),
+                    value: 'date_found_asc',
+                    child: Text('Date Found: Oldest First'),
+                  ),
                   PopupMenuItem(
                     value: 'selected_first',
                     child: Text('Selected Candidates First'),
@@ -1151,7 +1259,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                       Icon(Icons.sort, size: 18, color: scheme.primary),
                       const SizedBox(width: 6),
                       Text(
-                        'Sort',
+                        _sortButtonLabel(),
                         style: textTheme.labelLarge?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),

@@ -604,7 +604,38 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
       return hay.contains(q);
     }).toList();
 
+    int compareByDateFound(
+      ReadOnlySharedVehicle a,
+      ReadOnlySharedVehicle b, {
+      required bool newestFirst,
+    }) {
+      final aMs = a.foundAt.trim().isNotEmpty
+          ? DateTime.tryParse(a.foundAt.trim())?.toUtc().millisecondsSinceEpoch
+          : null;
+      final bMs = b.foundAt.trim().isNotEmpty
+          ? DateTime.tryParse(b.foundAt.trim())?.toUtc().millisecondsSinceEpoch
+          : null;
+      if (aMs != null && bMs != null) {
+        final cmp = newestFirst ? bMs.compareTo(aMs) : aMs.compareTo(bMs);
+        if (cmp != 0) return cmp;
+      } else if (aMs != null && bMs == null) {
+        return -1;
+      } else if (aMs == null && bMs != null) {
+        return 1;
+      }
+      final scoreCmp = b.matchScore.compareTo(a.matchScore);
+      if (scoreCmp != 0) return scoreCmp;
+      return (a.price ?? double.maxFinite)
+          .compareTo(b.price ?? double.maxFinite);
+    }
+
     switch (_sortBy) {
+      case 'date_found_desc':
+        visible.sort((a, b) => compareByDateFound(a, b, newestFirst: true));
+        break;
+      case 'date_found_asc':
+        visible.sort((a, b) => compareByDateFound(a, b, newestFirst: false));
+        break;
       case 'price_asc':
         visible.sort(
           (a, b) => (a.price ?? double.maxFinite)
@@ -777,6 +808,18 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
               selected: _sortBy == 'score',
               onSelected: (_) => setState(() => _sortBy = 'score'),
               label: const Text('Best Match'),
+            ),
+            ChoiceChip(
+              key: const ValueKey('readonly_sort_date_found_desc'),
+              selected: _sortBy == 'date_found_desc',
+              onSelected: (_) => setState(() => _sortBy = 'date_found_desc'),
+              label: const Text('Date Found: Newest'),
+            ),
+            ChoiceChip(
+              key: const ValueKey('readonly_sort_date_found_asc'),
+              selected: _sortBy == 'date_found_asc',
+              onSelected: (_) => setState(() => _sortBy = 'date_found_asc'),
+              label: const Text('Date Found: Oldest'),
             ),
             ChoiceChip(
               selected: _sortBy == 'price_asc',
@@ -1113,6 +1156,13 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
                             style: textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
                               decoration: TextDecoration.lineThrough,
+                            ),
+                          ),
+                        if (v.foundAt.trim().isNotEmpty)
+                          Text(
+                            'Found ${_formatTimestamp(v.foundAt)}',
+                            style: textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
                             ),
                           ),
                       ],

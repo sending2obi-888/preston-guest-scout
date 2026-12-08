@@ -8840,6 +8840,204 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  testWidgets(
+      'GuestMatchesScreen and ReadOnlySharedListScreen sort Vehicle Matches by Date Found (Newest First and Oldest First)',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((_) async => null);
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    final persistedStore = jsonEncode({
+      'guests': [
+        {
+          'id': 'g-date-sort-1',
+          'name': 'Derek Hollows',
+          'condition': 'Any',
+          'make': 'Ford',
+          'model': 'F-150',
+          'createdAt': '2026-11-28T10:00:00Z',
+        },
+      ],
+      'matches': [
+        // Highest matchScore (98), found middle date (Dec 3)
+        {
+          'id': 'm-mid',
+          'guestId': 'g-date-sort-1',
+          'vin': '1FTFW1E50SFA20002',
+          'stockNumber': 'F20002',
+          'title': '2025 Ford F-150 Lariat MidDate',
+          'year': 2025,
+          'make': 'Ford',
+          'model': 'F-150',
+          'trim': 'Lariat',
+          'condition': 'New',
+          'price': 58900.0,
+          'location': 'Preston Ford',
+          'matchScore': 98,
+          'foundAt': '2026-12-03T14:00:00Z',
+          'lastSeenAt': '2026-12-08T14:00:00Z',
+        },
+        // Lower matchScore (91), found oldest date (Nov 29)
+        {
+          'id': 'm-oldest',
+          'guestId': 'g-date-sort-1',
+          'vin': '1FTFW1E50SFA10001',
+          'stockNumber': 'F10001',
+          'title': '2025 Ford F-150 XLT OldestDate',
+          'year': 2025,
+          'make': 'Ford',
+          'model': 'F-150',
+          'trim': 'XLT',
+          'condition': 'New',
+          'price': 49500.0,
+          'location': 'Preston Ford of Hurlock',
+          'matchScore': 91,
+          'foundAt': '2026-11-29T07:30:00Z',
+          'lastSeenAt': '2026-12-08T14:00:00Z',
+        },
+        // Lowest matchScore (87), found newest date (Dec 8)
+        {
+          'id': 'm-newest',
+          'guestId': 'g-date-sort-1',
+          'vin': '1FTFW1E50SFA30003',
+          'stockNumber': 'F30003',
+          'title': '2026 Ford F-150 STX NewestDate',
+          'year': 2026,
+          'make': 'Ford',
+          'model': 'F-150',
+          'trim': 'STX',
+          'condition': 'New',
+          'price': 46200.0,
+          'location': 'Preston Ford of Denton',
+          'matchScore': 87,
+          'foundAt': '2026-12-08T14:00:00Z',
+          'lastSeenAt': '2026-12-08T14:00:00Z',
+        },
+      ],
+      'settings': {'calendarPromptDismissed': true},
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 1600);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          guestId: 'g-date-sort-1',
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    double topY(String title) => tester.getTopLeft(find.text(title)).dy;
+
+    // Default sort is Best Match (score desc): MidDate (98) -> OldestDate (91) -> NewestDate (87)
+    expect(
+      topY('2025 Ford F-150 Lariat MidDate'),
+      lessThan(topY('2025 Ford F-150 XLT OldestDate')),
+    );
+    expect(
+      topY('2025 Ford F-150 XLT OldestDate'),
+      lessThan(topY('2026 Ford F-150 STX NewestDate')),
+    );
+
+    // 1. Tap quick "Date Found" chip -> sorts Date Found: Newest First (Dec 8 -> Dec 3 -> Nov 29)
+    final quickDateChip =
+        find.byKey(const ValueKey('quick_sort_date_found_chip'));
+    expect(quickDateChip, findsOneWidget);
+    await tester.tap(quickDateChip);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Date Found: Newest'), findsOneWidget);
+    expect(find.text('Sort: Date Found (Newest)'), findsOneWidget);
+    expect(
+      topY('2026 Ford F-150 STX NewestDate'),
+      lessThan(topY('2025 Ford F-150 Lariat MidDate')),
+    );
+    expect(
+      topY('2025 Ford F-150 Lariat MidDate'),
+      lessThan(topY('2025 Ford F-150 XLT OldestDate')),
+    );
+
+    // 2. Open Sort menu and pick "Date Found: Oldest First" (Nov 29 -> Dec 3 -> Dec 8)
+    final sortBtn = find.byKey(const ValueKey('guest_matches_sort_button'));
+    await tester.tap(sortBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('sort_menu_date_found_asc')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Date Found: Oldest'), findsOneWidget);
+    expect(find.text('Sort: Date Found (Oldest)'), findsOneWidget);
+    expect(
+      topY('2025 Ford F-150 XLT OldestDate'),
+      lessThan(topY('2025 Ford F-150 Lariat MidDate')),
+    );
+    expect(
+      topY('2025 Ford F-150 Lariat MidDate'),
+      lessThan(topY('2026 Ford F-150 STX NewestDate')),
+    );
+
+    // 3. Verify exported ?r=z2 read-only payload preserves foundAt and ReadOnlySharedListScreen sorts by Date Found
+    final pair = (await LocalScoutEngine.getAllGuestsWithMatches()).single;
+    final sharedPayload = ReadOnlyShareService.buildSingleGuestPayload(
+      guest: pair.guest,
+      matches: pair.matches,
+      includeContactInfo: false,
+      includeNotes: false,
+    );
+    final encodedUrl = ReadOnlyShareService.buildPublicReadOnlyUrl(sharedPayload);
+    final decodedPayload =
+        ReadOnlyShareService.decodeTokenToPayload(encodedUrl)!;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReadOnlySharedListScreen(
+          payload: decodedPayload,
+          isLocalPreview: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester
+        .tap(find.byKey(const ValueKey('readonly_sort_date_found_desc')));
+    await tester.pumpAndSettle();
+    expect(
+      topY('2026 Ford F-150 STX NewestDate'),
+      lessThan(topY('2025 Ford F-150 Lariat MidDate')),
+    );
+    expect(
+      topY('2025 Ford F-150 Lariat MidDate'),
+      lessThan(topY('2025 Ford F-150 XLT OldestDate')),
+    );
+
+    await tester
+        .tap(find.byKey(const ValueKey('readonly_sort_date_found_asc')));
+    await tester.pumpAndSettle();
+    expect(
+      topY('2025 Ford F-150 XLT OldestDate'),
+      lessThan(topY('2025 Ford F-150 Lariat MidDate')),
+    );
+
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
 
 

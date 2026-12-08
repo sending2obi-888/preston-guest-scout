@@ -133,6 +133,7 @@ class ReadOnlySharedVehicle {
   final String sourceWebsite;
   final int matchScore;
   final List<String> highlights;
+  final String foundAt;
 
   const ReadOnlySharedVehicle({
     required this.vin,
@@ -160,6 +161,7 @@ class ReadOnlySharedVehicle {
     this.sourceWebsite = '',
     this.matchScore = 85,
     this.highlights = const [],
+    this.foundAt = '',
   });
 
   static const String _prestonOrigin = 'https://www.prestonmotor.com';
@@ -200,6 +202,7 @@ class ReadOnlySharedVehicle {
       highlights: includePhotoAndHighlights
           ? m.allHighlights.take(3).toList()
           : const [],
+      foundAt: m.foundAt.trim(),
     );
   }
 
@@ -256,6 +259,7 @@ class ReadOnlySharedVehicle {
       sourceWebsite: sourceWebsite,
       matchScore: matchScore,
       highlights: highlights.isNotEmpty ? highlights : catHighlights,
+      foundAt: foundAt,
     );
   }
 
@@ -374,6 +378,7 @@ class ReadOnlySharedVehicle {
           ? pool.encodeStr(sourceWebsite)
           : null,
       pool.encodeStrList(highlights),
+      _encodeCompactTimestamp(foundAt),
     ]);
   }
 
@@ -424,6 +429,7 @@ class ReadOnlySharedVehicle {
       isThirdPartyCandidate: at(22) == 1 || at(22) == true,
       sourceWebsite: _decodePooledStr(at(23), pool),
       highlights: _decodePooledStrList(at(24), pool),
+      foundAt: _decodeCompactTimestamp(at(25)),
     );
   }
 
@@ -458,6 +464,7 @@ class ReadOnlySharedVehicle {
       if (sourceWebsite.isNotEmpty && isThirdPartyCandidate) 'sw': sourceWebsite,
       if (matchScore != 85) 'sc': matchScore,
       if (highlights.isNotEmpty) 'hl': highlights,
+      if (foundAt.isNotEmpty) 'fa': foundAt,
     };
   }
 
@@ -495,6 +502,7 @@ class ReadOnlySharedVehicle {
           .map((e) => e.toString().trim())
           .where((s) => s.isNotEmpty)
           .toList(),
+      foundAt: (m['fa']?.toString() ?? '').trim(),
     );
   }
 }
