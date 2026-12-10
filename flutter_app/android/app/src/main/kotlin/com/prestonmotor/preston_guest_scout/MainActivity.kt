@@ -974,6 +974,7 @@ class MainActivity : FlutterActivity() {
                     val vehicleTitle = call.argument<String>("vehicleTitle") ?: ""
                     val price = call.argument<Number>("price")?.toDouble()
                     val location = call.argument<String>("location") ?: ""
+                    val alertType = call.argument<String>("alertType") ?: "match_found"
                     val title = call.argument<String>("title") ?: ""
                     val body = call.argument<String>("body") ?: ""
                     val ok = MatchNotificationHelper.postMatchNotification(
@@ -986,6 +987,7 @@ class MainActivity : FlutterActivity() {
                         vehicleTitle = vehicleTitle,
                         price = price,
                         location = location,
+                        alertType = alertType,
                         fallbackTitle = title,
                         fallbackBody = body
                     )

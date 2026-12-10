@@ -413,14 +413,20 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
       exterior_color, interior_color, photo_url, listing_url,
       matched_features_json, all_highlights_json, agent_summary, match_score,
       found_at, search_slot, last_seen_at, target_id, target_label,
-      is_selected_candidate, selected_at, selected_updated_at
+      is_selected_candidate, selected_at, selected_updated_at,
+      is_on_recall_watch, recall_watch_added_at, recall_watch_updated_at,
+      recall_watch_status, recall_watch_summary, recall_watch_campaigns_json,
+      recall_watch_last_checked_at, recall_watch_fix_notified_at
     ) VALUES (
       @id, @guest_id, @vin, @stock_number, @title, @year, @make, @model, @trim, @condition,
       @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @engine,
       @exterior_color, @interior_color, @photo_url, @listing_url,
       @matched_features_json, @all_highlights_json, @agent_summary, @match_score,
       @found_at, @search_slot, @last_seen_at, @target_id, @target_label,
-      @is_selected_candidate, @selected_at, @selected_updated_at
+      @is_selected_candidate, @selected_at, @selected_updated_at,
+      @is_on_recall_watch, @recall_watch_added_at, @recall_watch_updated_at,
+      @recall_watch_status, @recall_watch_summary, @recall_watch_campaigns_json,
+      @recall_watch_last_checked_at, @recall_watch_fix_notified_at
     )
   `);
 
@@ -618,6 +624,20 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
           is_selected_candidate: m.isSelectedCandidate ? 1 : 0,
           selected_at: m.selectedAt ? String(m.selectedAt) : null,
           selected_updated_at: m.selectedUpdatedAt ? String(m.selectedUpdatedAt) : null,
+          is_on_recall_watch: m.isOnRecallWatch ? 1 : 0,
+          recall_watch_added_at: m.recallWatchAddedAt ? String(m.recallWatchAddedAt) : null,
+          recall_watch_updated_at: m.recallWatchUpdatedAt ? String(m.recallWatchUpdatedAt) : null,
+          recall_watch_status: String(m.recallWatchStatus || ''),
+          recall_watch_summary: String(m.recallWatchSummary || ''),
+          recall_watch_campaigns_json: JSON.stringify(
+            Array.isArray(m.recallWatchCampaigns) ? m.recallWatchCampaigns : []
+          ),
+          recall_watch_last_checked_at: m.recallWatchLastCheckedAt
+            ? String(m.recallWatchLastCheckedAt)
+            : null,
+          recall_watch_fix_notified_at: m.recallWatchFixNotifiedAt
+            ? String(m.recallWatchFixNotifiedAt)
+            : null,
         });
       }
     }

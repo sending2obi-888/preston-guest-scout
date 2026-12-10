@@ -117,6 +117,7 @@ object MatchNotificationHelper {
         vehicleTitle: String = "",
         price: Double? = null,
         location: String = "",
+        alertType: String = "match_found",
         fallbackTitle: String = "",
         fallbackBody: String = ""
     ): Boolean {
@@ -129,12 +130,16 @@ object MatchNotificationHelper {
             return false
         }
 
+        val isRecallFix = alertType == "recall_fix_available" ||
+            fallbackTitle.contains("Recall Fix", ignoreCase = true)
         val cleanGuest = guestName.trim().ifEmpty { "Guest" }
         val cleanModel = vehicleModel.trim().ifEmpty {
             vehicleTitle.trim().ifEmpty { "Vehicle" }
         }
         val resolvedTitle = if (fallbackTitle.isNotBlank()) {
             fallbackTitle.trim()
+        } else if (isRecallFix) {
+            "$cleanGuest - Recall Fix Available - $cleanModel"
         } else {
             "$cleanGuest - Match Found - $cleanModel"
         }
@@ -149,7 +154,15 @@ object MatchNotificationHelper {
         if (priceLabel.isNotEmpty()) metaParts.add(priceLabel)
         if (cleanLocation.isNotEmpty()) metaParts.add(cleanLocation)
 
-        val collapsedSummary = if (guestName.isNotBlank() && vehicleModel.isNotBlank()) {
+        val collapsedSummary = if (isRecallFix) {
+            if (fallbackBody.isNotBlank()) {
+                fallbackBody.trim()
+            } else if (metaParts.isNotEmpty()) {
+                "Recall fix available for $cleanModel • Call $cleanGuest • ${metaParts.joinToString(" • ")}"
+            } else {
+                "Recall fix available for $cleanModel — call $cleanGuest!"
+            }
+        } else if (guestName.isNotBlank() && vehicleModel.isNotBlank()) {
             if (metaParts.isNotEmpty()) {
                 "New $cleanModel found for $cleanGuest • ${metaParts.joinToString(" • ")}"
             } else {
@@ -170,10 +183,25 @@ object MatchNotificationHelper {
         } else {
             cleanModel
         }
-        expandedLines.add("Vehicle Found: $fullVehicleDesc")
+        if (isRecallFix) {
+            expandedLines.add("Watched Vehicle: $fullVehicleDesc")
+            if (fallbackBody.isNotBlank()) {
+                expandedLines.add("Recall Watch: ${fallbackBody.trim()}")
+            } else {
+                expandedLines.add("Recall Watch: Manufacturer recall fix is now available!")
+            }
+        } else {
+            expandedLines.add("Vehicle Found: $fullVehicleDesc")
+        }
         if (priceLabel.isNotEmpty()) expandedLines.add("Price: $priceLabel")
         if (cleanLocation.isNotEmpty()) expandedLines.add("Dealership: $cleanLocation")
-        expandedLines.add("Tap to open $cleanGuest's matched vehicles.")
+        expandedLines.add(
+            if (isRecallFix) {
+                "Call appointment added to your calendar — tap to view $cleanGuest's vehicle."
+            } else {
+                "Tap to open $cleanGuest's matched vehicles."
+            }
+        )
         val expandedBody = expandedLines.joinToString("\n")
 
         val openGuestIntent = Intent(context, MainActivity::class.java).apply {

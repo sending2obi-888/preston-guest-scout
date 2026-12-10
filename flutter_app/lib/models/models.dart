@@ -560,6 +560,14 @@ class VehicleMatch {
   final bool isSelectedCandidate;
   final String? selectedAt;
   final String? selectedUpdatedAt;
+  final bool isOnRecallWatch;
+  final String? recallWatchAddedAt;
+  final String? recallWatchUpdatedAt;
+  final String recallWatchStatus;
+  final String recallWatchSummary;
+  final List<String> recallWatchCampaigns;
+  final String? recallWatchLastCheckedAt;
+  final String? recallWatchFixNotifiedAt;
   final bool isThirdPartyCandidate;
   final String sourceWebsite;
 
@@ -602,6 +610,14 @@ class VehicleMatch {
     this.isSelectedCandidate = false,
     this.selectedAt,
     this.selectedUpdatedAt,
+    this.isOnRecallWatch = false,
+    this.recallWatchAddedAt,
+    this.recallWatchUpdatedAt,
+    this.recallWatchStatus = '',
+    this.recallWatchSummary = '',
+    this.recallWatchCampaigns = const [],
+    this.recallWatchLastCheckedAt,
+    this.recallWatchFixNotifiedAt,
     this.isThirdPartyCandidate = false,
     this.sourceWebsite = '',
   });
@@ -621,6 +637,15 @@ class VehicleMatch {
     String? selectedAt,
     bool clearSelectedAt = false,
     String? selectedUpdatedAt,
+    bool? isOnRecallWatch,
+    String? recallWatchAddedAt,
+    String? recallWatchUpdatedAt,
+    String? recallWatchStatus,
+    String? recallWatchSummary,
+    List<String>? recallWatchCampaigns,
+    String? recallWatchLastCheckedAt,
+    String? recallWatchFixNotifiedAt,
+    bool clearRecallWatch = false,
     bool? isThirdPartyCandidate,
     String? sourceWebsite,
   }) {
@@ -663,6 +688,28 @@ class VehicleMatch {
       isSelectedCandidate: isSelectedCandidate ?? this.isSelectedCandidate,
       selectedAt: clearSelectedAt ? null : (selectedAt ?? this.selectedAt),
       selectedUpdatedAt: selectedUpdatedAt ?? this.selectedUpdatedAt,
+      isOnRecallWatch:
+          clearRecallWatch ? false : (isOnRecallWatch ?? this.isOnRecallWatch),
+      recallWatchAddedAt: clearRecallWatch
+          ? null
+          : (recallWatchAddedAt ?? this.recallWatchAddedAt),
+      recallWatchUpdatedAt:
+          recallWatchUpdatedAt ?? this.recallWatchUpdatedAt,
+      recallWatchStatus: clearRecallWatch
+          ? ''
+          : (recallWatchStatus ?? this.recallWatchStatus),
+      recallWatchSummary: clearRecallWatch
+          ? ''
+          : (recallWatchSummary ?? this.recallWatchSummary),
+      recallWatchCampaigns: clearRecallWatch
+          ? const []
+          : (recallWatchCampaigns ?? this.recallWatchCampaigns),
+      recallWatchLastCheckedAt: clearRecallWatch
+          ? null
+          : (recallWatchLastCheckedAt ?? this.recallWatchLastCheckedAt),
+      recallWatchFixNotifiedAt: clearRecallWatch
+          ? null
+          : (recallWatchFixNotifiedAt ?? this.recallWatchFixNotifiedAt),
       isThirdPartyCandidate:
           isThirdPartyCandidate ?? this.isThirdPartyCandidate,
       sourceWebsite: sourceWebsite ?? this.sourceWebsite,
@@ -672,6 +719,12 @@ class VehicleMatch {
   factory VehicleMatch.fromJson(Map<String, dynamic> json) {
     final rawSelAt = json['selectedAt']?.toString().trim() ?? '';
     final rawSelUpd = json['selectedUpdatedAt']?.toString().trim() ?? '';
+    final rawRwAdded = json['recallWatchAddedAt']?.toString().trim() ?? '';
+    final rawRwUpd = json['recallWatchUpdatedAt']?.toString().trim() ?? '';
+    final rawRwChecked =
+        json['recallWatchLastCheckedAt']?.toString().trim() ?? '';
+    final rawRwNotified =
+        json['recallWatchFixNotifiedAt']?.toString().trim() ?? '';
     final rawSourceWeb = json['sourceWebsite']?.toString().trim() ?? '';
     final rawMake = json['make']?.toString() ?? '';
     final rawModel = json['model']?.toString() ?? '';
@@ -741,6 +794,19 @@ class VehicleMatch {
           json['isSelectedCandidate'] == 1,
       selectedAt: rawSelAt.isEmpty ? null : rawSelAt,
       selectedUpdatedAt: rawSelUpd.isEmpty ? null : rawSelUpd,
+      isOnRecallWatch:
+          json['isOnRecallWatch'] == true || json['isOnRecallWatch'] == 1,
+      recallWatchAddedAt: rawRwAdded.isEmpty ? null : rawRwAdded,
+      recallWatchUpdatedAt: rawRwUpd.isEmpty ? null : rawRwUpd,
+      recallWatchStatus: json['recallWatchStatus']?.toString().trim() ?? '',
+      recallWatchSummary: json['recallWatchSummary']?.toString().trim() ?? '',
+      recallWatchCampaigns: (json['recallWatchCampaigns'] as List<dynamic>?)
+              ?.map((e) => e.toString().trim())
+              .where((s) => s.isNotEmpty)
+              .toList() ??
+          const [],
+      recallWatchLastCheckedAt: rawRwChecked.isEmpty ? null : rawRwChecked,
+      recallWatchFixNotifiedAt: rawRwNotified.isEmpty ? null : rawRwNotified,
       isThirdPartyCandidate: json['isThirdPartyCandidate'] == true ||
           json['isThirdPartyCandidate'] == 1 ||
           rawSourceWeb.isNotEmpty,
@@ -787,6 +853,19 @@ class VehicleMatch {
         'isSelectedCandidate': isSelectedCandidate,
         'selectedAt': selectedAt,
         'selectedUpdatedAt': selectedUpdatedAt,
+        'isOnRecallWatch': isOnRecallWatch,
+        if (recallWatchAddedAt != null) 'recallWatchAddedAt': recallWatchAddedAt,
+        if (recallWatchUpdatedAt != null)
+          'recallWatchUpdatedAt': recallWatchUpdatedAt,
+        if (recallWatchStatus.isNotEmpty) 'recallWatchStatus': recallWatchStatus,
+        if (recallWatchSummary.isNotEmpty)
+          'recallWatchSummary': recallWatchSummary,
+        if (recallWatchCampaigns.isNotEmpty)
+          'recallWatchCampaigns': recallWatchCampaigns,
+        if (recallWatchLastCheckedAt != null)
+          'recallWatchLastCheckedAt': recallWatchLastCheckedAt,
+        if (recallWatchFixNotifiedAt != null)
+          'recallWatchFixNotifiedAt': recallWatchFixNotifiedAt,
         if (isThirdPartyCandidate) 'isThirdPartyCandidate': true,
         if (sourceWebsite.isNotEmpty) 'sourceWebsite': sourceWebsite,
       };
@@ -868,6 +947,8 @@ class MatchAlertNotification {
   final String vehicleModel;
   final String vehicleTitle;
   final String message;
+  final String alertType;
+  final String subtitle;
   final String location;
   final double? price;
   final String createdAt;
@@ -882,11 +963,15 @@ class MatchAlertNotification {
     required this.vehicleModel,
     this.vehicleTitle = '',
     required this.message,
+    this.alertType = 'match_found',
+    this.subtitle = '',
     this.location = '',
     this.price,
     required this.createdAt,
     this.read = false,
   });
+
+  bool get isRecallFixAlert => alertType == 'recall_fix_available';
 
   /// Extracts a clean model label (e.g., "Ford F-250", "Lincoln Nautilus", "Ford Mustang")
   /// for the OS notification text: `"Client Name - Match Found - <Model>"`.
@@ -943,10 +1028,31 @@ class MatchAlertNotification {
     return '$cleanClient - Match Found - $modelLabel';
   }
 
+  /// Formats the Recall Watch fix-available notification string:
+  /// `"Client Name - Recall Fix Available - <Model of vehicle>"`
+  static String formatRecallFixMessage({
+    required String clientName,
+    String make = '',
+    String model = '',
+    String title = '',
+  }) {
+    final cleanClient =
+        clientName.trim().isNotEmpty ? clientName.trim() : 'Client';
+    final modelLabel = extractVehicleModelLabel(
+      make: make,
+      model: model,
+      title: title,
+    );
+    return '$cleanClient - Recall Fix Available - $modelLabel';
+  }
+
   factory MatchAlertNotification.fromJson(Map<String, dynamic> json) {
     final gName = json['guestName']?.toString() ?? 'Client';
     final vModel = json['vehicleModel']?.toString() ?? 'Vehicle';
     final rawMsg = (json['message']?.toString() ?? '').trim();
+    final rawType = (json['alertType']?.toString() ?? '').trim();
+    final inferredRecall = rawType == 'recall_fix_available' ||
+        rawMsg.toLowerCase().contains('recall fix');
     return MatchAlertNotification(
       id: json['id']?.toString() ?? '',
       guestId: json['guestId']?.toString() ?? '',
@@ -957,7 +1063,13 @@ class MatchAlertNotification {
       vehicleTitle: json['vehicleTitle']?.toString() ?? '',
       message: rawMsg.isNotEmpty
           ? rawMsg
-          : '$gName - Match Found - $vModel',
+          : (inferredRecall
+              ? '$gName - Recall Fix Available - $vModel'
+              : '$gName - Match Found - $vModel'),
+      alertType: inferredRecall
+          ? 'recall_fix_available'
+          : (rawType.isNotEmpty ? rawType : 'match_found'),
+      subtitle: json['subtitle']?.toString().trim() ?? '',
       location: json['location']?.toString() ?? '',
       price: (json['price'] as num?)?.toDouble(),
       createdAt: json['createdAt']?.toString() ?? '',
@@ -974,6 +1086,8 @@ class MatchAlertNotification {
         'vehicleModel': vehicleModel,
         'vehicleTitle': vehicleTitle,
         'message': message,
+        'alertType': alertType,
+        if (subtitle.isNotEmpty) 'subtitle': subtitle,
         'location': location,
         'price': price,
         'createdAt': createdAt,
@@ -990,6 +1104,8 @@ class MatchAlertNotification {
       vehicleModel: vehicleModel,
       vehicleTitle: vehicleTitle,
       message: message,
+      alertType: alertType,
+      subtitle: subtitle,
       location: location,
       price: price,
       createdAt: createdAt,
@@ -1097,6 +1213,72 @@ class CalendarCallEvent {
       return 'Call $cleanName — ${matchedVehicles.length} Vehicle Matches Found ($primaryModel)';
     }
     return 'Call $cleanName — Match Found: $primaryModel';
+  }
+
+  static String buildRecallFixCallTitle({
+    required String clientName,
+    String make = '',
+    String model = '',
+    String title = '',
+  }) {
+    final cleanName =
+        clientName.trim().isNotEmpty ? clientName.trim() : 'Client';
+    final primaryModel = MatchAlertNotification.extractVehicleModelLabel(
+      make: make,
+      model: model,
+      title: title,
+    );
+    return 'Call $cleanName — Recall Fix Available: $primaryModel';
+  }
+
+  static String buildRecallFixCallDescription({
+    required GuestProfile guest,
+    required Map<String, dynamic> vehicle,
+    List<NhtsaRecallCampaign> recallCampaigns = const [],
+    String recallSummary = '',
+  }) {
+    final p = (vehicle['price'] as num?)?.toDouble();
+    final priceStr =
+        p != null && p > 0 ? '\$${p.toStringAsFixed(0)}' : 'Call for Price';
+    final loc = (vehicle['location']?.toString() ?? '').trim().isNotEmpty
+        ? vehicle['location'].toString().trim()
+        : 'Preston Automotive Group';
+    final titleStr = (vehicle['title']?.toString() ?? '').trim().isNotEmpty
+        ? vehicle['title'].toString().trim()
+        : MatchAlertNotification.extractVehicleModelLabel(
+            make: vehicle['make']?.toString() ?? '',
+            model: vehicle['model']?.toString() ?? '',
+          );
+    final vinStr = (vehicle['vin']?.toString() ?? '').trim();
+    final stockStr = (vehicle['stockNumber']?.toString() ?? '').trim();
+    final urlStr = (vehicle['listingUrl']?.toString() ?? '').trim();
+
+    final lines = <String>[
+      'Recall Fix follow-up call scheduled automatically by Preston Motor Guest Scout (Recall Watch).',
+      '',
+      'Client: ${guest.name}',
+      if (guest.phone.trim().isNotEmpty) 'Phone: ${guest.phone.trim()}',
+      if (guest.email.trim().isNotEmpty) 'Email: ${guest.email.trim()}',
+      if (guest.latestClientNote != null)
+        'Latest Client Note: ${guest.latestClientNote!.text}',
+      '',
+      'Watched Vehicle Now Ready for Recall Fix / Delivery:',
+      '• $titleStr — $priceStr at $loc',
+      if (vinStr.isNotEmpty) '  VIN: $vinStr',
+      if (stockStr.isNotEmpty) '  Stock #: $stockStr',
+      if (urlStr.isNotEmpty) '  $urlStr',
+      if (recallSummary.trim().isNotEmpty) ...[
+        '',
+        'Recall Watch Update: ${recallSummary.trim()}',
+      ],
+      if (recallCampaigns.isNotEmpty) ...[
+        '',
+        'Recall Campaign Details:',
+        for (final c in recallCampaigns.take(5))
+          '• NHTSA #${c.campaignNumber}${c.oemRecallNumber.isNotEmpty ? ' (OEM #${c.oemRecallNumber})' : ''} — ${c.component}${c.remedy.trim().isNotEmpty ? '\n  Remedy: ${c.remedy.trim()}' : ''}',
+      ],
+    ];
+    return lines.join('\n');
   }
 
   static String buildCallDescription({

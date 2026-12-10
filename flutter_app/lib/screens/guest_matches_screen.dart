@@ -3,8 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/calendar_service.dart';
 import '../services/google_drive_sync_service.dart';
 import '../services/local_engine.dart';
+import '../services/match_notification_service.dart';
 import '../services/natural_language_parser.dart';
 import '../widgets/add_vehicle_criteria_dialog.dart';
 import '../widgets/copyable_identifier_badge.dart';
@@ -45,6 +47,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
   String _selectedLocation = _allLocationsFilter;
   bool _onlySelectedCandidates = false;
   final Set<String> _togglingCandidateVins = {};
+  final Set<String> _togglingRecallWatchVins = {};
   String _sortBy = 'score';
   String _searchQuery = '';
   final TextEditingController _searchCtrl = TextEditingController();
@@ -142,6 +145,21 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     } catch (_) {}
   }
 
+  Future<void> _evaluateRecallWatchesOnOpen() async {
+    if (!mounted) return;
+    try {
+      final triggered = await ApiService.evaluateRecallWatches(
+        guestId: widget.guestId,
+        force: true,
+      );
+      if (!mounted) return;
+      await _reloadSilently();
+      if (triggered > 0) {
+        widget.onDataChanged();
+      }
+    } catch (_) {}
+  }
+
   Future<void> _loadData() async {
     setState(() {
       _loading = true;
@@ -160,6 +178,11 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
       });
       if (qualified.isNotEmpty) {
         unawaited(_verifyLiveWebsiteMatchesOnOpen());
+        if (qualified.any(
+          (m) => m.isOnRecallWatch && (m.recallWatchFixNotifiedAt ?? '').isEmpty,
+        )) {
+          unawaited(_evaluateRecallWatchesOnOpen());
+        }
       }
     } catch (e) {
       if (!mounted) return;
@@ -553,6 +576,80 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
     } finally {
       if (mounted) {
         setState(() => _togglingCandidateVins.remove(key));
+      }
+    }
+  }
+
+  Future<void> _toggleRecallWatch(VehicleMatch match) async {
+    final g = _guest;
+    if (g == null) return;
+    final key = match.vin.isNotEmpty ? match.vin : match.id;
+    if (_togglingRecallWatchVins.contains(key)) return;
+
+    final nextWatch = !match.isOnRecallWatch;
+    if (nextWatch) {
+      if (!MatchNotificationService.instance.permissionGranted) {
+        unawaited(MatchNotificationService.instance.requestPermission());
+      }
+      if (!CalendarService.instance.permissionGranted) {
+        unawaited(CalendarService.instance.requestCalendarPermission());
+      }
+    }
+
+    setState(() {
+      _togglingRecallWatchVins.add(key);
+    });
+
+    try {
+      final res = await ApiService.setMatchRecallWatch(
+        guestId: g.id,
+        vin: key,
+        watch: nextWatch,
+      );
+      widget.onDataChanged();
+      if (!mounted) return;
+      final qualified =
+          LocalScoutEngine.filterMatchesForGuest(res.guest, res.matches);
+      setState(() {
+        _guest = res.guest;
+        _matches = qualified;
+        _reconcileActiveFilters(res.guest, qualified);
+      });
+
+      final updatedMatch = res.match;
+      String snackText;
+      if (!nextWatch) {
+        snackText = 'Removed ${match.title} from Recall Watch.';
+      } else if (updatedMatch.recallWatchStatus == 'fix_available' ||
+          res.fixTriggered) {
+        snackText =
+            'Recall fix is available for ${updatedMatch.title}! Sent notification & added an appointment to call ${g.name} to your calendar.';
+      } else if (updatedMatch.recallWatchStatus == 'watching_waiting_for_fix') {
+        snackText =
+            'Placed ${updatedMatch.title} on Recall Watch — active recall awaits a fix. You will get a notification & calendar appointment to call ${g.name} once a fix is available.';
+      } else if (updatedMatch.recallWatchStatus == 'no_active_recall') {
+        snackText =
+            'Placed ${updatedMatch.title} on Recall Watch — 0 active recalls currently open on VIN ${updatedMatch.vin}. Monitoring NHTSA recalls.';
+      } else {
+        snackText =
+            'Placed ${updatedMatch.title} on Recall Watch — monitoring NHTSA recall status for ${g.name}.';
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 4),
+          content: Text(snackText),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final errMsg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update Recall Watch: $errMsg')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _togglingRecallWatchVins.remove(key));
       }
     }
   }
@@ -2475,6 +2572,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
         : (targets.isNotEmpty ? targets.first.label : '');
     final candidateKey = match.vin.isNotEmpty ? match.vin : match.id;
     final isToggling = _togglingCandidateVins.contains(candidateKey);
+    final isTogglingRecall = _togglingRecallWatchVins.contains(candidateKey);
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -2529,6 +2627,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (match.isSelectedCandidate ||
+                      match.isOnRecallWatch ||
                       match.isThirdPartyCandidate ||
                       (showTargetBadge && resolvedTargetLabel.isNotEmpty)) ...[
                     Wrap(
@@ -2566,6 +2665,13 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                                 ),
                               ],
                             ),
+                          ),
+                        if (match.isOnRecallWatch)
+                          _buildRecallWatchBadge(
+                            match: match,
+                            candidateKey: candidateKey,
+                            textTheme: textTheme,
+                            scheme: scheme,
                           ),
                         if (match.isThirdPartyCandidate)
                           Container(
@@ -2767,6 +2873,16 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                         ),
                     ],
                   ),
+                  if (match.isOnRecallWatch &&
+                      match.recallWatchSummary.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    _buildRecallWatchSummaryStrip(
+                      match: match,
+                      candidateKey: candidateKey,
+                      textTheme: textTheme,
+                      scheme: scheme,
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 12,
@@ -2774,44 +2890,57 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      match.isSelectedCandidate
-                          ? FilledButton.tonalIcon(
-                              key: ValueKey(
-                                'toggle_selected_candidate_$candidateKey',
-                              ),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          match.isSelectedCandidate
+                              ? FilledButton.tonalIcon(
+                                  key: ValueKey(
+                                    'toggle_selected_candidate_$candidateKey',
+                                  ),
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                  ),
+                                  onPressed: isToggling
+                                      ? null
+                                      : () => _toggleSelectedCandidate(match),
+                                  icon:
+                                      const Icon(Icons.star_rounded, size: 17),
+                                  label: const Text('Selected Candidate'),
+                                )
+                              : OutlinedButton.icon(
+                                  key: ValueKey(
+                                    'toggle_selected_candidate_$candidateKey',
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                  ),
+                                  onPressed: isToggling
+                                      ? null
+                                      : () => _toggleSelectedCandidate(match),
+                                  icon: const Icon(
+                                    Icons.star_border_rounded,
+                                    size: 17,
+                                  ),
+                                  label: const Text('Select Candidate'),
                                 ),
-                              ),
-                              onPressed: isToggling
-                                  ? null
-                                  : () => _toggleSelectedCandidate(match),
-                              icon: const Icon(Icons.star_rounded, size: 17),
-                              label: const Text('Selected Candidate'),
-                            )
-                          : OutlinedButton.icon(
-                              key: ValueKey(
-                                'toggle_selected_candidate_$candidateKey',
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
-                              ),
-                              onPressed: isToggling
-                                  ? null
-                                  : () => _toggleSelectedCandidate(match),
-                              icon: const Icon(
-                                Icons.star_border_rounded,
-                                size: 17,
-                              ),
-                              label: const Text('Select Candidate'),
-                            ),
+                          _buildRecallWatchButton(
+                            match: match,
+                            candidateKey: candidateKey,
+                            isTogglingRecall: isTogglingRecall,
+                          ),
+                        ],
+                      ),
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -2854,6 +2983,189 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildRecallWatchBadge({
+    required VehicleMatch match,
+    required String candidateKey,
+    required TextTheme textTheme,
+    required ColorScheme scheme,
+  }) {
+    final Color bg;
+    final Color border;
+    final Color fg;
+    final IconData icon;
+    final String label;
+
+    switch (match.recallWatchStatus) {
+      case 'fix_available':
+        bg = const Color(0xFFC4EED0);
+        border = const Color(0xFF1E8E3E);
+        fg = const Color(0xFF0F5223);
+        icon = Icons.verified_rounded;
+        label = 'RECALL FIX AVAILABLE • CALL SCHEDULED';
+        break;
+      case 'watching_waiting_for_fix':
+        bg = const Color(0xFFFFE8CC);
+        border = const Color(0xFFE67700);
+        fg = const Color(0xFF7C3A00);
+        icon = Icons.notifications_active_rounded;
+        label = 'ON RECALL WATCH • WAITING FOR FIX';
+        break;
+      case 'no_active_recall':
+        bg = const Color(0xFFE0F2FE);
+        border = const Color(0xFF0284C7);
+        fg = const Color(0xFF075985);
+        icon = Icons.shield_rounded;
+        label = 'ON RECALL WATCH • NO ACTIVE RECALL';
+        break;
+      default:
+        bg = scheme.secondaryContainer;
+        border = scheme.outlineVariant;
+        fg = scheme.onSecondaryContainer;
+        icon = Icons.health_and_safety_outlined;
+        label = 'ON RECALL WATCH';
+        break;
+    }
+
+    return Container(
+      key: ValueKey('recall_watch_badge_$candidateKey'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: fg),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: textTheme.labelSmall?.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecallWatchSummaryStrip({
+    required VehicleMatch match,
+    required String candidateKey,
+    required TextTheme textTheme,
+    required ColorScheme scheme,
+  }) {
+    final isFix = match.recallWatchStatus == 'fix_available';
+    final isWaiting = match.recallWatchStatus == 'watching_waiting_for_fix';
+    final bg = isFix
+        ? const Color(0xFFE6F4EA)
+        : (isWaiting
+            ? const Color(0xFFFFF4E5)
+            : scheme.surfaceContainerHighest.withValues(alpha: 0.65));
+    final fg = isFix
+        ? const Color(0xFF0F5223)
+        : (isWaiting ? const Color(0xFF7C3A00) : scheme.onSurfaceVariant);
+
+    return Container(
+      key: ValueKey('recall_watch_summary_$candidateKey'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isFix
+                ? Icons.event_available_rounded
+                : (isWaiting
+                    ? Icons.watch_later_outlined
+                    : Icons.health_and_safety_outlined),
+            size: 15,
+            color: fg,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              match.recallWatchSummary.trim(),
+              style: textTheme.bodySmall?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecallWatchButton({
+    required VehicleMatch match,
+    required String candidateKey,
+    required bool isTogglingRecall,
+  }) {
+    final buttonKey = ValueKey('toggle_recall_watch_$candidateKey');
+
+    if (isTogglingRecall) {
+      return OutlinedButton.icon(
+        key: buttonKey,
+        style: OutlinedButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        ),
+        onPressed: null,
+        icon: const SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        label: const Text('Checking Recall...'),
+      );
+    }
+
+    if (!match.isOnRecallWatch) {
+      return OutlinedButton.icon(
+        key: buttonKey,
+        style: OutlinedButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        ),
+        onPressed: () => _toggleRecallWatch(match),
+        icon: const Icon(Icons.health_and_safety_outlined, size: 17),
+        label: const Text('Recall Watch'),
+      );
+    }
+
+    final isFix = match.recallWatchStatus == 'fix_available';
+    final isWaiting = match.recallWatchStatus == 'watching_waiting_for_fix';
+
+    return FilledButton.tonalIcon(
+      key: buttonKey,
+      style: FilledButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        backgroundColor: isFix
+            ? const Color(0xFFC4EED0)
+            : (isWaiting ? const Color(0xFFFFE8CC) : null),
+        foregroundColor: isFix
+            ? const Color(0xFF0F5223)
+            : (isWaiting ? const Color(0xFF7C3A00) : null),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      ),
+      onPressed: () => _toggleRecallWatch(match),
+      icon: Icon(
+        isFix
+            ? Icons.verified_rounded
+            : (isWaiting
+                ? Icons.notifications_active_rounded
+                : Icons.shield_rounded),
+        size: 17,
+      ),
+      label: Text(isFix ? 'Recall Watch • Fix Ready' : 'On Recall Watch'),
     );
   }
 }

@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/calendar_service.dart';
+import '../services/match_notification_service.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/edit_client_contact_dialog.dart';
 import 'vin_recall_screen.dart';
@@ -28,6 +31,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
   late VehicleMatch _match;
   late GuestProfile _guest;
   bool _togglingCandidate = false;
+  bool _togglingRecallWatch = false;
 
   @override
   void initState() {
@@ -116,6 +120,59 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
       );
     } finally {
       if (mounted) setState(() => _togglingCandidate = false);
+    }
+  }
+
+  Future<void> _toggleRecallWatch() async {
+    if (_togglingRecallWatch) return;
+    final nextWatch = !_match.isOnRecallWatch;
+    if (nextWatch) {
+      if (!MatchNotificationService.instance.permissionGranted) {
+        unawaited(MatchNotificationService.instance.requestPermission());
+      }
+      if (!CalendarService.instance.permissionGranted) {
+        unawaited(CalendarService.instance.requestCalendarPermission());
+      }
+    }
+
+    setState(() => _togglingRecallWatch = true);
+    try {
+      final res = await ApiService.setMatchRecallWatch(
+        guestId: _guest.id,
+        vin: _match.vin.isNotEmpty ? _match.vin : _match.id,
+        watch: nextWatch,
+      );
+      widget.onDataChanged?.call();
+      if (!mounted) return;
+      setState(() {
+        _guest = res.guest;
+        _match = res.match;
+      });
+      String snackText;
+      if (!nextWatch) {
+        snackText = 'Removed ${_match.title} from Recall Watch.';
+      } else if (_match.recallWatchStatus == 'fix_available' ||
+          res.fixTriggered) {
+        snackText =
+            'Recall fix is available for ${_match.title}! Sent notification & added an appointment to call ${_guest.name} to your calendar.';
+      } else if (_match.recallWatchStatus == 'watching_waiting_for_fix') {
+        snackText =
+            'Placed ${_match.title} on Recall Watch — active recall awaits a fix. You will get a notification & calendar appointment to call ${_guest.name} once a fix is available.';
+      } else {
+        snackText =
+            'Placed ${_match.title} on Recall Watch — monitoring NHTSA recalls for ${_guest.name}.';
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(duration: const Duration(seconds: 4), content: Text(snackText)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final errMsg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update Recall Watch: $errMsg')),
+      );
+    } finally {
+      if (mounted) setState(() => _togglingRecallWatch = false);
     }
   }
 
@@ -284,6 +341,78 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
                                           'SELECTED CANDIDATE',
                                           style: textTheme.labelSmall?.copyWith(
                                             color: const Color(0xFF7A5200),
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (_match.isOnRecallWatch)
+                                  Container(
+                                    key: const ValueKey(
+                                      'detail_recall_watch_badge',
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: _match.recallWatchStatus ==
+                                              'fix_available'
+                                          ? const Color(0xFFC4EED0)
+                                          : (_match.recallWatchStatus ==
+                                                  'watching_waiting_for_fix'
+                                              ? const Color(0xFFFFE8CC)
+                                              : const Color(0xFFE0F2FE)),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: _match.recallWatchStatus ==
+                                                'fix_available'
+                                            ? const Color(0xFF1E8E3E)
+                                            : (_match.recallWatchStatus ==
+                                                    'watching_waiting_for_fix'
+                                                ? const Color(0xFFE67700)
+                                                : const Color(0xFF0284C7)),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          _match.recallWatchStatus ==
+                                                  'fix_available'
+                                              ? Icons.verified_rounded
+                                              : (_match.recallWatchStatus ==
+                                                      'watching_waiting_for_fix'
+                                                  ? Icons
+                                                      .notifications_active_rounded
+                                                  : Icons.shield_rounded),
+                                          size: 14,
+                                          color: _match.recallWatchStatus ==
+                                                  'fix_available'
+                                              ? const Color(0xFF0F5223)
+                                              : (_match.recallWatchStatus ==
+                                                      'watching_waiting_for_fix'
+                                                  ? const Color(0xFF7C3A00)
+                                                  : const Color(0xFF075985)),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          _match.recallWatchStatus ==
+                                                  'fix_available'
+                                              ? 'RECALL FIX AVAILABLE'
+                                              : (_match.recallWatchStatus ==
+                                                      'watching_waiting_for_fix'
+                                                  ? 'ON RECALL WATCH • WAITING FOR FIX'
+                                                  : 'ON RECALL WATCH'),
+                                          style: textTheme.labelSmall?.copyWith(
+                                            color: _match.recallWatchStatus ==
+                                                    'fix_available'
+                                                ? const Color(0xFF0F5223)
+                                                : (_match.recallWatchStatus ==
+                                                        'watching_waiting_for_fix'
+                                                    ? const Color(0xFF7C3A00)
+                                                    : const Color(0xFF075985)),
                                             fontWeight: FontWeight.w800,
                                           ),
                                         ),
@@ -460,6 +589,43 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
                                       _match.engine, scheme),
                               ],
                             ),
+                            if (_match.isOnRecallWatch &&
+                                _match.recallWatchSummary.trim().isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              Container(
+                                key: const ValueKey(
+                                  'detail_recall_watch_summary',
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _match.recallWatchStatus ==
+                                          'fix_available'
+                                      ? const Color(0xFFE6F4EA)
+                                      : (_match.recallWatchStatus ==
+                                              'watching_waiting_for_fix'
+                                          ? const Color(0xFFFFF4E5)
+                                          : scheme.surfaceContainerHighest
+                                              .withValues(alpha: 0.65)),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  _match.recallWatchSummary.trim(),
+                                  style: textTheme.bodySmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: _match.recallWatchStatus ==
+                                            'fix_available'
+                                        ? const Color(0xFF0F5223)
+                                        : (_match.recallWatchStatus ==
+                                                'watching_waiting_for_fix'
+                                            ? const Color(0xFF7C3A00)
+                                            : scheme.onSurfaceVariant),
+                                  ),
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 16),
                             Wrap(
                               spacing: 10,
@@ -494,6 +660,53 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
                                           'Mark as Selected Candidate',
                                         ),
                                       ),
+                                _togglingRecallWatch
+                                    ? OutlinedButton.icon(
+                                        key: const ValueKey(
+                                          'detail_toggle_recall_watch',
+                                        ),
+                                        onPressed: null,
+                                        icon: const SizedBox(
+                                          width: 15,
+                                          height: 15,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        ),
+                                        label: const Text('Checking Recall...'),
+                                      )
+                                    : (_match.isOnRecallWatch
+                                        ? FilledButton.tonalIcon(
+                                            key: const ValueKey(
+                                              'detail_toggle_recall_watch',
+                                            ),
+                                            onPressed: _toggleRecallWatch,
+                                            icon: Icon(
+                                              _match.recallWatchStatus ==
+                                                      'fix_available'
+                                                  ? Icons.verified_rounded
+                                                  : Icons
+                                                      .notifications_active_rounded,
+                                              size: 18,
+                                            ),
+                                            label: Text(
+                                              _match.recallWatchStatus ==
+                                                      'fix_available'
+                                                  ? 'Recall Watch • Fix Ready'
+                                                  : 'On Recall Watch',
+                                            ),
+                                          )
+                                        : OutlinedButton.icon(
+                                            key: const ValueKey(
+                                              'detail_toggle_recall_watch',
+                                            ),
+                                            onPressed: _toggleRecallWatch,
+                                            icon: const Icon(
+                                              Icons.health_and_safety_outlined,
+                                              size: 18,
+                                            ),
+                                            label: const Text('Recall Watch'),
+                                          )),
                                 if (_match.vin.trim().length == 17)
                                   FilledButton.tonalIcon(
                                     key: const ValueKey(

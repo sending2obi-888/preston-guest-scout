@@ -217,6 +217,16 @@ for (const ddl of [
   `ALTER TABLE matches ADD COLUMN comments_summary TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN is_third_party_candidate INTEGER DEFAULT 0`,
   `ALTER TABLE matches ADD COLUMN source_website TEXT DEFAULT ''`,
+  `ALTER TABLE matches ADD COLUMN is_on_recall_watch INTEGER DEFAULT 0`,
+  `ALTER TABLE matches ADD COLUMN recall_watch_added_at TEXT`,
+  `ALTER TABLE matches ADD COLUMN recall_watch_updated_at TEXT`,
+  `ALTER TABLE matches ADD COLUMN recall_watch_status TEXT DEFAULT ''`,
+  `ALTER TABLE matches ADD COLUMN recall_watch_summary TEXT DEFAULT ''`,
+  `ALTER TABLE matches ADD COLUMN recall_watch_campaigns_json TEXT DEFAULT '[]'`,
+  `ALTER TABLE matches ADD COLUMN recall_watch_last_checked_at TEXT`,
+  `ALTER TABLE matches ADD COLUMN recall_watch_fix_notified_at TEXT`,
+  `ALTER TABLE match_notifications ADD COLUMN alert_type TEXT DEFAULT 'match_found'`,
+  `ALTER TABLE match_notifications ADD COLUMN subtitle TEXT DEFAULT ''`,
   `ALTER TABLE vin_recall_checks ADD COLUMN incomplete_count INTEGER DEFAULT 0`,
   `ALTER TABLE vin_recall_checks ADD COLUMN complete_count INTEGER DEFAULT 0`,
 ]) {
@@ -552,6 +562,8 @@ export function mapNotificationRow(row) {
     vin: row.vin,
     vehicleModel: row.vehicle_model,
     message: row.message,
+    alertType: row.alert_type || 'match_found',
+    subtitle: row.subtitle || '',
     location: row.location || '',
     price: row.price ?? null,
     createdAt: row.created_at,
@@ -584,6 +596,7 @@ export function mapMatchRow(row) {
   if (!row) return null;
   let matchedFeatures = [];
   let allHighlights = [];
+  let recallWatchCampaigns = [];
   try {
     matchedFeatures = JSON.parse(row.matched_features_json || '[]');
   } catch {
@@ -593,6 +606,11 @@ export function mapMatchRow(row) {
     allHighlights = JSON.parse(row.all_highlights_json || '[]');
   } catch {
     allHighlights = [];
+  }
+  try {
+    recallWatchCampaigns = JSON.parse(row.recall_watch_campaigns_json || '[]');
+  } catch {
+    recallWatchCampaigns = [];
   }
 
   return {
@@ -634,6 +652,14 @@ export function mapMatchRow(row) {
     isSelectedCandidate: Boolean(row.is_selected_candidate),
     selectedAt: row.selected_at || null,
     selectedUpdatedAt: row.selected_updated_at || null,
+    isOnRecallWatch: Boolean(row.is_on_recall_watch),
+    recallWatchAddedAt: row.recall_watch_added_at || null,
+    recallWatchUpdatedAt: row.recall_watch_updated_at || null,
+    recallWatchStatus: row.recall_watch_status || '',
+    recallWatchSummary: row.recall_watch_summary || '',
+    recallWatchCampaigns: Array.isArray(recallWatchCampaigns) ? recallWatchCampaigns : [],
+    recallWatchLastCheckedAt: row.recall_watch_last_checked_at || null,
+    recallWatchFixNotifiedAt: row.recall_watch_fix_notified_at || null,
     isThirdPartyCandidate:
       Boolean(row.is_third_party_candidate) || Boolean(String(row.source_website || '').trim()),
     sourceWebsite: row.source_website || '',

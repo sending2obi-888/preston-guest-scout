@@ -557,6 +557,9 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         matched_features_json, all_highlights_json, agent_summary, match_score,
         found_at, search_slot, last_seen_at, target_id, target_label,
         is_selected_candidate, selected_at, selected_updated_at,
+        is_on_recall_watch, recall_watch_added_at, recall_watch_updated_at,
+        recall_watch_status, recall_watch_summary, recall_watch_campaigns_json,
+        recall_watch_last_checked_at, recall_watch_fix_notified_at,
         is_third_party_candidate, source_website
       ) VALUES (
         @id, @guest_id, @vin, @stock_number, @title, @year, @make, @model, @trim, @condition,
@@ -566,6 +569,9 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         @matched_features_json, @all_highlights_json, @agent_summary, @match_score,
         @found_at, @search_slot, @last_seen_at, @target_id, @target_label,
         @is_selected_candidate, @selected_at, @selected_updated_at,
+        @is_on_recall_watch, @recall_watch_added_at, @recall_watch_updated_at,
+        @recall_watch_status, @recall_watch_summary, @recall_watch_campaigns_json,
+        @recall_watch_last_checked_at, @recall_watch_fix_notified_at,
         @is_third_party_candidate, @source_website
       )
       ON CONFLICT(guest_id, vin) DO UPDATE SET
@@ -601,13 +607,24 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         is_selected_candidate = excluded.is_selected_candidate,
         selected_at = excluded.selected_at,
         selected_updated_at = excluded.selected_updated_at,
+        is_on_recall_watch = excluded.is_on_recall_watch,
+        recall_watch_added_at = excluded.recall_watch_added_at,
+        recall_watch_updated_at = excluded.recall_watch_updated_at,
+        recall_watch_status = excluded.recall_watch_status,
+        recall_watch_summary = excluded.recall_watch_summary,
+        recall_watch_campaigns_json = excluded.recall_watch_campaigns_json,
+        recall_watch_last_checked_at = excluded.recall_watch_last_checked_at,
+        recall_watch_fix_notified_at = excluded.recall_watch_fix_notified_at,
         is_third_party_candidate = MAX(matches.is_third_party_candidate, excluded.is_third_party_candidate),
         source_website = CASE WHEN excluded.source_website != '' THEN excluded.source_website ELSE matches.source_website END
     `);
 
     const updateSelectionOnlyStmt = db.prepare(`
       UPDATE matches
-         SET is_selected_candidate = ?, selected_at = ?, selected_updated_at = ?
+         SET is_selected_candidate = ?, selected_at = ?, selected_updated_at = ?,
+             is_on_recall_watch = ?, recall_watch_added_at = ?, recall_watch_updated_at = ?,
+             recall_watch_status = ?, recall_watch_summary = ?, recall_watch_campaigns_json = ?,
+             recall_watch_last_checked_at = ?, recall_watch_fix_notified_at = ?
        WHERE guest_id = ? AND vin = ?
     `);
 
@@ -684,6 +701,46 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         ? rmSelUpdated || null
         : locSelUpdated || null;
 
+      const rmRwUpdated = String(rm.recallWatchUpdatedAt || rm.recallWatchAddedAt || '');
+      const locRwUpdated = String(
+        existing?.recall_watch_updated_at || existing?.recall_watch_added_at || ''
+      );
+      const remoteRwWins =
+        !existing ||
+        (rmRwUpdated && rmRwUpdated >= locRwUpdated) ||
+        (!locRwUpdated && Boolean(rm.isOnRecallWatch));
+      const mergedIsOnRw = remoteRwWins
+        ? rm.isOnRecallWatch
+          ? 1
+          : 0
+        : existing?.is_on_recall_watch
+          ? 1
+          : 0;
+      const mergedRwAddedAt = remoteRwWins
+        ? rm.recallWatchAddedAt
+          ? String(rm.recallWatchAddedAt)
+          : null
+        : existing?.recall_watch_added_at || null;
+      const mergedRwUpdatedAt = remoteRwWins ? rmRwUpdated || null : locRwUpdated || null;
+      const mergedRwStatus = remoteRwWins
+        ? String(rm.recallWatchStatus || '')
+        : String(existing?.recall_watch_status || '');
+      const mergedRwSummary = remoteRwWins
+        ? String(rm.recallWatchSummary || '')
+        : String(existing?.recall_watch_summary || '');
+      const mergedRwCampaignsJson = remoteRwWins
+        ? JSON.stringify(Array.isArray(rm.recallWatchCampaigns) ? rm.recallWatchCampaigns : [])
+        : String(existing?.recall_watch_campaigns_json || '[]');
+      const mergedRwCheckedAt = remoteRwWins
+        ? rm.recallWatchLastCheckedAt
+          ? String(rm.recallWatchLastCheckedAt)
+          : null
+        : existing?.recall_watch_last_checked_at || null;
+      const mergedRwNotifiedAt = mergedIsOnRw
+        ? String(rm.recallWatchFixNotifiedAt || existing?.recall_watch_fix_notified_at || '') ||
+          null
+        : null;
+
       if (!existing || rmSeen > (existing.last_seen_at || '')) {
         upsertMatchStmt.run({
           id: String(rm.id || crypto.randomUUID()),
@@ -728,15 +785,34 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           is_selected_candidate: mergedIsSelected,
           selected_at: mergedSelectedAt,
           selected_updated_at: mergedSelectedUpdatedAt,
+          is_on_recall_watch: mergedIsOnRw,
+          recall_watch_added_at: mergedRwAddedAt,
+          recall_watch_updated_at: mergedRwUpdatedAt,
+          recall_watch_status: mergedRwStatus,
+          recall_watch_summary: mergedRwSummary,
+          recall_watch_campaigns_json: mergedRwCampaignsJson,
+          recall_watch_last_checked_at: mergedRwCheckedAt,
+          recall_watch_fix_notified_at: mergedRwNotifiedAt,
           is_third_party_candidate: rmIsThirdParty ? 1 : 0,
           source_website: String(rm.sourceWebsite || ''),
         });
         localChanged = true;
-      } else if (rmSelUpdated && rmSelUpdated > locSelUpdated) {
+      } else if (
+        (rmSelUpdated && rmSelUpdated > locSelUpdated) ||
+        (rmRwUpdated && rmRwUpdated > locRwUpdated)
+      ) {
         updateSelectionOnlyStmt.run(
           mergedIsSelected,
           mergedSelectedAt,
           mergedSelectedUpdatedAt,
+          mergedIsOnRw,
+          mergedRwAddedAt,
+          mergedRwUpdatedAt,
+          mergedRwStatus,
+          mergedRwSummary,
+          mergedRwCampaignsJson,
+          mergedRwCheckedAt,
+          mergedRwNotifiedAt,
           String(rm.guestId),
           String(rm.vin)
         );

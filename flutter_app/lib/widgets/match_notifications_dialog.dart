@@ -256,7 +256,9 @@ class MatchNotificationsDialog extends StatelessWidget {
                           itemBuilder: (context, index) {
                             final MatchAlertNotification item = alerts[index];
                             final subtitleParts = <String>[];
-                            if (item.guestName.trim().isNotEmpty &&
+                            if (item.subtitle.trim().isNotEmpty) {
+                              subtitleParts.add(item.subtitle.trim());
+                            } else if (item.guestName.trim().isNotEmpty &&
                                 item.vehicleModel.trim().isNotEmpty) {
                               subtitleParts.add(
                                   '${item.guestName.trim()} • ${item.vehicleModel.trim()}');
@@ -275,17 +277,26 @@ class MatchNotificationsDialog extends StatelessWidget {
                             return ListTile(
                               tileColor: item.read
                                   ? null
-                                  : scheme.primaryContainer
-                                      .withValues(alpha: 0.25),
+                                  : (item.isRecallFixAlert
+                                      ? const Color(0xFFE6F4EA)
+                                          .withValues(alpha: 0.65)
+                                      : scheme.primaryContainer
+                                          .withValues(alpha: 0.25)),
                               leading: CircleAvatar(
                                 backgroundColor: item.read
                                     ? scheme.surfaceContainerHighest
-                                    : scheme.primaryContainer,
+                                    : (item.isRecallFixAlert
+                                        ? const Color(0xFFC4EED0)
+                                        : scheme.primaryContainer),
                                 child: Icon(
-                                  Icons.directions_car_filled_outlined,
+                                  item.isRecallFixAlert
+                                      ? Icons.health_and_safety_rounded
+                                      : Icons.directions_car_filled_outlined,
                                   color: item.read
                                       ? scheme.onSurfaceVariant
-                                      : scheme.onPrimaryContainer,
+                                      : (item.isRecallFixAlert
+                                          ? const Color(0xFF0F5223)
+                                          : scheme.onPrimaryContainer),
                                   size: 20,
                                 ),
                               ),

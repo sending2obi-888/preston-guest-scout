@@ -9197,6 +9197,482 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(authChannel, null);
   });
+
+  testWidgets(
+      'Vehicle Matches screen Recall Watch button monitors active recalls without a fix and automatically sends notification + adds calendar call appointment once recall has a fix',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const notifChannel = MethodChannel('com.prestonmotor.scout/notifications');
+    const calendarChannel = MethodChannel('com.prestonmotor.scout/calendar');
+
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    final postedNativeNotifications = <Map<String, dynamic>>[];
+    final createdNativeCalendarEvents = <Map<String, dynamic>>[];
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      notifChannel,
+      (call) async {
+        if (call.method == 'areNotificationsEnabled' ||
+            call.method == 'requestNotificationPermission') {
+          return true;
+        }
+        if (call.method == 'showMatchNotification') {
+          postedNativeNotifications.add(
+            Map<String, dynamic>.from(call.arguments as Map),
+          );
+          return true;
+        }
+        return null;
+      },
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      calendarChannel,
+      (call) async {
+        if (call.method == 'hasCalendarPermission' ||
+            call.method == 'requestCalendarPermission') {
+          return true;
+        }
+        if (call.method == 'createSameDayCallEvent') {
+          createdNativeCalendarEvents.add(
+            Map<String, dynamic>.from(call.arguments as Map),
+          );
+          return <String, dynamic>{
+            'created': true,
+            'eventId': 'android-cal-recall-901',
+            'provider': 'android_calendar_provider',
+          };
+        }
+        return null;
+      },
+    );
+
+    await CalendarService.instance.initialize();
+    await MatchNotificationService.instance.initialize(onTapNotification: (_) {});
+
+    const recallVin = '5LM5J7XC0TGL30303';
+    const cleanVin = '5LM5J7XC0TGL40404';
+
+    final unitWithRecall = <String, dynamic>{
+      'vin': recallVin,
+      'stockNumber': 'L3030',
+      'title': '2026 Lincoln Nautilus Hybrid Reserve',
+      'year': 2026,
+      'make': 'Lincoln',
+      'model': 'Nautilus',
+      'trim': 'Reserve',
+      'condition': 'New',
+      'price': 64900.0,
+      'location': 'Boulevard Lincoln Lewes',
+      'drivetrain': 'AWD',
+    };
+    final unitClean = <String, dynamic>{
+      'vin': cleanVin,
+      'stockNumber': 'L4040',
+      'title': '2026 Lincoln Nautilus Premiere',
+      'year': 2026,
+      'make': 'Lincoln',
+      'model': 'Nautilus',
+      'trim': 'Premiere',
+      'condition': 'New',
+      'price': 54500.0,
+      'location': 'Preston Lincoln of Hurlock',
+      'drivetrain': 'AWD',
+    };
+
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Hannah Brooks',
+      phone: '(302) 555-0192',
+      email: 'hannah@example.com',
+      make: 'Lincoln',
+      model: 'Nautilus',
+      mockCandidatesOverride: [unitWithRecall, unitClean],
+    );
+    expect(created.matchesFound, 2);
+
+    // Clear initial match-found calendar events if any so we cleanly track Recall Watch events
+    await LocalScoutEngine.clearCalendarEvents();
+    createdNativeCalendarEvents.clear();
+    postedNativeNotifications.clear();
+
+    // Initially: recallVin has an active incomplete recall WITHOUT a fix (remedyAvailable: false)
+    bool recallFixPublished = false;
+    NhtsaRecallService.mockCheckHandler = (String vin) async {
+      if (vin == cleanVin) {
+        return VinRecallCheckResult(
+          id: 'chk-clean',
+          vin: cleanVin,
+          nhtsaUrl: 'https://www.nhtsa.gov/recalls?vin=$cleanVin',
+          checkedAt: DateTime.now().toUtc().toIso8601String(),
+          vehicleTitle: '2026 Lincoln Nautilus Premiere',
+          vehicle: const DecodedVinVehicle(
+            vin: cleanVin,
+            year: 2026,
+            make: 'Lincoln',
+            model: 'Nautilus',
+          ),
+          hasRecalls: false,
+          recallCount: 0,
+          incompleteCount: 0,
+          completeCount: 0,
+          verdictHeadline: '0 Open Recalls',
+          geminiSummary: 'No active recalls.',
+          recommendedAction: 'Ready for delivery.',
+          recalls: const [],
+        );
+      }
+
+      return VinRecallCheckResult(
+        id: 'chk-recall',
+        vin: recallVin,
+        nhtsaUrl: 'https://www.nhtsa.gov/recalls?vin=$recallVin',
+        checkedAt: DateTime.now().toUtc().toIso8601String(),
+        vehicleTitle: '2026 Lincoln Nautilus Hybrid Reserve',
+        vehicle: const DecodedVinVehicle(
+          vin: recallVin,
+          year: 2026,
+          make: 'Lincoln',
+          model: 'Nautilus',
+        ),
+        hasRecalls: true,
+        recallCount: 1,
+        incompleteCount: 1,
+        completeCount: 0,
+        verdictHeadline: '1 Incomplete Recall',
+        geminiSummary: recallFixPublished
+            ? 'Manufacturer remedy software update is now available.'
+            : 'Manufacturer remedy is currently under development.',
+        recommendedAction: recallFixPublished
+            ? 'Schedule dealer software remedy and call guest.'
+            : 'Hold on Recall Watch until remedy is released.',
+        recalls: [
+          NhtsaRecallCampaign(
+            campaignNumber: '26V688000',
+            oemRecallNumber: '26S75',
+            manufacturer: 'Ford Motor Company',
+            component: 'HYBRID PROPULSION / POWERTRAIN CONTROL MODULE',
+            summary: 'Software calibration recall on hybrid powertrain.',
+            remedy: recallFixPublished
+                ? 'Dealers will update the powertrain control module software free of charge.'
+                : 'Remedy is not yet available.',
+            completionStatus:
+                recallFixPublished ? 'incomplete' : 'incomplete_no_remedy',
+            remedyAvailable: recallFixPublished,
+          ),
+        ],
+      );
+    };
+
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((vins) async {
+      return <String, Map<String, dynamic>>{
+        recallVin: unitWithRecall,
+        cleanVin: unitClean,
+      };
+    });
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 2200);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          guestId: created.guest.id,
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Both vehicle cards display the "Recall Watch" button
+    final rwBtnRecallVin =
+        find.byKey(const ValueKey('toggle_recall_watch_$recallVin'));
+    final rwBtnCleanVin =
+        find.byKey(const ValueKey('toggle_recall_watch_$cleanVin'));
+    expect(rwBtnRecallVin, findsOneWidget);
+    expect(rwBtnCleanVin, findsOneWidget);
+    expect(find.text('Recall Watch'), findsNWidgets(2));
+
+    // 1. Place the recall-free vehicle on Recall Watch -> No Active Recall badge, 0 alerts & 0 calendar calls
+    await tester.ensureVisible(rwBtnCleanVin);
+    await tester.pumpAndSettle();
+    await tester.tap(rwBtnCleanVin);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('recall_watch_badge_$cleanVin')),
+      findsOneWidget,
+    );
+    expect(find.text('ON RECALL WATCH • NO ACTIVE RECALL'), findsOneWidget);
+    expect(postedNativeNotifications, isEmpty);
+    expect(createdNativeCalendarEvents, isEmpty);
+
+    // 2. Place the vehicle with an active no-fix recall on Recall Watch -> Waiting for Fix badge, 0 premature alerts
+    await tester.ensureVisible(rwBtnRecallVin);
+    await tester.pumpAndSettle();
+    await tester.tap(rwBtnRecallVin);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('recall_watch_badge_$recallVin')),
+      findsOneWidget,
+    );
+    expect(find.text('ON RECALL WATCH • WAITING FOR FIX'), findsOneWidget);
+    expect(
+      find.textContaining('Active Recall (26V688000 / OEM #26S75)'),
+      findsOneWidget,
+    );
+    expect(postedNativeNotifications, isEmpty);
+    expect(createdNativeCalendarEvents, isEmpty);
+
+    // 3. Re-scanning while fix is still unavailable preserves Recall Watch state without firing premature alerts
+    await LocalScoutEngine.runSearchForSingleGuest(
+      created.guest.id,
+      slotLabel: '7:30 AM Daily Search',
+      mockCandidatesOverride: [unitWithRecall, unitClean],
+    );
+    expect(postedNativeNotifications, isEmpty);
+    expect(createdNativeCalendarEvents, isEmpty);
+
+    // 4. Now NHTSA / Lincoln publishes the recall fix! Next scheduled or manual check triggers notification + calendar call!
+    recallFixPublished = true;
+    await LocalScoutEngine.runSearchForSingleGuest(
+      created.guest.id,
+      slotLabel: '2:00 PM Daily Search',
+      mockCandidatesOverride: [unitWithRecall, unitClean],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          key: UniqueKey(),
+          guestId: created.guest.id,
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Card updates to RECALL FIX AVAILABLE • CALL SCHEDULED and button shows "Recall Watch • Fix Ready"
+    expect(
+      find.text('RECALL FIX AVAILABLE • CALL SCHEDULED'),
+      findsOneWidget,
+    );
+    expect(find.text('Recall Watch • Fix Ready'), findsOneWidget);
+
+    // Verify OS + In-App Notification was sent to user
+    final recallAlerts = MatchNotificationService.instance.notifications
+        .where((n) => n.isRecallFixAlert)
+        .toList();
+    expect(recallAlerts.length, 1);
+    expect(
+      recallAlerts.first.message,
+      'Hannah Brooks - Recall Fix Available - Lincoln Nautilus',
+    );
+    expect(recallAlerts.first.vin, recallVin);
+    expect(postedNativeNotifications.length, 1);
+    expect(
+      postedNativeNotifications.first['alertType'],
+      'recall_fix_available',
+    );
+    expect(
+      postedNativeNotifications.first['title'],
+      'Hannah Brooks - Recall Fix Available - Lincoln Nautilus',
+    );
+
+    // Verify Appointment to Call the Guest was added to the Calendar
+    final calEvents = CalendarService.instance.events;
+    expect(calEvents.length, 1);
+    expect(
+      calEvents.first.title,
+      'Call Hannah Brooks — Recall Fix Available: Lincoln Nautilus',
+    );
+    expect(calEvents.first.description, contains('Hannah Brooks'));
+    expect(calEvents.first.description, contains('(302) 555-0192'));
+    expect(calEvents.first.description, contains(recallVin));
+    expect(calEvents.first.description, contains('26V688000'));
+    expect(createdNativeCalendarEvents.length, 1);
+    expect(
+      createdNativeCalendarEvents.first['title'],
+      'Call Hannah Brooks — Recall Fix Available: Lincoln Nautilus',
+    );
+
+    // 5. Subsequent Recall Watch checks deduplicate and never spam duplicate notifications or calendar appointments
+    final secondEvalCount = await LocalScoutEngine.evaluateActiveRecallWatches(
+      guestId: created.guest.id,
+      force: true,
+    );
+    expect(secondEvalCount, 0);
+    expect(postedNativeNotifications.length, 1);
+    expect(createdNativeCalendarEvents.length, 1);
+
+    // 6. Tapping the Recall Watch button again removes the vehicle from Recall Watch
+    final readyBtn =
+        find.byKey(const ValueKey('toggle_recall_watch_$recallVin'));
+    await tester.ensureVisible(readyBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(readyBtn);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('recall_watch_badge_$recallVin')),
+      findsNothing,
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(notifChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(calendarChannel, null);
+  });
+
+  test(
+      'Recall Watch triggers immediately if active recall already has a published fix and syncs conflict-free across Google Drive devices',
+      () async {
+    LocalScoutEngine.resetForTest();
+
+    const vin = '1FM5K8DF0TGA55555';
+    final explorerUnit = <String, dynamic>{
+      'vin': vin,
+      'stockNumber': 'F5555',
+      'title': '2026 Ford Explorer ST-Line',
+      'year': 2026,
+      'make': 'Ford',
+      'model': 'Explorer',
+      'trim': 'ST-Line',
+      'condition': 'New',
+      'price': 48200.0,
+      'location': 'Preston Ford of Denton',
+      'drivetrain': '4WD',
+    };
+
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Devon Carter',
+      phone: '(410) 555-0144',
+      make: 'Ford',
+      model: 'Explorer',
+      mockCandidatesOverride: [explorerUnit],
+    );
+    await LocalScoutEngine.clearCalendarEvents();
+
+    NhtsaRecallService.mockCheckHandler = (String queriedVin) async {
+      return VinRecallCheckResult(
+        id: 'chk-ready',
+        vin: queriedVin,
+        nhtsaUrl: 'https://www.nhtsa.gov/recalls?vin=$queriedVin',
+        checkedAt: DateTime.now().toUtc().toIso8601String(),
+        vehicleTitle: '2026 Ford Explorer ST-Line',
+        vehicle: DecodedVinVehicle(
+          vin: queriedVin,
+          year: 2026,
+          make: 'Ford',
+          model: 'Explorer',
+        ),
+        hasRecalls: true,
+        recallCount: 1,
+        incompleteCount: 1,
+        completeCount: 0,
+        verdictHeadline: '1 Open Recall (Remedy Available)',
+        geminiSummary: 'Remedy parts are available.',
+        recommendedAction: 'Repair and call guest.',
+        recalls: const [
+          NhtsaRecallCampaign(
+            campaignNumber: '25V901000',
+            oemRecallNumber: '25S88',
+            manufacturer: 'Ford Motor Company',
+            component: 'REAR VIEW CAMERA',
+            remedy: 'Dealers will replace the rear camera module free of charge.',
+            completionStatus: 'incomplete',
+            remedyAvailable: true,
+          ),
+        ],
+      );
+    };
+
+    final res = await LocalScoutEngine.setMatchRecallWatch(
+      guestId: created.guest.id,
+      vin: vin,
+      watch: true,
+    );
+
+    expect(res.fixTriggered, isTrue);
+    expect(res.match.isOnRecallWatch, isTrue);
+    expect(res.match.recallWatchStatus, 'fix_available');
+    expect(
+      MatchNotificationService.instance.notifications
+          .any((n) => n.isRecallFixAlert && n.vin == vin),
+      isTrue,
+    );
+    expect(
+      CalendarService.instance.events.any(
+        (e) =>
+            e.guestId == created.guest.id &&
+            e.title == 'Call Devon Carter — Recall Fix Available: Ford Explorer',
+      ),
+      isTrue,
+    );
+
+    // Multi-device cloud sync preserves Recall Watch LWW state across devices
+    final deviceASnapshot = await LocalScoutEngine.exportCloudSnapshot();
+    final staleDeviceBSnapshot = <String, dynamic>{
+      'schemaVersion': 2,
+      'guests': deviceASnapshot['guests'],
+      'matches': [
+        {
+          ...res.match.toJson(),
+          'isOnRecallWatch': false,
+          'recallWatchAddedAt': null,
+          'recallWatchUpdatedAt': null,
+          'recallWatchStatus': '',
+          'recallWatchSummary': '',
+          'recallWatchFixNotifiedAt': null,
+        },
+      ],
+    };
+
+    final merged = LocalScoutEngine.simulateMultiDeviceCloudMergeForTest(
+      deviceASnapshot: staleDeviceBSnapshot,
+      deviceBSnapshot: deviceASnapshot,
+    );
+    final syncedMatches = (merged['matches'] as List<dynamic>)
+        .where((m) => (m as Map)['guestId'] == created.guest.id)
+        .toList();
+    expect(syncedMatches.length, 1);
+    final syncedMatch =
+        VehicleMatch.fromJson(Map<String, dynamic>.from(syncedMatches.first as Map));
+    expect(syncedMatch.isOnRecallWatch, isTrue);
+    expect(syncedMatch.recallWatchStatus, 'fix_available');
+    expect(syncedMatch.recallWatchFixNotifiedAt, isNotNull);
+
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+  });
 }
 
 

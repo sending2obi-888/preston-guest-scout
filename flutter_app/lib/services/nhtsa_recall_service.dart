@@ -48,6 +48,8 @@ class NhtsaRecallService {
   @visibleForTesting
   static Future<VinRecallCheckResult> Function(String vin)? mockCheckHandler;
 
+  static bool get hasMockCheckHandler => mockCheckHandler != null;
+
   @visibleForTesting
   static Future<NautilusHybridRecallScanResult> Function({bool forceRefresh})?
       mockNautilusHybridScanHandler;

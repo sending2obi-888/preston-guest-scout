@@ -263,10 +263,24 @@ class MatchNotificationService extends ChangeNotifier {
   }
 
   String _formatSubtitle(MatchAlertNotification alert) {
+    if (alert.subtitle.trim().isNotEmpty) {
+      return alert.subtitle.trim();
+    }
     final parts = <String>[];
-    if (alert.guestName.trim().isNotEmpty &&
+    if (alert.isRecallFixAlert) {
+      if (alert.guestName.trim().isNotEmpty &&
+          alert.vehicleModel.trim().isNotEmpty) {
+        parts.add(
+          'Recall fix available for ${alert.vehicleModel.trim()} • Call ${alert.guestName.trim()}',
+        );
+      } else {
+        parts.add('Recall fix is now available — ready to call guest');
+      }
+    } else if (alert.guestName.trim().isNotEmpty &&
         alert.vehicleModel.trim().isNotEmpty) {
-      parts.add('New ${alert.vehicleModel.trim()} found for ${alert.guestName.trim()}');
+      parts.add(
+        'New ${alert.vehicleModel.trim()} found for ${alert.guestName.trim()}',
+      );
     }
     if (alert.price != null && alert.price! > 0) {
       final fmt = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
@@ -306,6 +320,7 @@ class MatchNotificationService extends ChangeNotifier {
         'vehicleTitle': alert.vehicleTitle,
         'price': alert.price,
         'location': alert.location,
+        'alertType': alert.alertType,
         'title': title,
         'body': body,
       });

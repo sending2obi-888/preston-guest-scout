@@ -38,7 +38,7 @@ import {
   pruneNonMatchingMatchesForGuest,
   reconcileWebsiteMatches,
 } from './scheduler.mjs';
-import { getCalendarStatus } from './calendar_sync.mjs';
+import { getCalendarStatus, scheduleRecallFixGuestCallEvent } from './calendar_sync.mjs';
 import {
   ensureInitialServerBackup,
   listServerBackups,
@@ -125,6 +125,163 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
     });
     req.on('error', reject);
   });
+}
+
+async function evaluateBackendMatchRecallWatch({
+  guestRow,
+  matchRow,
+  isInitialPlacement = false,
+  bearerToken = '',
+} = {}) {
+  const nowIso = new Date().toISOString();
+  const guest = mapGuestRow(guestRow);
+  const rawVin = String(matchRow?.vin || '')
+    .toUpperCase()
+    .replace(/[\s-]+/g, '')
+    .trim();
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(rawVin)) {
+    throw new Error('Recall Watch requires a valid 17-character VIN on the vehicle listing.');
+  }
+
+  let checkRes = null;
+  try {
+    checkRes = await checkVinRecallsWithGemini(rawVin);
+  } catch {}
+
+  const addedAt = matchRow.recall_watch_added_at || nowIso;
+  if (!checkRes) {
+    db.prepare(
+      `UPDATE matches
+          SET is_on_recall_watch = 1,
+              recall_watch_added_at = ?,
+              recall_watch_updated_at = ?,
+              recall_watch_status = 'pending_check',
+              recall_watch_summary = 'On Recall Watch — Will check NHTSA recall status when online'
+        WHERE id = ?`
+    ).run(addedAt, nowIso, matchRow.id);
+    const updated = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchRow.id);
+    return { match: mapMatchRow(updated), fixTriggered: false };
+  }
+
+  const recalls = Array.isArray(checkRes.recalls) ? checkRes.recalls : [];
+  const isIncomplete = (r) =>
+    r.completionStatus !== 'complete' &&
+    r.completionStatus !== 'not_applicable' &&
+    !/other\s+(?:engine|powertrain)/i.test(String(r.applicability || ''));
+  const isNoRemedy = (r) =>
+    r.completionStatus === 'incomplete_no_remedy' || r.remedyAvailable === false;
+
+  const incompleteNow = recalls.filter(isIncomplete);
+  const noRemedyNow = incompleteNow.filter(isNoRemedy);
+  const prevStatus = String(matchRow.recall_watch_status || '').trim();
+  let prevCampaigns = [];
+  try {
+    prevCampaigns = JSON.parse(matchRow.recall_watch_campaigns_json || '[]');
+  } catch {}
+
+  const fmtCampaigns = (list) =>
+    list
+      .slice(0, 3)
+      .map((c) =>
+        c.campaignNumber && c.oemRecallNumber
+          ? `${c.campaignNumber} / OEM #${c.oemRecallNumber}`
+          : c.campaignNumber || (c.oemRecallNumber ? `OEM #${c.oemRecallNumber}` : 'Open Recall')
+      )
+      .join(', ');
+
+  let nextStatus = 'no_active_recall';
+  let nextSummary = 'No Active Recalls Currently Open — Monitoring NHTSA Recalls';
+  let nextCampaigns = [];
+  let triggerFix = false;
+  let relevantCampaigns = [];
+  let badge = '';
+
+  if (noRemedyNow.length > 0) {
+    badge = fmtCampaigns(noRemedyNow);
+    nextStatus = 'watching_waiting_for_fix';
+    nextSummary = `Active Recall (${badge}) — Waiting for Manufacturer Fix`;
+    nextCampaigns = incompleteNow.map((r) => r.campaignNumber).filter(Boolean);
+  } else if (incompleteNow.length > 0) {
+    badge = fmtCampaigns(incompleteNow);
+    nextStatus = 'fix_available';
+    nextSummary = `Recall Fix Available (${badge}) — Call Appointment Added to Calendar`;
+    nextCampaigns = incompleteNow.map((r) => r.campaignNumber).filter(Boolean);
+    relevantCampaigns = incompleteNow;
+    triggerFix = !matchRow.recall_watch_fix_notified_at;
+  } else if (!isInitialPlacement && prevStatus === 'watching_waiting_for_fix') {
+    const matchedComp = recalls.filter((r) => prevCampaigns.includes(r.campaignNumber));
+    badge = matchedComp.length > 0 ? fmtCampaigns(matchedComp) : prevCampaigns.join(', ') || 'Recall';
+    nextStatus = 'fix_available';
+    nextSummary = `Recall Fix Completed (${badge}) — Call Appointment Added to Calendar`;
+    nextCampaigns = prevCampaigns;
+    relevantCampaigns = matchedComp;
+    triggerFix = !matchRow.recall_watch_fix_notified_at;
+  }
+
+  const notifiedAt = triggerFix
+    ? nowIso
+    : matchRow.recall_watch_fix_notified_at || null;
+
+  db.prepare(
+    `UPDATE matches
+        SET is_on_recall_watch = 1,
+            recall_watch_added_at = ?,
+            recall_watch_updated_at = ?,
+            recall_watch_status = ?,
+            recall_watch_summary = ?,
+            recall_watch_campaigns_json = ?,
+            recall_watch_last_checked_at = ?,
+            recall_watch_fix_notified_at = ?
+      WHERE id = ?`
+  ).run(
+    addedAt,
+    nowIso,
+    nextStatus,
+    nextSummary,
+    JSON.stringify(nextCampaigns),
+    nowIso,
+    notifiedAt,
+    matchRow.id
+  );
+
+  const updatedRow = db.prepare('SELECT * FROM matches WHERE id = ?').get(matchRow.id);
+  const mappedMatch = mapMatchRow(updatedRow);
+
+  if (triggerFix) {
+    const modelLabel =
+      [mappedMatch.make, mappedMatch.model].filter(Boolean).join(' ').trim() ||
+      mappedMatch.title ||
+      'Vehicle';
+    const message = `${guest.name || 'Client'} - Recall Fix Available - ${modelLabel}`;
+    const subtitle = `Recall fix available for ${mappedMatch.title || modelLabel}${badge ? ` (${badge})` : ''} • Call ${guest.name || 'Client'}`;
+
+    db.prepare(
+      `INSERT OR REPLACE INTO match_notifications (
+         id, guest_id, guest_name, vin, vehicle_model, message, alert_type, subtitle, location, price, created_at, read
+       ) VALUES (?, ?, ?, ?, ?, ?, 'recall_fix_available', ?, ?, ?, ?, 0)`
+    ).run(
+      `notif-recall-fix-${guest.id}-${rawVin}`,
+      guest.id,
+      guest.name,
+      rawVin,
+      modelLabel,
+      message,
+      subtitle,
+      mappedMatch.location || 'Preston Automotive Group',
+      mappedMatch.price ?? null,
+      nowIso
+    );
+
+    await scheduleRecallFixGuestCallEvent({
+      guest,
+      vehicle: mappedMatch,
+      recallSummary: nextSummary,
+      recallCampaigns: relevantCampaigns,
+      accessToken: bearerToken,
+    });
+  }
+
+  return { match: mappedMatch, fixTriggered: triggerFix };
 }
 
 function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
@@ -637,6 +794,51 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
+    // Evaluate active Recall Watch vehicles and dispatch Recall Fix notifications + calendar call events
+    if (pathname === '/api/recall-watch/evaluate' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const scopedGuestId = body?.guestId ? String(body.guestId).trim() : '';
+      const force = body?.force === true;
+      const rows = scopedGuestId
+        ? db
+            .prepare(
+              `SELECT * FROM matches
+                WHERE guest_id = ? AND COALESCE(is_on_recall_watch, 0) = 1
+                  AND COALESCE(recall_watch_fix_notified_at, '') = ''`
+            )
+            .all(scopedGuestId)
+        : db
+            .prepare(
+              `SELECT * FROM matches
+                WHERE COALESCE(is_on_recall_watch, 0) = 1
+                  AND COALESCE(recall_watch_fix_notified_at, '') = ''`
+            )
+            .all();
+
+      let fixesTriggered = 0;
+      const nowMs = Date.now();
+      for (const row of rows) {
+        if (!force && row.recall_watch_last_checked_at) {
+          const lastMs = Date.parse(row.recall_watch_last_checked_at);
+          if (Number.isFinite(lastMs) && nowMs - lastMs < 10 * 60_000) continue;
+        }
+        const guestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(row.guest_id);
+        if (!guestRow) continue;
+        const evalRes = await evaluateBackendMatchRecallWatch({
+          guestRow,
+          matchRow: row,
+          isInitialPlacement:
+            !row.recall_watch_status || row.recall_watch_status === 'pending_check',
+          bearerToken,
+        });
+        if (evalRes.fixTriggered) fixesTriggered++;
+      }
+      if (fixesTriggered > 0) {
+        scheduleAutoSaveToGoogleDrive(bearerToken);
+      }
+      return sendJson(res, 200, { ok: true, fixesTriggered });
+    }
+
     // Trigger batch search across all active guests
     if (pathname === '/api/search-all' && req.method === 'POST') {
       const result = await runSearchForAllActiveGuests(
@@ -841,6 +1043,86 @@ const server = http.createServer(async (req, res) => {
         }
 
         const body = await readJsonBody(req);
+        if (
+          typeof body.recallWatch === 'boolean' ||
+          typeof body.isOnRecallWatch === 'boolean'
+        ) {
+          const nextWatch =
+            typeof body.recallWatch === 'boolean'
+              ? body.recallWatch
+              : body.isOnRecallWatch;
+          const nowIso = new Date().toISOString();
+          let returnedMatch;
+          let fixTriggered = false;
+
+          if (!nextWatch) {
+            db.prepare(
+              `UPDATE matches
+                  SET is_on_recall_watch = 0,
+                      recall_watch_added_at = NULL,
+                      recall_watch_updated_at = ?,
+                      recall_watch_status = '',
+                      recall_watch_summary = '',
+                      recall_watch_campaigns_json = '[]',
+                      recall_watch_last_checked_at = NULL,
+                      recall_watch_fix_notified_at = NULL
+                WHERE id = ?`
+            ).run(nowIso, targetMatch.id);
+            returnedMatch = mapMatchRow(
+              db.prepare('SELECT * FROM matches WHERE id = ?').get(targetMatch.id)
+            );
+          } else {
+            try {
+              db.prepare(
+                `UPDATE matches
+                    SET is_on_recall_watch = 1,
+                        recall_watch_added_at = ?,
+                        recall_watch_updated_at = ?,
+                        recall_watch_fix_notified_at = NULL
+                  WHERE id = ?`
+              ).run(nowIso, nowIso, targetMatch.id);
+              const freshMatch = db
+                .prepare('SELECT * FROM matches WHERE id = ?')
+                .get(targetMatch.id);
+              const evalRes = await evaluateBackendMatchRecallWatch({
+                guestRow,
+                matchRow: freshMatch,
+                isInitialPlacement: true,
+                bearerToken,
+              });
+              returnedMatch = evalRes.match;
+              fixTriggered = evalRes.fixTriggered;
+            } catch (err) {
+              return sendJson(res, 400, {
+                error: err?.message || 'Could not enable Recall Watch for vehicle.',
+              });
+            }
+          }
+
+          db.prepare('UPDATE guests SET updated_at = ? WHERE id = ?').run(nowIso, guestId);
+          recordServerBackup({
+            label: nextWatch
+              ? `Auto-Backup • Recall Watch ${targetMatch.title || targetMatch.vin}`
+              : `Auto-Backup • Removed Recall Watch ${targetMatch.title || targetMatch.vin}`,
+          });
+          scheduleAutoSaveToGoogleDrive(bearerToken);
+
+          const updatedGuestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+          const matchRows = db
+            .prepare(
+              'SELECT * FROM matches WHERE guest_id = ? ORDER BY match_score DESC, found_at DESC'
+            )
+            .all(guestId);
+
+          return sendJson(res, 200, {
+            ok: true,
+            guest: mapGuestRow(updatedGuestRow),
+            matches: matchRows.map(mapMatchRow),
+            match: returnedMatch,
+            fixTriggered,
+          });
+        }
+
         const nextSelected =
           typeof body.selected === 'boolean'
             ? body.selected

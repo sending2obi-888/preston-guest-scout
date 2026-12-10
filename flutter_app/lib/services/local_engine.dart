@@ -1055,6 +1055,11 @@ class LocalScoutEngine {
     return m['isSelectedCandidate'] == true || m['isSelectedCandidate'] == 1;
   }
 
+  static bool _isRecallWatchMap(Map<String, dynamic>? m) {
+    return m != null &&
+        (m['isOnRecallWatch'] == true || m['isOnRecallWatch'] == 1);
+  }
+
   static int _pruneNonMatchingMatchesForGuestSync(String guestId) {
     final idx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
     if (idx == -1) return 0;
@@ -1344,6 +1349,512 @@ class LocalScoutEngine {
       matches: refreshed.matches,
       match: VehicleMatch.fromJson(updatedMap),
     );
+  }
+
+  static String _formatRecallCampaignLabels(
+    List<NhtsaRecallCampaign> campaigns,
+  ) {
+    final labels = <String>[];
+    for (final c in campaigns) {
+      final numStr = c.campaignNumber.trim();
+      final oemStr = c.oemRecallNumber.trim();
+      if (numStr.isNotEmpty && oemStr.isNotEmpty) {
+        labels.add('$numStr / OEM #$oemStr');
+      } else if (numStr.isNotEmpty) {
+        labels.add(numStr);
+      } else if (oemStr.isNotEmpty) {
+        labels.add('OEM #$oemStr');
+      }
+    }
+    if (labels.isEmpty) return 'Open Recall';
+    return labels.take(3).join(', ');
+  }
+
+  static ({
+    Map<String, dynamic> updatedMatchMap,
+    bool triggerFixAlert,
+    List<NhtsaRecallCampaign> relevantCampaigns,
+    String campaignBadge,
+  }) _computeRecallWatchUpdateFromCheck({
+    required Map<String, dynamic> currentMatch,
+    required GuestProfile guest,
+    required VinRecallCheckResult result,
+    required String nowIso,
+    required bool isInitialPlacement,
+  }) {
+    final prevStatus =
+        (currentMatch['recallWatchStatus']?.toString() ?? '').trim();
+    final prevNotifiedAt =
+        (currentMatch['recallWatchFixNotifiedAt']?.toString() ?? '').trim();
+    final prevCampaigns =
+        ((currentMatch['recallWatchCampaigns'] as List<dynamic>?) ?? const [])
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList();
+    final addedAt = (currentMatch['recallWatchAddedAt']?.toString() ?? '').trim();
+
+    if (prevNotifiedAt.isNotEmpty) {
+      return (
+        updatedMatchMap: <String, dynamic>{
+          ...currentMatch,
+          'isOnRecallWatch': true,
+          'recallWatchAddedAt': addedAt.isNotEmpty ? addedAt : nowIso,
+          'recallWatchStatus': 'fix_available',
+          'recallWatchLastCheckedAt': nowIso,
+        },
+        triggerFixAlert: false,
+        relevantCampaigns: const <NhtsaRecallCampaign>[],
+        campaignBadge: '',
+      );
+    }
+
+    final incompleteNow =
+        result.recalls.where((r) => r.isIncomplete).toList();
+    final noRemedyNow =
+        incompleteNow.where((r) => r.isRemedyUnavailable).toList();
+
+    if (noRemedyNow.isNotEmpty) {
+      final badge = _formatRecallCampaignLabels(noRemedyNow);
+      final trackedIds = <String>[
+        for (final r in incompleteNow)
+          if (r.campaignNumber.trim().isNotEmpty) r.campaignNumber.trim(),
+      ];
+      return (
+        updatedMatchMap: <String, dynamic>{
+          ...currentMatch,
+          'isOnRecallWatch': true,
+          'recallWatchAddedAt': addedAt.isNotEmpty ? addedAt : nowIso,
+          'recallWatchUpdatedAt': nowIso,
+          'recallWatchStatus': 'watching_waiting_for_fix',
+          'recallWatchSummary':
+              'Active Recall ($badge) — Waiting for Manufacturer Fix',
+          'recallWatchCampaigns': trackedIds,
+          'recallWatchLastCheckedAt': nowIso,
+          'recallWatchFixNotifiedAt': null,
+        },
+        triggerFixAlert: false,
+        relevantCampaigns: noRemedyNow,
+        campaignBadge: badge,
+      );
+    }
+
+    if (incompleteNow.isNotEmpty) {
+      // Vehicle has an active recall AND all active recalls now have an available fix!
+      final badge = _formatRecallCampaignLabels(incompleteNow);
+      final trackedIds = <String>[
+        for (final r in incompleteNow)
+          if (r.campaignNumber.trim().isNotEmpty) r.campaignNumber.trim(),
+      ];
+      return (
+        updatedMatchMap: <String, dynamic>{
+          ...currentMatch,
+          'isOnRecallWatch': true,
+          'recallWatchAddedAt': addedAt.isNotEmpty ? addedAt : nowIso,
+          'recallWatchUpdatedAt': nowIso,
+          'recallWatchStatus': 'fix_available',
+          'recallWatchSummary':
+              'Recall Fix Available ($badge) — Call Appointment Added to Calendar',
+          'recallWatchCampaigns': trackedIds,
+          'recallWatchLastCheckedAt': nowIso,
+          'recallWatchFixNotifiedAt': nowIso,
+        },
+        triggerFixAlert: true,
+        relevantCampaigns: incompleteNow,
+        campaignBadge: badge,
+      );
+    }
+
+    // 0 incomplete recalls currently on VIN
+    if (!isInitialPlacement && prevStatus == 'watching_waiting_for_fix') {
+      // Previously had an active recall awaiting a fix, and now all open recalls are fixed/closed!
+      final matchedComplete = result.recalls
+          .where((r) => prevCampaigns.contains(r.campaignNumber.trim()))
+          .toList();
+      final badge = matchedComplete.isNotEmpty
+          ? _formatRecallCampaignLabels(matchedComplete)
+          : (prevCampaigns.isNotEmpty ? prevCampaigns.join(', ') : 'Recall');
+      return (
+        updatedMatchMap: <String, dynamic>{
+          ...currentMatch,
+          'isOnRecallWatch': true,
+          'recallWatchAddedAt': addedAt.isNotEmpty ? addedAt : nowIso,
+          'recallWatchUpdatedAt': nowIso,
+          'recallWatchStatus': 'fix_available',
+          'recallWatchSummary':
+              'Recall Fix Completed ($badge) — Call Appointment Added to Calendar',
+          'recallWatchCampaigns': prevCampaigns,
+          'recallWatchLastCheckedAt': nowIso,
+          'recallWatchFixNotifiedAt': nowIso,
+        },
+        triggerFixAlert: true,
+        relevantCampaigns: matchedComplete,
+        campaignBadge: badge,
+      );
+    }
+
+    return (
+      updatedMatchMap: <String, dynamic>{
+        ...currentMatch,
+        'isOnRecallWatch': true,
+        'recallWatchAddedAt': addedAt.isNotEmpty ? addedAt : nowIso,
+        'recallWatchUpdatedAt': nowIso,
+        'recallWatchStatus': 'no_active_recall',
+        'recallWatchSummary':
+            'No Active Recalls Currently Open — Monitoring NHTSA Recalls',
+        'recallWatchCampaigns': const <String>[],
+        'recallWatchLastCheckedAt': nowIso,
+        'recallWatchFixNotifiedAt': null,
+      },
+      triggerFixAlert: false,
+      relevantCampaigns: const <NhtsaRecallCampaign>[],
+      campaignBadge: '',
+    );
+  }
+
+  static Future<MatchAlertNotification> _scheduleRecallFixCallAndCreateAlert({
+    required GuestProfile guest,
+    required Map<String, dynamic> matchMap,
+    required List<NhtsaRecallCampaign> relevantCampaigns,
+    required String campaignBadge,
+    required String nowIso,
+  }) async {
+    final vinStr = (matchMap['vin']?.toString() ?? '').trim().toUpperCase();
+    final makeStr = (matchMap['make']?.toString() ?? '').trim();
+    final modelStr = (matchMap['model']?.toString() ?? '').trim();
+    final titleStr = (matchMap['title']?.toString() ?? '').trim();
+    final locationStr =
+        (matchMap['location']?.toString() ?? '').trim().isNotEmpty
+            ? matchMap['location'].toString().trim()
+            : 'Preston Automotive Group';
+    final modelLabel = MatchAlertNotification.extractVehicleModelLabel(
+      make: makeStr,
+      model: modelStr,
+      title: titleStr,
+    );
+    final message = MatchAlertNotification.formatRecallFixMessage(
+      clientName: guest.name,
+      make: makeStr,
+      model: modelStr,
+      title: titleStr,
+    );
+    final summaryLine =
+        (matchMap['recallWatchSummary']?.toString() ?? '').trim();
+    final subtitle =
+        'Recall fix available for ${titleStr.isNotEmpty ? titleStr : modelLabel}${campaignBadge.isNotEmpty ? ' ($campaignBadge)' : ''} • Call ${guest.name}';
+
+    await CalendarService.instance.scheduleRecallFixCallForGuest(
+      guest: guest,
+      vehicle: matchMap,
+      recallCampaigns: relevantCampaigns,
+      recallSummary: summaryLine,
+      timeZone: _settings['timezone']?.toString() ?? 'America/New_York',
+    );
+    _calendarEvents =
+        CalendarService.instance.events.map((e) => e.toJson()).toList();
+
+    final alert = MatchAlertNotification(
+      id: 'notif-recall-fix-${guest.id}-$vinStr-${DateTime.now().microsecondsSinceEpoch}',
+      guestId: guest.id,
+      guestName: guest.name,
+      guestPhone: guest.phone,
+      vin: vinStr,
+      vehicleModel: modelLabel,
+      vehicleTitle: titleStr,
+      message: message,
+      alertType: 'recall_fix_available',
+      subtitle: subtitle,
+      location: locationStr,
+      price: (matchMap['price'] as num?)?.toDouble(),
+      createdAt: nowIso,
+      read: false,
+    );
+    _notifications.insert(0, alert.toJson());
+    return alert;
+  }
+
+  static Future<
+      ({
+        GuestProfile guest,
+        List<VehicleMatch> matches,
+        VehicleMatch match,
+        bool fixTriggered,
+      })> setMatchRecallWatch({
+    required String guestId,
+    required String vin,
+    required bool watch,
+  }) async {
+    await ensureInitialized();
+    final gIdx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
+    if (gIdx == -1) throw Exception('Guest not found');
+
+    final cleanKey = vin.trim();
+    final mIdx = _matches.indexWhere(
+      (m) =>
+          m['guestId']?.toString() == guestId &&
+          (m['vin']?.toString() == cleanKey || m['id']?.toString() == cleanKey),
+    );
+    if (mIdx == -1) throw Exception('Vehicle match not found');
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final prev = _matches[mIdx];
+    final title = (prev['title']?.toString() ?? '').trim();
+    final rawMatchVin = (prev['vin']?.toString() ?? cleanKey).trim();
+
+    if (!watch) {
+      final clearedMap = <String, dynamic>{
+        ...prev,
+        'isOnRecallWatch': false,
+        'recallWatchAddedAt': null,
+        'recallWatchUpdatedAt': nowIso,
+        'recallWatchStatus': '',
+        'recallWatchSummary': '',
+        'recallWatchCampaigns': const <String>[],
+        'recallWatchLastCheckedAt': null,
+        'recallWatchFixNotifiedAt': null,
+      };
+      _matches[mIdx] = clearedMap;
+      _guests[gIdx] = <String, dynamic>{
+        ..._guests[gIdx],
+        'updatedAt': nowIso,
+      };
+      _recordBackupSnapshotSync(
+        label:
+            'Auto-Backup • Removed Recall Watch ${title.isNotEmpty ? title : rawMatchVin}',
+      );
+      await _persist();
+      onDataMutatedForCloudSave?.call();
+      final refreshed = await getGuestWithMatches(guestId);
+      return (
+        guest: refreshed.guest,
+        matches: refreshed.matches,
+        match: VehicleMatch.fromJson(clearedMap),
+        fixTriggered: false,
+      );
+    }
+
+    final validation = NhtsaRecallService.validateAndNormalizeVin(rawMatchVin);
+    if (!validation.valid) {
+      throw Exception(
+        'Recall Watch requires a valid 17-character VIN on the vehicle listing.',
+      );
+    }
+
+    _guests[gIdx] = _normalizeGuestMap(_guests[gIdx]);
+    final guest = _hydrateGuest(_guests[gIdx]);
+    final baseWatchingMap = <String, dynamic>{
+      ...prev,
+      'vin': validation.vin,
+      'isOnRecallWatch': true,
+      'recallWatchAddedAt': nowIso,
+      'recallWatchUpdatedAt': nowIso,
+      'recallWatchStatus': 'pending_check',
+      'recallWatchSummary':
+          'On Recall Watch — Checking NHTSA & OEM recall status...',
+      'recallWatchCampaigns': const <String>[],
+      'recallWatchLastCheckedAt': null,
+      'recallWatchFixNotifiedAt': null,
+    };
+
+    Map<String, dynamic> finalMatchMap = baseWatchingMap;
+    bool fixTriggered = false;
+    final createdAlerts = <MatchAlertNotification>[];
+
+    try {
+      final checkRes = await checkVinRecalls(validation.vin);
+      final eval = _computeRecallWatchUpdateFromCheck(
+        currentMatch: baseWatchingMap,
+        guest: guest,
+        result: checkRes.result,
+        nowIso: nowIso,
+        isInitialPlacement: true,
+      );
+      finalMatchMap = eval.updatedMatchMap;
+      if (eval.triggerFixAlert) {
+        fixTriggered = true;
+        final alert = await _scheduleRecallFixCallAndCreateAlert(
+          guest: guest,
+          matchMap: finalMatchMap,
+          relevantCampaigns: eval.relevantCampaigns,
+          campaignBadge: eval.campaignBadge,
+          nowIso: nowIso,
+        );
+        createdAlerts.add(alert);
+      }
+    } catch (_) {
+      finalMatchMap = <String, dynamic>{
+        ...baseWatchingMap,
+        'recallWatchStatus': 'pending_check',
+        'recallWatchSummary':
+            'On Recall Watch — Will check NHTSA recall status when online',
+      };
+    }
+
+    // Re-locate index in case checkVinRecalls yielded async work
+    final currentIdx = _matches.indexWhere(
+      (m) =>
+          m['guestId']?.toString() == guestId &&
+          (m['vin']?.toString() == validation.vin ||
+              m['vin']?.toString() == cleanKey ||
+              m['id']?.toString() == prev['id']),
+    );
+    if (currentIdx != -1) {
+      _matches[currentIdx] = finalMatchMap;
+    }
+    final latestGIdx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
+    if (latestGIdx != -1) {
+      _guests[latestGIdx] = <String, dynamic>{
+        ..._guests[latestGIdx],
+        'updatedAt': nowIso,
+      };
+    }
+
+    _recordBackupSnapshotSync(
+      label:
+          'Auto-Backup • Recall Watch ${title.isNotEmpty ? title : validation.vin}',
+    );
+    await _persist();
+    if (createdAlerts.isNotEmpty) {
+      await MatchNotificationService.instance
+          .dispatchNewNotifications(createdAlerts);
+    }
+    onDataMutatedForCloudSave?.call();
+
+    final refreshed = await getGuestWithMatches(guestId);
+    return (
+      guest: refreshed.guest,
+      matches: refreshed.matches,
+      match: VehicleMatch.fromJson(finalMatchMap),
+      fixTriggered: fixTriggered,
+    );
+  }
+
+  static bool _isEvaluatingRecallWatches = false;
+
+  /// Re-checks all active Recall Watch vehicles (or for a specific [guestId]) and
+  /// automatically dispatches a notification + adds a same-day `"Call <Guest>"`
+  /// appointment to the calendar as soon as an active recall has a fix.
+  static Future<int> evaluateActiveRecallWatches({
+    String? guestId,
+    bool force = false,
+  }) async {
+    await ensureInitialized();
+    if (_isEvaluatingRecallWatches) return 0;
+
+    final now = DateTime.now();
+    final throttleBypassed = force || NhtsaRecallService.hasMockCheckHandler;
+
+    final candidates = <Map<String, dynamic>>[];
+    for (final m in _matches) {
+      if (!_isRecallWatchMap(m)) continue;
+      if (guestId != null && m['guestId']?.toString() != guestId) continue;
+      final notifiedAt =
+          (m['recallWatchFixNotifiedAt']?.toString() ?? '').trim();
+      if (notifiedAt.isNotEmpty) continue;
+
+      if (!throttleBypassed) {
+        final lastCheckedStr =
+            (m['recallWatchLastCheckedAt']?.toString() ?? '').trim();
+        final lastChecked = DateTime.tryParse(lastCheckedStr);
+        if (lastChecked != null &&
+            now.difference(lastChecked) < const Duration(minutes: 10)) {
+          continue;
+        }
+      }
+      candidates.add(m);
+    }
+
+    if (candidates.isEmpty) return 0;
+
+    _isEvaluatingRecallWatches = true;
+    int fixesTriggered = 0;
+    bool mutated = false;
+    final createdAlerts = <MatchAlertNotification>[];
+    final resultsByVin = <String, VinRecallCheckResult>{};
+
+    try {
+      for (final candidate in candidates) {
+        final rawVin = (candidate['vin']?.toString() ?? '').trim();
+        final validation = NhtsaRecallService.validateAndNormalizeVin(rawVin);
+        if (!validation.valid) continue;
+
+        VinRecallCheckResult? checkResult = resultsByVin[validation.vin];
+        if (checkResult == null) {
+          try {
+            final res = await checkVinRecalls(validation.vin);
+            checkResult = res.result;
+            resultsByVin[validation.vin] = checkResult;
+          } catch (_) {
+            continue;
+          }
+        }
+
+        final gid = (candidate['guestId']?.toString() ?? '').trim();
+        final gIdx = _guests.indexWhere((g) => g['id']?.toString() == gid);
+        if (gIdx == -1) continue;
+        final mIdx = _matches.indexWhere(
+          (m) =>
+              m['guestId']?.toString() == gid &&
+              (m['vin']?.toString() ?? '').trim().toUpperCase() ==
+                  validation.vin,
+        );
+        if (mIdx == -1 || !_isRecallWatchMap(_matches[mIdx])) continue;
+
+        final latestMatch = _matches[mIdx];
+        if ((latestMatch['recallWatchFixNotifiedAt']?.toString() ?? '')
+            .trim()
+            .isNotEmpty) {
+          continue;
+        }
+
+        _guests[gIdx] = _normalizeGuestMap(_guests[gIdx]);
+        final guest = _hydrateGuest(_guests[gIdx]);
+        final nowIso = DateTime.now().toUtc().toIso8601String();
+        final prevStatus =
+            (latestMatch['recallWatchStatus']?.toString() ?? '').trim();
+
+        final eval = _computeRecallWatchUpdateFromCheck(
+          currentMatch: latestMatch,
+          guest: guest,
+          result: checkResult,
+          nowIso: nowIso,
+          isInitialPlacement: prevStatus == 'pending_check' || prevStatus.isEmpty,
+        );
+
+        _matches[mIdx] = eval.updatedMatchMap;
+        mutated = true;
+
+        if (eval.triggerFixAlert) {
+          fixesTriggered++;
+          _guests[gIdx] = <String, dynamic>{
+            ..._guests[gIdx],
+            'updatedAt': nowIso,
+          };
+          final alert = await _scheduleRecallFixCallAndCreateAlert(
+            guest: guest,
+            matchMap: eval.updatedMatchMap,
+            relevantCampaigns: eval.relevantCampaigns,
+            campaignBadge: eval.campaignBadge,
+            nowIso: nowIso,
+          );
+          createdAlerts.add(alert);
+        }
+      }
+
+      if (mutated) {
+        await _persist();
+      }
+      if (createdAlerts.isNotEmpty) {
+        await MatchNotificationService.instance
+            .dispatchNewNotifications(createdAlerts);
+      }
+      if (fixesTriggered > 0 && !_isRunningBatch) {
+        onDataMutatedForCloudSave?.call();
+      }
+    } finally {
+      _isEvaluatingRecallWatches = false;
+    }
+
+    return fixesTriggered;
   }
 
   static Future<ThirdPartySearchResult> searchThirdPartyDealershipWebsite({
@@ -2656,6 +3167,11 @@ class LocalScoutEngine {
       }
     }
 
+    if (mockLiveWebsiteVins == null ||
+        NhtsaRecallService.hasMockCheckHandler) {
+      await evaluateActiveRecallWatches(guestId: guestId, force: force);
+    }
+
     return (
       verified: true,
       removedCount: removedCount,
@@ -2784,7 +3300,8 @@ class LocalScoutEngine {
     };
     final existingNotifKeys = <String>{
       for (final n in _notifications)
-        '${n['guestId']?.toString() ?? ''}::${n['vin']?.toString() ?? ''}',
+        if (n['alertType']?.toString() != 'recall_fix_available')
+          '${n['guestId']?.toString() ?? ''}::${n['vin']?.toString() ?? ''}',
     };
     final createdAlerts = <MatchAlertNotification>[];
     final vehiclesNeedingCallEvent = <Map<String, dynamic>>[];
@@ -2914,6 +3431,21 @@ class LocalScoutEngine {
               prev?['isSelectedCandidate'] == 1,
           'selectedAt': prev?['selectedAt'],
           'selectedUpdatedAt': prev?['selectedUpdatedAt'],
+          'isOnRecallWatch': _isRecallWatchMap(prev),
+          if (prev?['recallWatchAddedAt'] != null)
+            'recallWatchAddedAt': prev?['recallWatchAddedAt'],
+          if (prev?['recallWatchUpdatedAt'] != null)
+            'recallWatchUpdatedAt': prev?['recallWatchUpdatedAt'],
+          if ((prev?['recallWatchStatus']?.toString() ?? '').isNotEmpty)
+            'recallWatchStatus': prev?['recallWatchStatus'],
+          if ((prev?['recallWatchSummary']?.toString() ?? '').isNotEmpty)
+            'recallWatchSummary': prev?['recallWatchSummary'],
+          if (prev?['recallWatchCampaigns'] != null)
+            'recallWatchCampaigns': prev?['recallWatchCampaigns'],
+          if (prev?['recallWatchLastCheckedAt'] != null)
+            'recallWatchLastCheckedAt': prev?['recallWatchLastCheckedAt'],
+          if (prev?['recallWatchFixNotifiedAt'] != null)
+            'recallWatchFixNotifiedAt': prev?['recallWatchFixNotifiedAt'],
         });
 
         // Fire OS notification ONLY when a brand-new VIN is discovered AFTER initial search
@@ -3095,6 +3627,9 @@ class LocalScoutEngine {
     if (createdAlerts.isNotEmpty) {
       await MatchNotificationService.instance
           .dispatchNewNotifications(createdAlerts);
+    }
+    if (!isSeedSearch) {
+      await evaluateActiveRecallWatches(guestId: guestId, force: true);
     }
     if (!_isRunningBatch) {
       onDataMutatedForCloudSave?.call();
@@ -5104,6 +5639,36 @@ class LocalScoutEngine {
           final mergedSelUpd =
               remoteSelWins ? rm['selectedUpdatedAt'] : existing['selectedUpdatedAt'];
 
+          final rmRwUpd =
+              (rm['recallWatchUpdatedAt'] ?? rm['recallWatchAddedAt'] ?? '')
+                  .toString();
+          final locRwUpd = (existing['recallWatchUpdatedAt'] ??
+                  existing['recallWatchAddedAt'] ??
+                  '')
+              .toString();
+          final remoteRwWins =
+              (rmRwUpd.isNotEmpty && rmRwUpd.compareTo(locRwUpd) >= 0) ||
+                  (locRwUpd.isEmpty && _isRecallWatchMap(rm));
+          final rwSrc = remoteRwWins ? rm : existing;
+          final mergedRwFields = <String, dynamic>{
+            'isOnRecallWatch': _isRecallWatchMap(rwSrc),
+            'recallWatchAddedAt': rwSrc['recallWatchAddedAt'],
+            'recallWatchUpdatedAt': rwSrc['recallWatchUpdatedAt'],
+            'recallWatchStatus': rwSrc['recallWatchStatus'] ?? '',
+            'recallWatchSummary': rwSrc['recallWatchSummary'] ?? '',
+            'recallWatchCampaigns':
+                rwSrc['recallWatchCampaigns'] ?? const <String>[],
+            'recallWatchLastCheckedAt': rwSrc['recallWatchLastCheckedAt'],
+            'recallWatchFixNotifiedAt':
+                (rm['recallWatchFixNotifiedAt']?.toString().trim().isNotEmpty ??
+                        false)
+                    ? rm['recallWatchFixNotifiedAt']
+                    : existing['recallWatchFixNotifiedAt'],
+          };
+          if (!_isRecallWatchMap(rwSrc)) {
+            mergedRwFields['recallWatchFixNotifiedAt'] = null;
+          }
+
           if (rmSeen.compareTo(localSeen) > 0) {
             final localFound = (existing['foundAt'] ?? rmSeen).toString();
             final remoteFound = (rm['foundAt'] ?? rmSeen).toString();
@@ -5118,14 +5683,17 @@ class LocalScoutEngine {
               'isSelectedCandidate': mergedIsSel,
               'selectedAt': mergedSelAt,
               'selectedUpdatedAt': mergedSelUpd,
+              ...mergedRwFields,
             };
             localChanged = true;
-          } else if (rmSelUpd.isNotEmpty && rmSelUpd.compareTo(locSelUpd) > 0) {
+          } else if ((rmSelUpd.isNotEmpty && rmSelUpd.compareTo(locSelUpd) > 0) ||
+              (rmRwUpd.isNotEmpty && rmRwUpd.compareTo(locRwUpd) > 0)) {
             _matches[existingIdx] = <String, dynamic>{
               ...existing,
               'isSelectedCandidate': mergedIsSel,
               'selectedAt': mergedSelAt,
               'selectedUpdatedAt': mergedSelUpd,
+              ...mergedRwFields,
             };
             localChanged = true;
           }
@@ -5269,7 +5837,7 @@ class LocalScoutEngine {
     final mParts = [...matches]
         .map(
           (m) =>
-              '${m['guestId']}::${m['vin']}::${m['price']}::${(m['isSelectedCandidate'] == true || m['isSelectedCandidate'] == 1) ? '1' : '0'}',
+              '${m['guestId']}::${m['vin']}::${m['price']}::${(m['isSelectedCandidate'] == true || m['isSelectedCandidate'] == 1) ? '1' : '0'}::${_isRecallWatchMap(m) ? '1' : '0'}:${m['recallWatchStatus'] ?? ''}',
         )
         .toList()
       ..sort();
@@ -5803,11 +6371,83 @@ class LocalScoutEngine {
       _recallResultsByVin.removeWhere((k, _) => !keepVins.contains(k));
     }
     await _persist();
+    if (!_isEvaluatingRecallWatches) {
+      await _applyKnownRecallResultToWatchedMatches(result);
+    }
 
     final recent = _recallChecks
         .map((r) => RecentVinRecallEntry.fromJson(r))
         .toList();
     return (result: result, recent: recent);
+  }
+
+  static Future<void> _applyKnownRecallResultToWatchedMatches(
+    VinRecallCheckResult result,
+  ) async {
+    final targetVin = result.vin.trim().toUpperCase();
+    if (targetVin.isEmpty) return;
+
+    bool mutated = false;
+    int fixesTriggered = 0;
+    final createdAlerts = <MatchAlertNotification>[];
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    for (var mIdx = 0; mIdx < _matches.length; mIdx++) {
+      final m = _matches[mIdx];
+      if (!_isRecallWatchMap(m)) continue;
+      final mVin = (m['vin']?.toString() ?? '').trim().toUpperCase();
+      if (mVin != targetVin) continue;
+      if ((m['recallWatchFixNotifiedAt']?.toString() ?? '')
+          .trim()
+          .isNotEmpty) {
+        continue;
+      }
+
+      final gid = (m['guestId']?.toString() ?? '').trim();
+      final gIdx = _guests.indexWhere((g) => g['id']?.toString() == gid);
+      if (gIdx == -1) continue;
+
+      _guests[gIdx] = _normalizeGuestMap(_guests[gIdx]);
+      final guest = _hydrateGuest(_guests[gIdx]);
+      final prevStatus = (m['recallWatchStatus']?.toString() ?? '').trim();
+      final eval = _computeRecallWatchUpdateFromCheck(
+        currentMatch: m,
+        guest: guest,
+        result: result,
+        nowIso: nowIso,
+        isInitialPlacement: prevStatus == 'pending_check' || prevStatus.isEmpty,
+      );
+
+      _matches[mIdx] = eval.updatedMatchMap;
+      mutated = true;
+
+      if (eval.triggerFixAlert) {
+        fixesTriggered++;
+        _guests[gIdx] = <String, dynamic>{
+          ..._guests[gIdx],
+          'updatedAt': nowIso,
+        };
+        final alert = await _scheduleRecallFixCallAndCreateAlert(
+          guest: guest,
+          matchMap: eval.updatedMatchMap,
+          relevantCampaigns: eval.relevantCampaigns,
+          campaignBadge: eval.campaignBadge,
+          nowIso: nowIso,
+        );
+        createdAlerts.add(alert);
+      }
+    }
+
+    if (mutated) {
+      await _persist();
+    }
+    if (createdAlerts.isNotEmpty) {
+      await MatchNotificationService.instance
+          .dispatchNewNotifications(createdAlerts);
+    }
+    if (fixesTriggered > 0 && !_isRunningBatch) {
+      onDataMutatedForCloudSave?.call();
+    }
   }
 
   static Future<({VinRecallCheckResult result, List<RecentVinRecallEntry> recent})>
@@ -6807,6 +7447,7 @@ class LocalScoutEngine {
     _scheduleTimer = null;
     _initialized = false;
     _isRepairingZeroScannedGuests = false;
+    _isEvaluatingRecallWatches = false;
     _configFetchedAt = null;
     _lastGlobalWebsiteReconcileAt = null;
     _mockWebsiteVinsVerifier = null;

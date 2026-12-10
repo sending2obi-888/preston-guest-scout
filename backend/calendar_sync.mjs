@@ -575,6 +575,132 @@ export async function scheduleSameDayGuestCallEvent({
   return { created: true, event: mapCalendarEventRow(savedRow) };
 }
 
+export async function scheduleRecallFixGuestCallEvent({
+  guest,
+  vehicle = {},
+  recallSummary = '',
+  recallCampaigns = [],
+  accessToken = '',
+} = {}) {
+  if (!guest || !vehicle) {
+    return { created: false, reason: 'NO_VEHICLE' };
+  }
+
+  const timeZone = getSetting('timezone') || 'America/New_York';
+  const now = new Date();
+  const todayParts = getZonedDateTimeParts(now, timeZone);
+  const eventDate = todayParts.dateStr;
+  const vinUpper = String(vehicle.vin || '').trim().toUpperCase();
+  const modelLabel = [vehicle.make, vehicle.model].filter(Boolean).join(' ').trim() || vehicle.title || 'Vehicle';
+  const title = `Call ${guest.name || 'Client'} — Recall Fix Available: ${modelLabel}`;
+  const priceStr =
+    vehicle.price != null && Number(vehicle.price) > 0
+      ? `$${Math.round(Number(vehicle.price)).toLocaleString('en-US')}`
+      : 'Call for Price';
+  const location = String(vehicle.location || 'Preston Automotive Group').trim();
+
+  const descLines = [
+    'Recall Fix follow-up call scheduled automatically by Preston Motor Guest Scout (Recall Watch).',
+    '',
+    `Client: ${guest.name || 'Client'}`,
+    guest.phone ? `Phone: ${guest.phone}` : '',
+    guest.email ? `Email: ${guest.email}` : '',
+    '',
+    'Watched Vehicle Now Ready for Recall Fix / Delivery:',
+    `• ${vehicle.title || modelLabel} — ${priceStr} at ${location}`,
+    vinUpper ? `  VIN: ${vinUpper}` : '',
+    vehicle.listingUrl ? `  ${vehicle.listingUrl}` : '',
+    recallSummary ? `\nRecall Watch Update: ${recallSummary}` : '',
+    ...(Array.isArray(recallCampaigns) && recallCampaigns.length > 0
+      ? [
+          '',
+          'Recall Campaign Details:',
+          ...recallCampaigns.slice(0, 5).map(
+            (c) =>
+              `• NHTSA #${c.campaignNumber || ''}${c.oemRecallNumber ? ` (OEM #${c.oemRecallNumber})` : ''} — ${c.component || ''}${c.remedy ? `\n  Remedy: ${c.remedy}` : ''}`
+          ),
+        ]
+      : []),
+  ].filter(Boolean);
+  const description = descLines.join('\n');
+  const vehicleSummary = `${modelLabel} • Recall Fix Available`;
+
+  const localOnlyMode =
+    getSetting('calendar_provider_mode') === 'local_only' ||
+    process.env.PRESTON_CALENDAR_PROVIDER === 'local_only';
+  const token = String(accessToken || getSetting('calendar_oauth_access_token') || '').trim();
+  const gcalCliReady = !localOnlyMode && (await checkGcalendarCliAvailable());
+
+  let busyIntervals = [];
+  if (!localOnlyMode && token) {
+    busyIntervals = await fetchBusyIntervalsViaOAuth(token, eventDate, todayParts.timeZone);
+  } else if (gcalCliReady) {
+    busyIntervals = await fetchBusyIntervalsViaGcalendarCli(eventDate, todayParts.timeZone);
+  }
+
+  const slot = computeSameDayCallSlot({
+    now,
+    timeZone: todayParts.timeZone,
+    busyIntervals,
+  });
+
+  let externalInfo = {
+    externalEventId: '',
+    calendarLink: '',
+    provider: 'in_app_calendar',
+  };
+
+  if (!localOnlyMode && token) {
+    try {
+      externalInfo = await createEventViaOAuth({
+        accessToken: token,
+        title,
+        description,
+        location,
+        startRfc3339: slot.startRfc3339,
+        endRfc3339: slot.endRfc3339,
+        timeZone: slot.timeZone,
+      });
+    } catch {}
+  } else if (gcalCliReady) {
+    try {
+      externalInfo = await createEventViaGcalendarCli({
+        title,
+        description,
+        location,
+        startRfc3339: slot.startRfc3339,
+        endRfc3339: slot.endRfc3339,
+        timeZone: slot.timeZone,
+      });
+    } catch {}
+  }
+
+  const eventId = `cal-recall-fix-${guest.id}-${vinUpper || crypto.randomUUID()}`;
+  const nowIso = now.toISOString();
+  upsertCalendarEventStmt.run({
+    id: eventId,
+    guest_id: guest.id,
+    guest_name: guest.name,
+    guest_phone: guest.phone || '',
+    event_date: `${slot.eventDate}#recall-${vinUpper || 'fix'}`,
+    start_at: slot.startRfc3339,
+    end_at: slot.endRfc3339,
+    title,
+    description,
+    location,
+    vehicle_summary: vehicleSummary,
+    external_event_id: externalInfo.externalEventId,
+    calendar_link: externalInfo.calendarLink,
+    provider: externalInfo.provider,
+    created_at: nowIso,
+  });
+
+  const savedRow = db
+    .prepare('SELECT * FROM calendar_call_events WHERE id = ?')
+    .get(eventId);
+  return { created: true, event: mapCalendarEventRow(savedRow) };
+}
+
 export async function getCalendarStatus() {
   const permissionGranted = getSetting('calendar_permission_granted') === '1';
   const promptDismissed = getSetting('calendar_prompt_dismissed') === '1';

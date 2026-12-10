@@ -356,6 +356,85 @@ class ApiService {
     );
   }
 
+  static Future<
+      ({
+        GuestProfile guest,
+        List<VehicleMatch> matches,
+        VehicleMatch match,
+        bool fixTriggered,
+      })> setMatchRecallWatch({
+    required String guestId,
+    required String vin,
+    required bool watch,
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.setMatchRecallWatch(
+        guestId: guestId,
+        vin: vin,
+        watch: watch,
+      );
+    }
+    final res = await http.patch(
+      Uri.parse(
+        '$baseUrl/api/guests/${Uri.encodeComponent(guestId)}/matches/${Uri.encodeComponent(vin)}',
+      ),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode({'recallWatch': watch}),
+    );
+    if (res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err['error'] ?? 'Failed to update Recall Watch status');
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final fixTriggered = data['fixTriggered'] == true;
+    if (fixTriggered) {
+      await fetchNotifications();
+      await fetchCalendarStatus();
+    }
+    return (
+      guest: GuestProfile.fromJson(data['guest'] as Map<String, dynamic>),
+      matches: (data['matches'] as List<dynamic>? ?? [])
+          .map((e) => VehicleMatch.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      match: VehicleMatch.fromJson(data['match'] as Map<String, dynamic>),
+      fixTriggered: fixTriggered,
+    );
+  }
+
+  static Future<int> evaluateRecallWatches({
+    String? guestId,
+    bool force = false,
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.evaluateActiveRecallWatches(
+        guestId: guestId,
+        force: force,
+      );
+    }
+    try {
+      final res = await http.post(
+        Uri.parse('$baseUrl/api/recall-watch/evaluate'),
+        headers: _headers(jsonBody: true),
+        body: jsonEncode({
+          'guestId': ?guestId,
+          'force': force,
+        }),
+      );
+      if (res.statusCode != 200) return 0;
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final triggered = (data['fixesTriggered'] as num?)?.toInt() ?? 0;
+      if (triggered > 0) {
+        await fetchNotifications();
+        await fetchCalendarStatus();
+      }
+      return triggered;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   static Future<ThirdPartySearchResult> searchThirdPartyDealershipWebsite({
     required String guestId,
     required String websiteUrl,

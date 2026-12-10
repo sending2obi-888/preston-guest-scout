@@ -348,6 +348,163 @@ class CalendarService extends ChangeNotifier {
     return event;
   }
 
+  /// Automatically adds a same-day `"Call <Guest> — Recall Fix Available"` appointment
+  /// to the calendar once a vehicle on Recall Watch has a fix for its active recall.
+  Future<CalendarCallEvent?> scheduleRecallFixCallForGuest({
+    required GuestProfile guest,
+    required Map<String, dynamic> vehicle,
+    List<NhtsaRecallCampaign> recallCampaigns = const [],
+    String recallSummary = '',
+    String timeZone = 'America/New_York',
+  }) async {
+    final now = DateTime.now();
+    final slot = CalendarCallEvent.computeSameDaySlot(now);
+    final vinUpper = (vehicle['vin']?.toString() ?? '').trim().toUpperCase();
+    final dedupeId = 'cal-recall-fix-${guest.id}-${vinUpper.isNotEmpty ? vinUpper : 'vehicle'}';
+
+    final title = CalendarCallEvent.buildRecallFixCallTitle(
+      clientName: guest.name,
+      make: vehicle['make']?.toString() ?? '',
+      model: vehicle['model']?.toString() ?? '',
+      title: vehicle['title']?.toString() ?? '',
+    );
+    final description = CalendarCallEvent.buildRecallFixCallDescription(
+      guest: guest,
+      vehicle: vehicle,
+      recallCampaigns: recallCampaigns,
+      recallSummary: recallSummary,
+    );
+    final location =
+        (vehicle['location']?.toString() ?? '').trim().isNotEmpty
+            ? vehicle['location'].toString().trim()
+            : 'Preston Automotive Group';
+    final primaryModel = MatchAlertNotification.extractVehicleModelLabel(
+      make: vehicle['make']?.toString() ?? '',
+      model: vehicle['model']?.toString() ?? '',
+      title: vehicle['title']?.toString() ?? '',
+    );
+    final vehicleSummary = '$primaryModel • Recall Fix Available';
+
+    final existingIdx = _events.indexWhere((e) => e.id == dedupeId);
+    if (existingIdx != -1) {
+      final updated = _events[existingIdx].copyWith(
+        title: title,
+        description: description,
+        location: location,
+        vehicleSummary: vehicleSummary,
+      );
+      _events[existingIdx] = updated;
+      notifyListeners();
+      return updated;
+    }
+
+    String externalEventId = '';
+    String calendarLink = '';
+    String provider = 'in_app_calendar';
+    DateTime finalStartLocal = slot.startLocal;
+    DateTime finalEndLocal = slot.endLocal;
+
+    var createdExternally = false;
+    if (!kIsWeb && _permissionGranted) {
+      try {
+        final rawRes = await _channel.invokeMethod<dynamic>(
+          'createSameDayCallEvent',
+          <String, dynamic>{
+            'title': title,
+            'description': description,
+            'location': location,
+            'startEpochMs': slot.startLocal.millisecondsSinceEpoch,
+            'endEpochMs': slot.endLocal.millisecondsSinceEpoch,
+            'timeZone': timeZone,
+          },
+        );
+        if (rawRes is Map && rawRes['created'] == true) {
+          createdExternally = true;
+          externalEventId = rawRes['eventId']?.toString() ?? '';
+          provider =
+              rawRes['provider']?.toString() ?? 'android_calendar_provider';
+          final adjStart = (rawRes['startEpochMs'] as num?)?.toInt();
+          final adjEnd = (rawRes['endEpochMs'] as num?)?.toInt();
+          if (adjStart != null) {
+            finalStartLocal =
+                DateTime.fromMillisecondsSinceEpoch(adjStart).toLocal();
+          }
+          if (adjEnd != null) {
+            finalEndLocal =
+                DateTime.fromMillisecondsSinceEpoch(adjEnd).toLocal();
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Create directly on Google Calendar if signed in with Google SSO (both Web & Android/Googlebook fallback)
+    final oauthToken = GoogleDriveSyncService.instance.accessToken.trim();
+    if (!createdExternally && oauthToken.isNotEmpty) {
+      try {
+        final res = await http.post(
+          Uri.parse(
+            'https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none',
+          ),
+          headers: <String, String>{
+            'Authorization': 'Bearer $oauthToken',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'summary': title,
+            'description': description,
+            'location': location,
+            'start': <String, dynamic>{
+              'dateTime': finalStartLocal.toUtc().toIso8601String(),
+              'timeZone': timeZone,
+            },
+            'end': <String, dynamic>{
+              'dateTime': finalEndLocal.toUtc().toIso8601String(),
+              'timeZone': timeZone,
+            },
+            'reminders': <String, dynamic>{
+              'useDefault': false,
+              'overrides': <Map<String, dynamic>>[
+                <String, dynamic>{'method': 'popup', 'minutes': 15},
+              ],
+            },
+          }),
+        );
+        if (res.statusCode == 200 || res.statusCode == 201) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          externalEventId = data['id']?.toString() ?? '';
+          calendarLink = data['htmlLink']?.toString() ?? '';
+          provider = 'google_calendar_oauth';
+        } else if (res.statusCode == 401) {
+          unawaited(GoogleDriveSyncService.instance.markSessionExpired());
+        }
+      } catch (_) {}
+    }
+
+    final event = CalendarCallEvent(
+      id: dedupeId,
+      guestId: guest.id,
+      guestName: guest.name,
+      guestPhone: guest.phone,
+      eventDate: slot.eventDate,
+      startAt: finalStartLocal.toIso8601String(),
+      endAt: finalEndLocal.toIso8601String(),
+      title: title,
+      description: description,
+      location: location,
+      vehicleSummary: vehicleSummary,
+      externalEventId: externalEventId,
+      calendarLink: calendarLink,
+      provider: provider,
+      createdAt: now.toUtc().toIso8601String(),
+    );
+
+    _seenEventIds.add(event.id);
+    _events = <CalendarCallEvent>[event, ..._events];
+    onCalendarEventCreated?.call(event);
+    notifyListeners();
+    return event;
+  }
+
   void clearEventsLocally() {
     _events = <CalendarCallEvent>[];
     _seenEventIds.clear();
