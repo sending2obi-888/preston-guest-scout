@@ -472,7 +472,7 @@ function persistEvaluatedMatchesAndNotifications({
     Boolean(onlyTargetId) && allTargets.length > 0 && allTargets[0].id === onlyTargetId;
   const existingRows = db
     .prepare(
-      'SELECT id, vin, target_id, found_at, is_selected_candidate, selected_at, selected_updated_at, is_third_party_candidate FROM matches WHERE guest_id = ?'
+      'SELECT id, vin, target_id, found_at, is_selected_candidate, selected_at, selected_updated_at, is_third_party_candidate, is_manually_linked FROM matches WHERE guest_id = ?'
     )
     .all(guest.id);
   const existingByVin = new Map(
@@ -502,6 +502,7 @@ function persistEvaluatedMatchesAndNotifications({
   if (preservedMatchesByVin instanceof Map && canPruneLive) {
     for (const [prevVin, prevRow] of preservedMatchesByVin.entries()) {
       if (prevRow?.is_third_party_candidate) continue;
+      if (prevRow?.is_manually_linked && prevRow?.is_selected_candidate) continue;
       const upper = String(prevVin || '').trim().toUpperCase();
       if (upper && !foundVinsUpper.has(upper)) {
         removedVins.add(upper);
@@ -521,6 +522,9 @@ function persistEvaluatedMatchesAndNotifications({
           }
           continue;
         }
+        if (r.is_manually_linked && r.is_selected_candidate) {
+          continue;
+        }
         if (
           (r.target_id && !validTargetIds.has(r.target_id)) ||
           !foundVins.has(r.vin)
@@ -537,6 +541,9 @@ function persistEvaluatedMatchesAndNotifications({
           if (!r.is_selected_candidate || foundVins.has(r.vin)) {
             delStmt.run(r.id);
           }
+          continue;
+        }
+        if (r.is_manually_linked && r.is_selected_candidate) {
           continue;
         }
         const belongsToEdited =

@@ -87,7 +87,14 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
       );
       widget.onDataChanged?.call();
       if (!mounted) return;
-      if (!nextSelected && previous.isThirdPartyCandidate) {
+      final stillInMatches = res.matches.any(
+        (m) =>
+            (previous.vin.isNotEmpty &&
+                m.vin.trim().toUpperCase() ==
+                    previous.vin.trim().toUpperCase()) ||
+            m.id == previous.id,
+      );
+      if (!nextSelected && (previous.isThirdPartyCandidate || !stillInMatches)) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(

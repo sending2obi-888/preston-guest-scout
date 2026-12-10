@@ -9673,6 +9673,364 @@ void main() {
     LocalScoutEngine.cancelSchedulerForTest();
     LocalScoutEngine.resetForTest();
   });
+
+  testWidgets(
+      'Simple Inventory Search "Link to Guest" button lets user select an individual vehicle, see current monitored guests, and attach it as a Selected Candidate',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String? storedJson;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') {
+          return storedJson ??
+              jsonEncode({
+                'guests': [],
+                'matches': [],
+                'settings': {'calendarPromptDismissed': true},
+              });
+        }
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['json'] is String) {
+            storedJson = args['json'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    final broncoCandidate = <String, dynamic>{
+      'vin': '3FMCR9B65SRE10001',
+      'stockNumber': 'B10001',
+      'title': '2025 Ford Bronco Sport Big Bend 4x4',
+      'year': 2025,
+      'make': 'Ford',
+      'model': 'Bronco Sport',
+      'trim': 'Big Bend',
+      'condition': 'New',
+      'price': 31990.0,
+      'location': 'Preston Ford of Denton',
+      'drivetrain': '4WD',
+    };
+
+    final rhonda = await LocalScoutEngine.createGuest(
+      name: 'Rhonda Vanvorst',
+      phone: '(302) 555-0148',
+      make: 'Lincoln',
+      model: 'Nautilus',
+      mockCandidatesOverride: const [],
+    );
+    final devon = await LocalScoutEngine.createGuest(
+      name: 'Devon Brooks',
+      phone: '(410) 555-0192',
+      make: 'Ford',
+      model: 'Bronco Sport',
+      mockCandidatesOverride: [broncoCandidate],
+    );
+
+    LocalScoutEngine.setMockPrestonCatalogForTest(<Map<String, dynamic>>[
+      broncoCandidate,
+      {
+        'vin': '5FNYF8H55RB022222',
+        'stockNumber': 'H22222',
+        'title': '2024 Honda Passport EX-L AWD',
+        'year': 2024,
+        'make': 'Honda',
+        'model': 'Passport',
+        'trim': 'EX-L',
+        'condition': 'Pre-Owned',
+        'price': 33990.0,
+        'mileage': 14200,
+        'location': 'Preston Ford of Hurlock',
+        'drivetrain': 'AWD',
+        'transmission': 'Automatic',
+      },
+      {
+        'vin': '5FNYF8H62SB033333',
+        'stockNumber': 'H33333',
+        'title': '2025 Honda Passport TrailSport AWD',
+        'year': 2025,
+        'make': 'Honda',
+        'model': 'Passport',
+        'trim': 'TrailSport',
+        'condition': 'New',
+        'price': 44850.0,
+        'mileage': 12,
+        'location': 'Preston Automotive Group',
+        'drivetrain': 'AWD',
+        'transmission': 'Automatic',
+      },
+    ]);
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 2000);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    int dataChangedCount = 0;
+    String? openedGuestId;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: InventorySearchScreen(
+            onDataChanged: () => dataChangedCount++,
+            onOpenGuestMatches: (gid) => openedGuestId = gid,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Search "honda passport" in Simple Inventory Search
+    await tester.enterText(
+      find.byKey(const ValueKey('inventory_natural_language_input')),
+      'honda passport',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('inventory_search_submit_button')),
+    );
+    await tester.pumpAndSettle();
+
+    // Verify section-level and per-card "Link to Guest" buttons are rendered
+    final sectionLinkBtn =
+        find.byKey(const ValueKey('inventory_section_link_to_guest_button'));
+    final cardLinkBtnExl = find.byKey(
+      const ValueKey('inventory_link_to_guest_button_5FNYF8H55RB022222'),
+    );
+    final cardLinkBtnTrailSport = find.byKey(
+      const ValueKey('inventory_link_to_guest_button_5FNYF8H62SB033333'),
+    );
+    expect(sectionLinkBtn, findsOneWidget);
+    expect(cardLinkBtnExl, findsOneWidget);
+    expect(cardLinkBtnTrailSport, findsOneWidget);
+
+    // 2. Tap section-level "Link to Guest" button -> shows vehicle selector + monitored guests list
+    await tester.tap(sectionLinkBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('link_vehicle_to_guest_dialog')),
+      findsOneWidget,
+    );
+    expect(find.text('Current Monitored Guests (2)'), findsOneWidget);
+    expect(
+      find.byKey(ValueKey('link_guest_option_${rhonda.guest.id}')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(ValueKey('link_guest_option_${devon.guest.id}')),
+      findsOneWidget,
+    );
+
+    // Select the 2024 Honda Passport EX-L AWD individual vehicle inside the dialog
+    await tester.tap(
+      find.byKey(
+        const ValueKey('link_dialog_vehicle_option_5FNYF8H55RB022222'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Filter monitored guests by "Devon" and choose Devon Brooks
+    await tester.enterText(
+      find.byKey(const ValueKey('link_guest_search_input')),
+      'Devon',
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(ValueKey('link_guest_option_${rhonda.guest.id}')),
+      findsNothing,
+    );
+    await tester.tap(
+      find.byKey(ValueKey('link_guest_option_${devon.guest.id}')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(dataChangedCount, 1);
+    expect(
+      find.byKey(const ValueKey('inventory_linked_badge_5FNYF8H55RB022222')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Selected Candidate • Devon Brooks'),
+      findsOneWidget,
+    );
+
+    // Tap "View Guest" in confirmation SnackBar
+    expect(find.text('View Guest'), findsOneWidget);
+    await tester.tap(find.text('View Guest'));
+    await tester.pumpAndSettle();
+    expect(openedGuestId, devon.guest.id);
+
+    // 3. Also test per-card "Link to Guest" button on the 2025 TrailSport -> attach to Rhonda Vanvorst
+    await tester.ensureVisible(cardLinkBtnTrailSport);
+    await tester.pumpAndSettle();
+    await tester.tap(cardLinkBtnTrailSport);
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byKey(ValueKey('link_guest_option_${rhonda.guest.id}')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(dataChangedCount, 2);
+    expect(
+      find.byKey(const ValueKey('inventory_linked_badge_5FNYF8H62SB033333')),
+      findsOneWidget,
+    );
+
+    // 4. Mount GuestMatchesScreen for Devon Brooks (monitoring Ford Bronco Sport)
+    // and verify the linked 2024 Honda Passport EX-L AWD appears as a Selected Candidate!
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GuestMatchesScreen(
+          key: UniqueKey(),
+          guestId: devon.guest.id,
+          onDataChanged: () {},
+          onSelectMatch: (_, _) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('2024 Honda Passport EX-L AWD'), findsOneWidget);
+    expect(find.text('2025 Ford Bronco Sport Big Bend 4x4'), findsOneWidget);
+    expect(find.text('SELECTED CANDIDATE'), findsOneWidget);
+    expect(find.text('Marked Vehicles'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  test(
+      'Manually linked Selected Candidate vehicles persist across twice-daily scans, Google Drive cloud sync, and unselect cleanup',
+      () async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    final broncoUnit = <String, dynamic>{
+      'vin': '1FMDE5BH0TLB44444',
+      'stockNumber': 'FB4444',
+      'title': '2026 Ford Bronco Big Bend 4WD',
+      'year': 2026,
+      'make': 'Ford',
+      'model': 'Bronco',
+      'trim': 'Big Bend',
+      'condition': 'New',
+      'price': 44200.0,
+      'location': 'Preston Ford of Denton',
+      'drivetrain': '4WD',
+    };
+
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Hannah Cole',
+      phone: '(410) 555-0133',
+      make: 'Ford',
+      model: 'Bronco',
+      mockCandidatesOverride: [broncoUnit],
+    );
+
+    LocalScoutEngine.setMockPrestonCatalogForTest(<Map<String, dynamic>>[
+      broncoUnit,
+      {
+        'vin': '5FNYF8H55RB077777',
+        'stockNumber': 'HP7777',
+        'title': '2024 Honda Passport EX-L AWD',
+        'year': 2024,
+        'make': 'Honda',
+        'model': 'Passport',
+        'trim': 'EX-L',
+        'condition': 'Pre-Owned',
+        'price': 34500.0,
+        'location': 'Preston Ford of Hurlock',
+        'drivetrain': 'AWD',
+      },
+    ]);
+
+    final lookup = await LocalScoutEngine.lookupInventoryByVinOrStock(
+      query: '',
+      naturalLanguageQuery: 'honda passport',
+    );
+    expect(lookup.vehicles.length, 1);
+    final passportLookupVehicle = lookup.vehicles.single;
+    expect(passportLookupVehicle.isThirdPartyCandidate, isFalse);
+
+    // Attach Honda Passport to Hannah Cole (who monitors Ford Bronco)
+    final linked = await LocalScoutEngine.linkInventoryVehicleToGuest(
+      guestId: created.guest.id,
+      vehicle: passportLookupVehicle,
+    );
+    expect(linked.match.isSelectedCandidate, isTrue);
+    expect(linked.match.isManuallyLinked, isTrue);
+    expect(linked.guest.selectedCandidateCount, 1);
+    expect(linked.guest.matchCount, 2);
+
+    // Run a scheduled 2:00 PM scan returning only the Ford Bronco criteria match:
+    // the manually linked Honda Passport MUST be preserved as a Selected Candidate!
+    final rescanned = await LocalScoutEngine.runSearchForSingleGuest(
+      created.guest.id,
+      slotLabel: '2:00 PM Daily Search',
+      mockCandidatesOverride: [broncoUnit],
+    );
+    expect(rescanned.matches.length, 2);
+    final passportAfterScan = rescanned.matches.firstWhere(
+      (m) => m.vin == '5FNYF8H55RB077777',
+    );
+    expect(passportAfterScan.isSelectedCandidate, isTrue);
+    expect(passportAfterScan.isManuallyLinked, isTrue);
+    expect(rescanned.guest.selectedCandidateCount, 1);
+
+    // Multi-device Google Drive sync preserves manually linked Selected Candidate
+    // even when lastFullScanAt advanced during the 2:00 PM scan
+    final deviceASnapshot = await LocalScoutEngine.exportCloudSnapshot();
+    final deviceBEmptyMatchesSnapshot = <String, dynamic>{
+      'schemaVersion': 2,
+      'guests': deviceASnapshot['guests'],
+      'matches': [
+        rescanned.matches
+            .firstWhere((m) => m.vin == '1FMDE5BH0TLB44444')
+            .toJson(),
+      ],
+    };
+    final merged = LocalScoutEngine.simulateMultiDeviceCloudMergeForTest(
+      deviceASnapshot: deviceBEmptyMatchesSnapshot,
+      deviceBSnapshot: deviceASnapshot,
+    );
+    final mergedVins = (merged['matches'] as List<dynamic>)
+        .where((m) => (m as Map)['guestId'] == created.guest.id)
+        .map((m) => (m as Map)['vin'].toString())
+        .toSet();
+    expect(mergedVins, containsAll(['1FMDE5BH0TLB44444', '5FNYF8H55RB077777']));
+
+    // Re-apply snapshot and verify unmarking the non-criteria manually linked Passport removes it cleanly
+    await LocalScoutEngine.mergeCloudSnapshot(deviceASnapshot);
+    final afterUnselect = await LocalScoutEngine.setMatchSelectedCandidate(
+      guestId: created.guest.id,
+      vin: '5FNYF8H55RB077777',
+      selected: false,
+    );
+    expect(afterUnselect.guest.selectedCandidateCount, 0);
+    expect(
+      afterUnselect.matches.map((m) => m.vin).toList(),
+      equals(['1FMDE5BH0TLB44444']),
+    );
+
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+  });
 }
 
 

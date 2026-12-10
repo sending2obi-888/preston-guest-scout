@@ -570,6 +570,7 @@ class VehicleMatch {
   final String? recallWatchFixNotifiedAt;
   final bool isThirdPartyCandidate;
   final String sourceWebsite;
+  final bool isManuallyLinked;
 
   const VehicleMatch({
     required this.id,
@@ -620,6 +621,7 @@ class VehicleMatch {
     this.recallWatchFixNotifiedAt,
     this.isThirdPartyCandidate = false,
     this.sourceWebsite = '',
+    this.isManuallyLinked = false,
   });
 
   String get sourceHostLabel {
@@ -648,6 +650,7 @@ class VehicleMatch {
     bool clearRecallWatch = false,
     bool? isThirdPartyCandidate,
     String? sourceWebsite,
+    bool? isManuallyLinked,
   }) {
     return VehicleMatch(
       id: id,
@@ -713,6 +716,7 @@ class VehicleMatch {
       isThirdPartyCandidate:
           isThirdPartyCandidate ?? this.isThirdPartyCandidate,
       sourceWebsite: sourceWebsite ?? this.sourceWebsite,
+      isManuallyLinked: isManuallyLinked ?? this.isManuallyLinked,
     );
   }
 
@@ -726,6 +730,8 @@ class VehicleMatch {
     final rawRwNotified =
         json['recallWatchFixNotifiedAt']?.toString().trim() ?? '';
     final rawSourceWeb = json['sourceWebsite']?.toString().trim() ?? '';
+    final isExternalSourceWeb = rawSourceWeb.isNotEmpty &&
+        !rawSourceWeb.toLowerCase().contains('prestonmotor.com');
     final rawMake = json['make']?.toString() ?? '';
     final rawModel = json['model']?.toString() ?? '';
     var resolvedTrim = json['trim']?.toString() ?? '';
@@ -809,8 +815,10 @@ class VehicleMatch {
       recallWatchFixNotifiedAt: rawRwNotified.isEmpty ? null : rawRwNotified,
       isThirdPartyCandidate: json['isThirdPartyCandidate'] == true ||
           json['isThirdPartyCandidate'] == 1 ||
-          rawSourceWeb.isNotEmpty,
-      sourceWebsite: rawSourceWeb,
+          isExternalSourceWeb,
+      sourceWebsite: isExternalSourceWeb ? rawSourceWeb : '',
+      isManuallyLinked:
+          json['isManuallyLinked'] == true || json['isManuallyLinked'] == 1,
     );
   }
 
@@ -868,6 +876,7 @@ class VehicleMatch {
           'recallWatchFixNotifiedAt': recallWatchFixNotifiedAt,
         if (isThirdPartyCandidate) 'isThirdPartyCandidate': true,
         if (sourceWebsite.isNotEmpty) 'sourceWebsite': sourceWebsite,
+        if (isManuallyLinked) 'isManuallyLinked': true,
       };
 }
 

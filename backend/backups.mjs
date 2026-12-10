@@ -416,7 +416,8 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
       is_selected_candidate, selected_at, selected_updated_at,
       is_on_recall_watch, recall_watch_added_at, recall_watch_updated_at,
       recall_watch_status, recall_watch_summary, recall_watch_campaigns_json,
-      recall_watch_last_checked_at, recall_watch_fix_notified_at
+      recall_watch_last_checked_at, recall_watch_fix_notified_at,
+      is_third_party_candidate, is_manually_linked, source_website
     ) VALUES (
       @id, @guest_id, @vin, @stock_number, @title, @year, @make, @model, @trim, @condition,
       @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @engine,
@@ -426,7 +427,8 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
       @is_selected_candidate, @selected_at, @selected_updated_at,
       @is_on_recall_watch, @recall_watch_added_at, @recall_watch_updated_at,
       @recall_watch_status, @recall_watch_summary, @recall_watch_campaigns_json,
-      @recall_watch_last_checked_at, @recall_watch_fix_notified_at
+      @recall_watch_last_checked_at, @recall_watch_fix_notified_at,
+      @is_third_party_candidate, @is_manually_linked, @source_website
     )
   `);
 
@@ -583,6 +585,10 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
         if (!m || !m.vin) continue;
         const oldTid = String(m.targetId || '');
         const mappedTid = targetIdRemap.get(oldTid) || oldTid;
+        const rawSource = String(m.sourceWebsite || '').trim();
+        const isThirdParty =
+          Boolean(m.isThirdPartyCandidate) ||
+          (Boolean(rawSource) && !rawSource.toLowerCase().includes('prestonmotor.com'));
         insertMatchStmt.run({
           id:
             existing && normRes === 'duplicate'
@@ -638,6 +644,9 @@ export function restoreServerBackup(backupId, { resolution = null } = {}) {
           recall_watch_fix_notified_at: m.recallWatchFixNotifiedAt
             ? String(m.recallWatchFixNotifiedAt)
             : null,
+          is_third_party_candidate: isThirdParty ? 1 : 0,
+          is_manually_linked: m.isManuallyLinked ? 1 : 0,
+          source_website: rawSource,
         });
       }
     }

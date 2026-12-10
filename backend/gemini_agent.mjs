@@ -415,8 +415,11 @@ export function resolveMatchingTargetForStoredMatch(matchObj, guest) {
     Array.isArray(guest.vehicleTargets) && guest.vehicleTargets.length > 0
       ? guest.vehicleTargets
       : [guest];
+  const isManuallyLinkedSelected =
+    Boolean(matchObj.isManuallyLinked) && Boolean(matchObj.isSelectedCandidate);
   if (targets.length === 1) {
-    return doesStoredMatchSatisfyTarget(matchObj, targets[0]) ? targets[0] : null;
+    if (doesStoredMatchSatisfyTarget(matchObj, targets[0])) return targets[0];
+    return isManuallyLinkedSelected ? targets[0] : null;
   }
   const mTid = String(matchObj.targetId || '').trim();
   if (mTid) {
@@ -429,6 +432,13 @@ export function resolveMatchingTargetForStoredMatch(matchObj, guest) {
     if (doesStoredMatchSatisfyTarget(matchObj, t)) {
       return t;
     }
+  }
+  if (isManuallyLinkedSelected && targets.length > 0) {
+    if (mTid) {
+      const assigned = targets.find((t) => String(t.id || '') === mTid);
+      if (assigned) return assigned;
+    }
+    return targets[0];
   }
   return null;
 }

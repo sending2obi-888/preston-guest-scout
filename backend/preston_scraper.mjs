@@ -899,7 +899,7 @@ export function formatLookupVehicleMatch(
     selectedAt: null,
     selectedUpdatedAt: null,
     isThirdPartyCandidate: Boolean(isExternalDealer),
-    sourceWebsite: websiteUrl,
+    sourceWebsite: isExternalDealer ? websiteUrl : '',
   };
 }
 

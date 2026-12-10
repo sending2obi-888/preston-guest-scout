@@ -66,7 +66,10 @@ import {
   lookupThirdPartyVehicleByVinOrStock,
   fetchThirdPartyDealershipInventory,
 } from './third_party_scraper.mjs';
-import { preFilterCandidates } from './gemini_agent.mjs';
+import {
+  preFilterCandidates,
+  resolveMatchingTargetForStoredMatch,
+} from './gemini_agent.mjs';
 import {
   buildNaturalLanguageSearchPreviewChips,
   doesVehicleMatchResidualKeywords,
@@ -1131,12 +1134,24 @@ const server = http.createServer(async (req, res) => {
               : !Boolean(targetMatch.is_selected_candidate);
         const nowIso = new Date().toISOString();
 
+        const rawSourceWeb = String(targetMatch.source_website || '').trim();
         const isThirdParty =
           Boolean(targetMatch.is_third_party_candidate) ||
-          Boolean(String(targetMatch.source_website || '').trim());
+          (Boolean(rawSourceWeb) && !rawSourceWeb.toLowerCase().includes('prestonmotor.com'));
+        const isManuallyLinked = Boolean(targetMatch.is_manually_linked);
+        const guestMapped = mapGuestRow(guestRow);
+        const wouldSatisfyAutomatedCriteria = Boolean(
+          resolveMatchingTargetForStoredMatch(
+            {
+              ...mapMatchRow(targetMatch),
+              isSelectedCandidate: false,
+            },
+            guestMapped
+          )
+        );
 
         let returnedMatch;
-        if (!nextSelected && isThirdParty) {
+        if (!nextSelected && (isThirdParty || (isManuallyLinked && !wouldSatisfyAutomatedCriteria))) {
           db.prepare('DELETE FROM matches WHERE id = ?').run(targetMatch.id);
           returnedMatch = {
             ...mapMatchRow(targetMatch),
@@ -1184,6 +1199,158 @@ const server = http.createServer(async (req, res) => {
           guest: mapGuestRow(updatedGuestRow),
           matches: matchRows.map(mapMatchRow),
           match: returnedMatch,
+        });
+      }
+
+      if (subResource === 'link-vehicle' && !subId && req.method === 'POST') {
+        const guestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+        if (!guestRow) return sendJson(res, 404, { error: 'Guest not found' });
+        const body = await readJsonBody(req);
+        const v = body.vehicle && typeof body.vehicle === 'object' ? body.vehicle : body;
+        const vin = String(v.vin || '').trim();
+        const stockNumber = String(v.stockNumber || '').trim();
+        const effectiveVin =
+          vin ||
+          (stockNumber ? `STOCK-${stockNumber.toUpperCase()}` : `LINK-${crypto.randomUUID().slice(0, 8).toUpperCase()}`);
+        const nowIso = new Date().toISOString();
+        const guest = mapGuestRow(guestRow);
+        const existing = db
+          .prepare('SELECT * FROM matches WHERE guest_id = ? AND UPPER(TRIM(vin)) = ?')
+          .get(guestId, effectiveVin.toUpperCase());
+        const matchId = existing?.id || String(v.id || `match-${crypto.randomUUID()}`);
+
+        const rawSourceWeb = String(v.sourceWebsite || '').trim();
+        const isExternal =
+          Boolean(v.isThirdPartyCandidate) ||
+          (Boolean(rawSourceWeb) && !rawSourceWeb.toLowerCase().includes('prestonmotor.com'));
+        const cleanSourceWeb = isExternal ? rawSourceWeb || String(v.listingUrl || '') : '';
+
+        const tempMapped = {
+          ...v,
+          vin: effectiveVin,
+          stockNumber,
+          isManuallyLinked: false,
+          isSelectedCandidate: false,
+        };
+        const naturalTarget = resolveMatchingTargetForStoredMatch(tempMapped, guest);
+        const primaryTarget = (guest.vehicleTargets || [])[0] || null;
+        const resolvedTargetId = String(
+          existing?.target_id || naturalTarget?.id || primaryTarget?.id || ''
+        );
+        const resolvedTargetLabel = String(
+          existing?.target_label ||
+            (naturalTarget
+              ? formatVehicleTargetLabel(naturalTarget)
+              : 'Linked from Inventory Search')
+        );
+
+        db.prepare(
+          `INSERT INTO matches (
+             id, guest_id, vin, stock_number, title, year, make, model, trim, condition,
+             price, msrp, dealer_fee, location, mileage, drivetrain, transmission, engine,
+             doors, bed_length, body_style, comments_summary,
+             exterior_color, interior_color, photo_url, listing_url,
+             matched_features_json, all_highlights_json, agent_summary, match_score,
+             found_at, search_slot, last_seen_at, target_id, target_label,
+             is_selected_candidate, selected_at, selected_updated_at,
+             is_third_party_candidate, is_manually_linked, source_website
+           ) VALUES (
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?, ?,
+             1, ?, ?,
+             ?, 1, ?
+           )
+           ON CONFLICT(guest_id, vin) DO UPDATE SET
+             price = COALESCE(excluded.price, matches.price),
+             msrp = COALESCE(excluded.msrp, matches.msrp),
+             location = CASE WHEN excluded.location != '' THEN excluded.location ELSE matches.location END,
+             transmission = CASE WHEN excluded.transmission != '' THEN excluded.transmission ELSE matches.transmission END,
+             photo_url = CASE WHEN excluded.photo_url != '' THEN excluded.photo_url ELSE matches.photo_url END,
+             listing_url = CASE WHEN excluded.listing_url != '' THEN excluded.listing_url ELSE matches.listing_url END,
+             last_seen_at = excluded.last_seen_at,
+             is_selected_candidate = 1,
+             selected_at = COALESCE(matches.selected_at, excluded.selected_at),
+             selected_updated_at = excluded.selected_updated_at,
+             is_third_party_candidate = MAX(COALESCE(matches.is_third_party_candidate, 0), excluded.is_third_party_candidate),
+             is_manually_linked = 1,
+             source_website = CASE WHEN excluded.source_website != '' THEN excluded.source_website ELSE matches.source_website END`
+        ).run(
+          matchId,
+          guestId,
+          existing?.vin || effectiveVin,
+          stockNumber || String(existing?.stock_number || ''),
+          String(v.title || existing?.title || effectiveVin),
+          v.year != null ? Number(v.year) : existing?.year ?? null,
+          String(v.make || existing?.make || ''),
+          String(v.model || existing?.model || ''),
+          String(v.trim || existing?.trim || ''),
+          String(v.condition || existing?.condition || ''),
+          v.price != null ? Number(v.price) : null,
+          v.msrp != null ? Number(v.msrp) : null,
+          v.dealerFee != null ? Number(v.dealerFee) : null,
+          String(v.location || existing?.location || 'Preston Automotive Group'),
+          Number(v.mileage ?? existing?.mileage ?? 0),
+          String(v.drivetrain || existing?.drivetrain || ''),
+          String(v.transmission || existing?.transmission || ''),
+          String(v.engine || existing?.engine || ''),
+          String(v.doors || existing?.doors || ''),
+          String(v.bedLength || existing?.bed_length || ''),
+          String(v.bodyStyle || existing?.body_style || ''),
+          String(v.commentsSummary || existing?.comments_summary || ''),
+          String(v.exteriorColor || existing?.exterior_color || ''),
+          String(v.interiorColor || existing?.interior_color || ''),
+          String(v.photoUrl || existing?.photo_url || ''),
+          String(v.listingUrl || existing?.listing_url || 'https://www.prestonmotor.com'),
+          JSON.stringify(Array.isArray(v.matchedFeatures) ? v.matchedFeatures : []),
+          JSON.stringify(Array.isArray(v.allHighlights) ? v.allHighlights : []),
+          String(v.agentSummary || `Manually linked to ${guest.name} from Simple Inventory Search.`),
+          Number(v.matchScore || existing?.match_score || 96),
+          existing?.found_at || String(v.foundAt || nowIso),
+          String(v.searchSlot || 'Linked from Inventory Search'),
+          nowIso,
+          resolvedTargetId,
+          resolvedTargetLabel,
+          nowIso,
+          nowIso,
+          isExternal ? 1 : 0,
+          cleanSourceWeb
+        );
+
+        if (!isExternal) {
+          db.prepare('DELETE FROM delisted_website_vins WHERE vin = ?').run(
+            effectiveVin.toUpperCase()
+          );
+        }
+
+        const nextSeen = [...new Set([...(guest.seenMatchVins || []), effectiveVin])];
+        db.prepare(
+          'UPDATE guests SET seen_match_vins_json = ?, updated_at = ? WHERE id = ?'
+        ).run(JSON.stringify(nextSeen), nowIso, guestId);
+
+        recordServerBackup({
+          label: `Auto-Backup • Linked Vehicle (${v.title || effectiveVin} -> ${guest.name})`,
+        });
+        scheduleAutoSaveToGoogleDrive(bearerToken);
+
+        const updatedGuestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(guestId);
+        const matchRows = db
+          .prepare(
+            'SELECT * FROM matches WHERE guest_id = ? ORDER BY match_score DESC, found_at DESC'
+          )
+          .all(guestId);
+        const savedRow = db
+          .prepare('SELECT * FROM matches WHERE id = ?')
+          .get(matchId);
+
+        return sendJson(res, 200, {
+          ok: true,
+          guest: mapGuestRow(updatedGuestRow),
+          matches: matchRows.map(mapMatchRow),
+          match: mapMatchRow(savedRow),
         });
       }
 
@@ -1591,15 +1758,15 @@ const server = http.createServer(async (req, res) => {
         );
 
         if (body.runImmediateSearch !== false) {
-          // Clear Preston matches belonging to the edited target; keep selected third-party candidates so pruneNonMatchingMatchesForGuest evaluates them against updated criteria
+          // Clear Preston matches belonging to the edited target; keep selected third-party or manually linked candidates
           if (currentTargets.length <= 1) {
             db.prepare(
-              'DELETE FROM matches WHERE guest_id = ? AND NOT (COALESCE(is_third_party_candidate, 0) = 1 AND is_selected_candidate = 1)'
+              'DELETE FROM matches WHERE guest_id = ? AND NOT ((COALESCE(is_third_party_candidate, 0) = 1 OR COALESCE(is_manually_linked, 0) = 1) AND is_selected_candidate = 1)'
             ).run(guestId);
           } else {
             const delStmt = db.prepare('DELETE FROM matches WHERE id = ?');
             for (const r of prevRows) {
-              if (r.is_third_party_candidate && r.is_selected_candidate) continue;
+              if ((r.is_third_party_candidate || r.is_manually_linked) && r.is_selected_candidate) continue;
               const rTid = String(r.target_id || '').trim();
               if (
                 rTid === existingTarget.id ||

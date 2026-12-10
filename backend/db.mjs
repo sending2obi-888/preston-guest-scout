@@ -216,6 +216,7 @@ for (const ddl of [
   `ALTER TABLE matches ADD COLUMN body_style TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN comments_summary TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN is_third_party_candidate INTEGER DEFAULT 0`,
+  `ALTER TABLE matches ADD COLUMN is_manually_linked INTEGER DEFAULT 0`,
   `ALTER TABLE matches ADD COLUMN source_website TEXT DEFAULT ''`,
   `ALTER TABLE matches ADD COLUMN is_on_recall_watch INTEGER DEFAULT 0`,
   `ALTER TABLE matches ADD COLUMN recall_watch_added_at TEXT`,
@@ -661,7 +662,10 @@ export function mapMatchRow(row) {
     recallWatchLastCheckedAt: row.recall_watch_last_checked_at || null,
     recallWatchFixNotifiedAt: row.recall_watch_fix_notified_at || null,
     isThirdPartyCandidate:
-      Boolean(row.is_third_party_candidate) || Boolean(String(row.source_website || '').trim()),
+      Boolean(row.is_third_party_candidate) ||
+      (Boolean(String(row.source_website || '').trim()) &&
+        !String(row.source_website || '').toLowerCase().includes('prestonmotor.com')),
+    isManuallyLinked: Boolean(row.is_manually_linked),
     sourceWebsite: row.source_website || '',
   };
 }

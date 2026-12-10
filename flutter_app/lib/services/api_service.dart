@@ -500,6 +500,47 @@ class ApiService {
     );
   }
 
+  static Future<
+      ({
+        GuestProfile guest,
+        List<VehicleMatch> matches,
+        VehicleMatch match,
+      })> linkInventoryVehicleToGuest({
+    required String guestId,
+    required VehicleMatch vehicle,
+  }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      final res = await LocalScoutEngine.linkInventoryVehicleToGuest(
+        guestId: guestId,
+        vehicle: vehicle,
+      );
+      await fetchLauncherWidgetGuests();
+      return res;
+    }
+    final res = await http.post(
+      Uri.parse(
+        '$baseUrl/api/guests/${Uri.encodeComponent(guestId)}/link-vehicle',
+      ),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode({'vehicle': vehicle.toJson()}),
+    );
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw Exception(
+        data['error']?.toString() ?? 'Failed to link vehicle to guest',
+      );
+    }
+    await fetchLauncherWidgetGuests();
+    return (
+      guest: GuestProfile.fromJson(data['guest'] as Map<String, dynamic>),
+      matches: (data['matches'] as List<dynamic>? ?? [])
+          .map((e) => VehicleMatch.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      match: VehicleMatch.fromJson(data['match'] as Map<String, dynamic>),
+    );
+  }
+
   static Future<({GuestProfile guest, List<VehicleMatch> matches})>
       cancelThirdPartyCandidatesSession({
     required String guestId,

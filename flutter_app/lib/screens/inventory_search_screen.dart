@@ -32,11 +32,15 @@ class _RecentInventoryLookup {
 class InventorySearchScreen extends StatefulWidget {
   final SystemStatus status;
   final VoidCallback? onOpenSettings;
+  final VoidCallback? onDataChanged;
+  final void Function(String guestId)? onOpenGuestMatches;
 
   const InventorySearchScreen({
     super.key,
     this.status = const SystemStatus(),
     this.onOpenSettings,
+    this.onDataChanged,
+    this.onOpenGuestMatches,
   });
 
   @override
@@ -55,6 +59,7 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
   String? _errorMessage;
   InventoryLookupResult? _result;
   final List<_RecentInventoryLookup> _recentLookups = [];
+  final Map<String, List<String>> _linkedGuestNamesByVehicleKey = {};
 
   final NumberFormat _currencyFmt = NumberFormat.currency(
     symbol: r'$',
@@ -236,6 +241,62 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
             autoPullOnInit: true,
           ),
         ),
+      ),
+    );
+  }
+
+  static String _vehicleKeyFor(VehicleMatch v) {
+    if (v.vin.trim().isNotEmpty) return v.vin.trim().toUpperCase();
+    if (v.stockNumber.trim().isNotEmpty) {
+      return v.stockNumber.trim().toUpperCase();
+    }
+    return v.id.trim().toUpperCase();
+  }
+
+  Future<void> _openLinkToGuestDialog({
+    required List<VehicleMatch> vehicles,
+    VehicleMatch? initialVehicle,
+    bool expandVehicleSelector = false,
+  }) async {
+    if (vehicles.isEmpty) return;
+    final outcome = await showDialog<_LinkVehicleOutcome>(
+      context: context,
+      builder: (_) => _LinkVehicleToGuestDialog(
+        vehicles: vehicles,
+        initialVehicle: initialVehicle ?? vehicles.first,
+        initiallyExpandVehicleList:
+            expandVehicleSelector && vehicles.length > 1,
+      ),
+    );
+    if (outcome == null || !mounted) return;
+    widget.onDataChanged?.call();
+
+    final vKey = _vehicleKeyFor(outcome.sourceVehicle);
+    setState(() {
+      final list = _linkedGuestNamesByVehicleKey.putIfAbsent(
+        vKey,
+        () => <String>[],
+      );
+      if (!list.contains(outcome.guest.name)) {
+        list.add(outcome.guest.name);
+      }
+    });
+
+    final vehicleLabel = outcome.sourceVehicle.title.trim().isNotEmpty
+        ? outcome.sourceVehicle.title.trim()
+        : '${outcome.sourceVehicle.year ?? ''} ${outcome.sourceVehicle.make} ${outcome.sourceVehicle.model}'
+            .trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Attached $vehicleLabel to ${outcome.guest.name} as a Selected Candidate.',
+        ),
+        action: widget.onOpenGuestMatches != null
+            ? SnackBarAction(
+                label: 'View Guest',
+                onPressed: () => widget.onOpenGuestMatches!(outcome.guest.id),
+              )
+            : null,
       ),
     );
   }
@@ -905,17 +966,42 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
                   ),
                 ],
               ),
-              if (res.totalInventoryScanned > 0)
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  label: Text(
-                    'Scanned ${_mileageFmt.format(res.totalInventoryScanned)} vehicles',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (res.totalInventoryScanned > 0)
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        'Scanned ${_mileageFmt.format(res.totalInventoryScanned)} vehicles',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
+                  if (foundCount > 0)
+                    FilledButton.icon(
+                      key: const ValueKey(
+                        'inventory_section_link_to_guest_button',
+                      ),
+                      onPressed: () => _openLinkToGuestDialog(
+                        vehicles: res.vehicles,
+                        expandVehicleSelector: foundCount > 1,
+                      ),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                      label: const Text(
+                        'Link to Guest',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
         ),
@@ -1232,16 +1318,60 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Copyable VIN & Stock # Badges
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (v.vin.trim().isNotEmpty)
-                CopyableIdentifierBadge.vin(v.vin),
-              if (v.stockNumber.trim().isNotEmpty)
-                CopyableIdentifierBadge.stock(v.stockNumber),
-            ],
+          // Copyable VIN & Stock # Badges + Linked Selected Candidate Badge
+          Builder(
+            builder: (context) {
+              final cardKeyId = v.vin.isNotEmpty ? v.vin : v.stockNumber;
+              final linkedGuests =
+                  _linkedGuestNamesByVehicleKey[_vehicleKeyFor(v)] ??
+                      const <String>[];
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (v.vin.trim().isNotEmpty)
+                    CopyableIdentifierBadge.vin(v.vin),
+                  if (v.stockNumber.trim().isNotEmpty)
+                    CopyableIdentifierBadge.stock(v.stockNumber),
+                  if (linkedGuests.isNotEmpty)
+                    Container(
+                      key: ValueKey('inventory_linked_badge_$cardKeyId'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF8E1),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: const Color(0xFFF9A825),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.star_rounded,
+                            size: 16,
+                            color: Color(0xFFF57F17),
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              'Selected Candidate • ${linkedGuests.join(', ')}',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: const Color(0xFF795548),
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
 
           if (specPills.isNotEmpty) ...[
@@ -1303,6 +1433,20 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
             spacing: 10,
             runSpacing: 8,
             children: [
+              FilledButton.icon(
+                key: ValueKey(
+                  'inventory_link_to_guest_button_${v.vin.isNotEmpty ? v.vin : v.stockNumber}',
+                ),
+                onPressed: () => _openLinkToGuestDialog(
+                  vehicles: res.vehicles,
+                  initialVehicle: v,
+                ),
+                icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                label: const Text(
+                  'Link to Guest',
+                  style: TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
               if (v.listingUrl.trim().isNotEmpty)
                 FilledButton.tonalIcon(
                   onPressed: () => _openListingUrl(v.listingUrl),
@@ -1328,3 +1472,786 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
     );
   }
 }
+
+class _LinkVehicleOutcome {
+  final GuestProfile guest;
+  final VehicleMatch match;
+  final VehicleMatch sourceVehicle;
+
+  const _LinkVehicleOutcome({
+    required this.guest,
+    required this.match,
+    required this.sourceVehicle,
+  });
+}
+
+class _LinkVehicleToGuestDialog extends StatefulWidget {
+  final List<VehicleMatch> vehicles;
+  final VehicleMatch initialVehicle;
+  final bool initiallyExpandVehicleList;
+
+  const _LinkVehicleToGuestDialog({
+    required this.vehicles,
+    required this.initialVehicle,
+    this.initiallyExpandVehicleList = false,
+  });
+
+  @override
+  State<_LinkVehicleToGuestDialog> createState() =>
+      _LinkVehicleToGuestDialogState();
+}
+
+class _LinkVehicleToGuestDialogState extends State<_LinkVehicleToGuestDialog> {
+  late VehicleMatch _selectedVehicle;
+  late bool _expandVehicleList;
+  final TextEditingController _guestFilterController = TextEditingController();
+  final NumberFormat _currencyFmt = NumberFormat.currency(
+    symbol: r'$',
+    decimalDigits: 0,
+  );
+
+  bool _loadingGuests = true;
+  String? _loadError;
+  String? _submittingGuestId;
+  List<({GuestProfile guest, List<VehicleMatch> matches})> _guestEntries =
+      const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedVehicle = widget.initialVehicle;
+    _expandVehicleList = widget.initiallyExpandVehicleList;
+    _guestFilterController.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _loadMonitoredGuests();
+  }
+
+  @override
+  void dispose() {
+    _guestFilterController.dispose();
+    super.dispose();
+  }
+
+  static String _vKey(VehicleMatch v) {
+    if (v.vin.trim().isNotEmpty) return v.vin.trim().toUpperCase();
+    if (v.stockNumber.trim().isNotEmpty) {
+      return v.stockNumber.trim().toUpperCase();
+    }
+    return v.id.trim().toUpperCase();
+  }
+
+  String _vehicleDisplayTitle(VehicleMatch v) {
+    if (v.title.trim().isNotEmpty) return v.title.trim();
+    return '${v.year ?? ''} ${v.make} ${v.model} ${v.trim}'.trim();
+  }
+
+  Future<void> _loadMonitoredGuests() async {
+    setState(() {
+      _loadingGuests = true;
+      _loadError = null;
+    });
+    try {
+      final entries = await ApiService.fetchAllGuestsWithMatches();
+      if (!mounted) return;
+      setState(() {
+        _guestEntries = entries;
+        _loadingGuests = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingGuests = false;
+        _loadError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  bool _isAlreadySelectedForGuest(List<VehicleMatch> guestMatches) {
+    final targetVin = _selectedVehicle.vin.trim().toUpperCase();
+    final targetStock = _selectedVehicle.stockNumber.trim().toUpperCase();
+    for (final m in guestMatches) {
+      if (!m.isSelectedCandidate) continue;
+      if (targetVin.isNotEmpty && m.vin.trim().toUpperCase() == targetVin) {
+        return true;
+      }
+      if (targetVin.isEmpty &&
+          targetStock.isNotEmpty &&
+          m.stockNumber.trim().toUpperCase() == targetStock) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _attachToGuest(GuestProfile guest) async {
+    if (_submittingGuestId != null) return;
+    setState(() {
+      _submittingGuestId = guest.id;
+      _loadError = null;
+    });
+    try {
+      final res = await ApiService.linkInventoryVehicleToGuest(
+        guestId: guest.id,
+        vehicle: _selectedVehicle,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(
+        _LinkVehicleOutcome(
+          guest: res.guest,
+          match: res.match,
+          sourceVehicle: _selectedVehicle,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submittingGuestId = null;
+        _loadError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final hasMultipleVehicles = widget.vehicles.length > 1;
+    final filterQuery = _guestFilterController.text.trim().toLowerCase();
+
+    final filteredGuests = _guestEntries.where((entry) {
+      if (filterQuery.isEmpty) return true;
+      final g = entry.guest;
+      final hay = '${g.allSearchableSpecsText} ${g.targetVehicleLabel}'
+          .toLowerCase();
+      return hay.contains(filterQuery);
+    }).toList();
+
+    return Dialog(
+      key: const ValueKey('link_vehicle_to_guest_dialog'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620, maxHeight: 720),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.person_add_alt_1_rounded,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Link Vehicle to Guest',
+                          style: textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          'Select a vehicle and choose a monitored guest to attach it as a Selected Candidate.',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: _submittingGuestId != null
+                        ? null
+                        : () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // Step 1: Selected Individual Vehicle (with Switcher if multiple vehicles)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.directions_car_filled_rounded,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            hasMultipleVehicles
+                                ? 'Selected Vehicle (${widget.vehicles.length} in results)'
+                                : 'Selected Vehicle',
+                            style: textTheme.labelLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
+                        if (hasMultipleVehicles)
+                          TextButton.icon(
+                            key: const ValueKey(
+                              'link_dialog_toggle_vehicle_list_button',
+                            ),
+                            onPressed: _submittingGuestId != null
+                                ? null
+                                : () => setState(
+                                      () => _expandVehicleList =
+                                          !_expandVehicleList,
+                                    ),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: Icon(
+                              _expandVehicleList
+                                  ? Icons.expand_less_rounded
+                                  : Icons.swap_horiz_rounded,
+                              size: 18,
+                            ),
+                            label: Text(
+                              _expandVehicleList
+                                  ? 'Hide List'
+                                  : 'Select Different Vehicle',
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _vehicleDisplayTitle(_selectedVehicle),
+                                style: textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                [
+                                  if (_selectedVehicle.vin.trim().isNotEmpty)
+                                    'VIN: ${_selectedVehicle.vin.trim()}',
+                                  if (_selectedVehicle.stockNumber
+                                      .trim()
+                                      .isNotEmpty)
+                                    'Stock #${_selectedVehicle.stockNumber.trim()}',
+                                  if (_selectedVehicle.location
+                                      .trim()
+                                      .isNotEmpty)
+                                    _selectedVehicle.location.trim(),
+                                ].join(' • '),
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (_selectedVehicle.price != null &&
+                            _selectedVehicle.price! > 0)
+                          Text(
+                            _currencyFmt.format(_selectedVehicle.price),
+                            style: textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w900,
+                              color: scheme.primary,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (hasMultipleVehicles && _expandVehicleList) ...[
+                      const SizedBox(height: 10),
+                      const Divider(height: 1),
+                      const SizedBox(height: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 155),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: widget.vehicles.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 6),
+                          itemBuilder: (ctx, idx) {
+                            final item = widget.vehicles[idx];
+                            final itemKey = _vKey(item);
+                            final isChosen =
+                                itemKey == _vKey(_selectedVehicle);
+                            return InkWell(
+                              key: ValueKey(
+                                'link_dialog_vehicle_option_$itemKey',
+                              ),
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: _submittingGuestId != null
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _selectedVehicle = item;
+                                      });
+                                    },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isChosen
+                                      ? scheme.primaryContainer
+                                          .withValues(alpha: 0.55)
+                                      : scheme.surface,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: isChosen
+                                        ? scheme.primary
+                                        : scheme.outlineVariant,
+                                    width: isChosen ? 1.5 : 1.0,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      isChosen
+                                          ? Icons.radio_button_checked_rounded
+                                          : Icons.radio_button_off_rounded,
+                                      size: 18,
+                                      color: isChosen
+                                          ? scheme.primary
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            _vehicleDisplayTitle(item),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style:
+                                                textTheme.labelLarge?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          Text(
+                                            [
+                                              if (item.vin.trim().isNotEmpty)
+                                                'VIN: ${item.vin.trim()}',
+                                              if (item.stockNumber
+                                                  .trim()
+                                                  .isNotEmpty)
+                                                'Stock #${item.stockNumber.trim()}',
+                                            ].join(' • '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style:
+                                                textTheme.bodySmall?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (item.price != null && item.price! > 0)
+                                      Text(
+                                        _currencyFmt.format(item.price),
+                                        style: textTheme.labelLarge?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          color: scheme.primary,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // Step 2: Current Monitored Guests Header & Filter
+              Row(
+                children: [
+                  Icon(
+                    Icons.people_alt_rounded,
+                    size: 18,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Current Monitored Guests (${_guestEntries.length})',
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_guestEntries.length > 1) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  key: const ValueKey('link_guest_search_input'),
+                  controller: _guestFilterController,
+                  decoration: InputDecoration(
+                    hintText: 'Filter guests by name or monitored vehicle...',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    suffixIcon: _guestFilterController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () => _guestFilterController.clear(),
+                          )
+                        : null,
+                  ),
+                ),
+              ],
+              if (_loadError != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    _loadError!,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onErrorContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+
+              // Monitored Guests List
+              Flexible(
+                child: _loadingGuests
+                    ? const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 28),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    : _guestEntries.isEmpty
+                        ? Container(
+                            padding: const EdgeInsets.all(20),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: scheme.outlineVariant),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.person_off_outlined,
+                                  size: 34,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'No Current Monitored Guests',
+                                  style: textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Add a guest on the Guest & Vehicle Input tab first, then link vehicles directly to them here.',
+                                  textAlign: TextAlign.center,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : filteredGuests.isEmpty
+                            ? Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 20),
+                                child: Text(
+                                  'No monitored guests match "${_guestFilterController.text.trim()}".',
+                                  textAlign: TextAlign.center,
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
+                                shrinkWrap: true,
+                                itemCount: filteredGuests.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 8),
+                                itemBuilder: (ctx, idx) {
+                                  final entry = filteredGuests[idx];
+                                  final guest = entry.guest;
+                                  final alreadySelected =
+                                      _isAlreadySelectedForGuest(entry.matches);
+                                  final isSubmittingThis =
+                                      _submittingGuestId == guest.id;
+
+                                  return Material(
+                                    color: alreadySelected
+                                        ? const Color(0xFFFFFDE7)
+                                        : scheme.surface,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      side: BorderSide(
+                                        color: alreadySelected
+                                            ? const Color(0xFFF9A825)
+                                            : scheme.outlineVariant,
+                                      ),
+                                    ),
+                                    child: InkWell(
+                                      key: ValueKey(
+                                        'link_guest_option_${guest.id}',
+                                      ),
+                                      borderRadius: BorderRadius.circular(12),
+                                      onTap: _submittingGuestId != null
+                                          ? null
+                                          : () => _attachToGuest(guest),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 10,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            CircleAvatar(
+                                              radius: 19,
+                                              backgroundColor:
+                                                  scheme.primaryContainer,
+                                              child: Text(
+                                                guest.name.trim().isNotEmpty
+                                                    ? guest.name
+                                                        .trim()[0]
+                                                        .toUpperCase()
+                                                    : 'G',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w800,
+                                                  color:
+                                                      scheme.onPrimaryContainer,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Row(
+                                                    children: [
+                                                      Flexible(
+                                                        child: Text(
+                                                          guest.name,
+                                                          style: textTheme
+                                                              .titleSmall
+                                                              ?.copyWith(
+                                                            fontWeight:
+                                                                FontWeight.w800,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      if (!guest.active) ...[
+                                                        const SizedBox(
+                                                          width: 6,
+                                                        ),
+                                                        Container(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 6,
+                                                            vertical: 1.5,
+                                                          ),
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: scheme
+                                                                .surfaceContainerHighest,
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                              8,
+                                                            ),
+                                                          ),
+                                                          child: Text(
+                                                            'Paused',
+                                                            style: textTheme
+                                                                .labelSmall,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    guest.targetVehicleLabel,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: textTheme.bodySmall
+                                                        ?.copyWith(
+                                                      color: scheme
+                                                          .onSurfaceVariant,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    '${guest.matchCount} match${guest.matchCount == 1 ? '' : 'es'} • ${guest.selectedCandidateCount} Selected',
+                                                    style: textTheme.labelSmall
+                                                        ?.copyWith(
+                                                      color: scheme.primary,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            if (isSubmittingThis)
+                                              const SizedBox(
+                                                width: 22,
+                                                height: 22,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2.2,
+                                                ),
+                                              )
+                                            else if (alreadySelected)
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 10,
+                                                  vertical: 5,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color:
+                                                      const Color(0xFFFFF8E1),
+                                                  borderRadius:
+                                                      BorderRadius.circular(16),
+                                                  border: Border.all(
+                                                    color:
+                                                        const Color(0xFFF9A825),
+                                                  ),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    const Icon(
+                                                      Icons.star_rounded,
+                                                      size: 15,
+                                                      color: Color(0xFFF57F17),
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    Text(
+                                                      'Selected',
+                                                      style: textTheme
+                                                          .labelSmall
+                                                          ?.copyWith(
+                                                        color: const Color(
+                                                          0xFF795548,
+                                                        ),
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              )
+                                            else
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 10,
+                                                  vertical: 6,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color:
+                                                      scheme.primaryContainer,
+                                                  borderRadius:
+                                                      BorderRadius.circular(16),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      Icons.star_border_rounded,
+                                                      size: 16,
+                                                      color: scheme
+                                                          .onPrimaryContainer,
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    Text(
+                                                      'Attach',
+                                                      style: textTheme
+                                                          .labelSmall
+                                                          ?.copyWith(
+                                                        color: scheme
+                                                            .onPrimaryContainer,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+

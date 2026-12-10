@@ -489,7 +489,13 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       activeGuestRows.map((row) => [row.id, mapGuestRow(row)])
     );
 
-    const isMatchDelistedOrStale = (vinRaw, seenIso, mergedGuest, matchedTarget) => {
+    const isMatchDelistedOrStale = (
+      vinRaw,
+      seenIso,
+      mergedGuest,
+      matchedTarget,
+      { isManuallyLinkedSelected = false } = {}
+    ) => {
       const upperVin = String(vinRaw || '').trim().toUpperCase();
       const seen = String(seenIso || '').trim();
       if (upperVin) {
@@ -502,6 +508,9 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           delistedVinMap.delete(upperVin);
           deleteDelistedVinStmt.run(upperVin);
         }
+      }
+      if (isManuallyLinkedSelected) {
+        return false;
       }
       const guestScan = String(mergedGuest?.lastFullScanAt || '');
       const targetScan = String(matchedTarget?.lastSearchedAt || '');
@@ -537,9 +546,13 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         continue;
       }
       const localSeen = mRow.last_seen_at || mRow.found_at || '';
+      const localIsManualSelected =
+        Boolean(mappedLocal.isManuallyLinked) && Boolean(mappedLocal.isSelectedCandidate);
       if (
         !mappedLocal.isThirdPartyCandidate &&
-        isMatchDelistedOrStale(mRow.vin, localSeen, mergedGuest, matchedTarget)
+        isMatchDelistedOrStale(mRow.vin, localSeen, mergedGuest, matchedTarget, {
+          isManuallyLinkedSelected: localIsManualSelected,
+        })
       ) {
         delMatchByIdStmt.run(mRow.id);
         localChanged = true;
@@ -560,7 +573,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         is_on_recall_watch, recall_watch_added_at, recall_watch_updated_at,
         recall_watch_status, recall_watch_summary, recall_watch_campaigns_json,
         recall_watch_last_checked_at, recall_watch_fix_notified_at,
-        is_third_party_candidate, source_website
+        is_third_party_candidate, is_manually_linked, source_website
       ) VALUES (
         @id, @guest_id, @vin, @stock_number, @title, @year, @make, @model, @trim, @condition,
         @price, @msrp, @dealer_fee, @location, @mileage, @drivetrain, @transmission, @engine,
@@ -572,7 +585,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         @is_on_recall_watch, @recall_watch_added_at, @recall_watch_updated_at,
         @recall_watch_status, @recall_watch_summary, @recall_watch_campaigns_json,
         @recall_watch_last_checked_at, @recall_watch_fix_notified_at,
-        @is_third_party_candidate, @source_website
+        @is_third_party_candidate, @is_manually_linked, @source_website
       )
       ON CONFLICT(guest_id, vin) DO UPDATE SET
         price = excluded.price,
@@ -616,6 +629,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
         recall_watch_last_checked_at = excluded.recall_watch_last_checked_at,
         recall_watch_fix_notified_at = excluded.recall_watch_fix_notified_at,
         is_third_party_candidate = MAX(matches.is_third_party_candidate, excluded.is_third_party_candidate),
+        is_manually_linked = MAX(COALESCE(matches.is_manually_linked, 0), excluded.is_manually_linked),
         source_website = CASE WHEN excluded.source_website != '' THEN excluded.source_website ELSE matches.source_website END
     `);
 
@@ -624,7 +638,8 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
          SET is_selected_candidate = ?, selected_at = ?, selected_updated_at = ?,
              is_on_recall_watch = ?, recall_watch_added_at = ?, recall_watch_updated_at = ?,
              recall_watch_status = ?, recall_watch_summary = ?, recall_watch_campaigns_json = ?,
-             recall_watch_last_checked_at = ?, recall_watch_fix_notified_at = ?
+             recall_watch_last_checked_at = ?, recall_watch_fix_notified_at = ?,
+             is_manually_linked = MAX(COALESCE(is_manually_linked, 0), ?)
        WHERE guest_id = ? AND vin = ?
     `);
 
@@ -634,8 +649,11 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       const mergedGuest = activeGuestsById.get(rm.guestId);
       if (!mergedGuest) continue;
 
+      const rawRmSource = String(rm.sourceWebsite || '').trim();
       const rmIsThirdParty =
-        Boolean(rm.isThirdPartyCandidate) || Boolean(String(rm.sourceWebsite || '').trim());
+        Boolean(rm.isThirdPartyCandidate) ||
+        (Boolean(rawRmSource) && !rawRmSource.toLowerCase().includes('prestonmotor.com'));
+      const rmIsManuallyLinked = Boolean(rm.isManuallyLinked);
       if (rmIsThirdParty && !rm.isSelectedCandidate) {
         // If remote unselected a third-party candidate, check if remote timestamp wins below; if not locally present, skip
         const keyCheck = `${rm.guestId}::${rm.vin}`;
@@ -646,34 +664,49 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       const existing = localMatchMap.get(key);
       const rmSeen = rm.lastSeenAt || rm.foundAt || '';
 
-      // Reject remote matches that do not satisfy the guest's current search criteria
+      // Reject remote matches that do not satisfy the guest's current search criteria (unless manually linked & selected)
       const matchedTarget = resolveMatchingTargetForStoredMatch(rm, mergedGuest);
-      if (!matchedTarget) {
+      if (!matchedTarget && !existing) {
         localChanged = true;
         continue;
       }
 
+      const rmIsManualSelected = rmIsManuallyLinked && Boolean(rm.isSelectedCandidate);
       // Reject remote matches for Preston vehicles no longer on prestonmotor.com
       if (
         !rmIsThirdParty &&
-        isMatchDelistedOrStale(rm.vin, rmSeen, mergedGuest, matchedTarget)
+        matchedTarget &&
+        isMatchDelistedOrStale(rm.vin, rmSeen, mergedGuest, matchedTarget, {
+          isManuallyLinkedSelected: rmIsManualSelected,
+        })
       ) {
         localChanged = true;
         continue;
       }
 
       // Also reject deleted pre-edit matches whose lastSeenAt predates a search edit
-      if (!existing) {
+      if (!existing && matchedTarget) {
         const rmTid = String(rm.targetId || '').trim();
         const guestTargets = mergedGuest.vehicleTargets || [];
-        if (rmTid && guestTargets.length > 1 && !guestTargets.some((t) => t.id === rmTid)) {
+        if (
+          !rmIsManualSelected &&
+          rmTid &&
+          guestTargets.length > 1 &&
+          !guestTargets.some((t) => t.id === rmTid)
+        ) {
           localChanged = true;
           continue;
         }
         const targetCutoff = String(
           matchedTarget.criteriaUpdatedAt || mergedGuest.criteriaUpdatedAt || ''
         );
-        if (!rmIsThirdParty && targetCutoff && rmSeen && rmSeen < targetCutoff) {
+        if (
+          !rmIsThirdParty &&
+          !rmIsManualSelected &&
+          targetCutoff &&
+          rmSeen &&
+          rmSeen < targetCutoff
+        ) {
           localChanged = true;
           continue;
         }
@@ -700,6 +733,8 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       const mergedSelectedUpdatedAt = remoteSelectionWins
         ? rmSelUpdated || null
         : locSelUpdated || null;
+      const mergedIsManuallyLinked =
+        rmIsManuallyLinked || Boolean(existing?.is_manually_linked) ? 1 : 0;
 
       const rmRwUpdated = String(rm.recallWatchUpdatedAt || rm.recallWatchAddedAt || '');
       const locRwUpdated = String(
@@ -780,7 +815,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           found_at: String(rm.foundAt || rmSeen || new Date().toISOString()),
           search_slot: String(rm.searchSlot || 'Cloud Sync'),
           last_seen_at: String(rmSeen || new Date().toISOString()),
-          target_id: String(rm.targetId || matchedTarget.id || ''),
+          target_id: String(rm.targetId || matchedTarget?.id || ''),
           target_label: String(rm.targetLabel || ''),
           is_selected_candidate: mergedIsSelected,
           selected_at: mergedSelectedAt,
@@ -794,12 +829,14 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           recall_watch_last_checked_at: mergedRwCheckedAt,
           recall_watch_fix_notified_at: mergedRwNotifiedAt,
           is_third_party_candidate: rmIsThirdParty ? 1 : 0,
+          is_manually_linked: mergedIsManuallyLinked,
           source_website: String(rm.sourceWebsite || ''),
         });
         localChanged = true;
       } else if (
         (rmSelUpdated && rmSelUpdated > locSelUpdated) ||
-        (rmRwUpdated && rmRwUpdated > locRwUpdated)
+        (rmRwUpdated && rmRwUpdated > locRwUpdated) ||
+        (rmIsManuallyLinked && !existing.is_manually_linked)
       ) {
         updateSelectionOnlyStmt.run(
           mergedIsSelected,
@@ -813,6 +850,7 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
           mergedRwCampaignsJson,
           mergedRwCheckedAt,
           mergedRwNotifiedAt,
+          mergedIsManuallyLinked,
           String(rm.guestId),
           String(rm.vin)
         );
@@ -820,14 +858,20 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       }
     }
 
-    // Sweep any unselected third-party matches so Found Matches strictly excludes unselected third-party vehicles
-    const sweepRes = db
-      .prepare(
-        'DELETE FROM matches WHERE COALESCE(is_third_party_candidate, 0) = 1 AND COALESCE(is_selected_candidate, 0) = 0'
-      )
-      .run();
-    if (Number(sweepRes.changes || 0) > 0) {
-      localChanged = true;
+    // Sweep any unselected third-party matches or unselected manual non-criteria matches
+    const postMergeRows = db.prepare('SELECT * FROM matches').all();
+    for (const pmRow of postMergeRows) {
+      const mappedPm = mapMatchRow(pmRow);
+      if (mappedPm.isThirdPartyCandidate && !mappedPm.isSelectedCandidate) {
+        delMatchByIdStmt.run(pmRow.id);
+        localChanged = true;
+        continue;
+      }
+      const pmGuest = activeGuestsById.get(pmRow.guest_id);
+      if (!pmGuest || !resolveMatchingTargetForStoredMatch(mappedPm, pmGuest)) {
+        delMatchByIdStmt.run(pmRow.id);
+        localChanged = true;
+      }
     }
 
     // 4. Merge settings if remote provides non-empty values

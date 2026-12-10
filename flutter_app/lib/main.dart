@@ -613,6 +613,8 @@ class _MainShellScreenState extends State<MainShellScreen>
       InventorySearchScreen(
         status: _status,
         onOpenSettings: _openSettingsDialog,
+        onDataChanged: _refreshAll,
+        onOpenGuestMatches: _openGuestMatches,
       ),
     ];
 

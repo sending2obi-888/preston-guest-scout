@@ -1006,9 +1006,13 @@ class LocalScoutEngine {
     final allTargets = guest.effectiveTargets;
     if (allTargets.isEmpty) return null;
     if (allTargets.length == 1) {
-      return doesStoredMatchSatisfyTarget(matchMap, allTargets.first)
-          ? allTargets.first
-          : null;
+      if (doesStoredMatchSatisfyTarget(matchMap, allTargets.first)) {
+        return allTargets.first;
+      }
+      if (_isManuallyLinkedMap(matchMap) && _isSelectedCandidateMap(matchMap)) {
+        return allTargets.first;
+      }
+      return null;
     }
     final mTid = (matchMap['targetId']?.toString() ?? '').trim();
     if (mTid.isNotEmpty) {
@@ -1023,11 +1027,14 @@ class LocalScoutEngine {
         return t;
       }
     }
+    if (_isManuallyLinkedMap(matchMap) && _isSelectedCandidateMap(matchMap)) {
+      return allTargets.first;
+    }
     return null;
   }
 
   /// Filters a list of [VehicleMatch] instances so ONLY vehicles satisfying [guest]'s
-  /// current search target(s) remain.
+  /// current search target(s) (or manually linked Selected Candidates) remain.
   static List<VehicleMatch> filterMatchesForGuest(
     GuestProfile guest,
     List<VehicleMatch> matches,
@@ -1046,13 +1053,21 @@ class LocalScoutEngine {
   }
 
   static bool _isThirdPartyMatchMap(Map<String, dynamic> m) {
+    final rawSource = (m['sourceWebsite']?.toString().trim() ?? '');
+    final isExternalSource = rawSource.isNotEmpty &&
+        !rawSource.toLowerCase().contains('prestonmotor.com');
     return m['isThirdPartyCandidate'] == true ||
         m['isThirdPartyCandidate'] == 1 ||
-        (m['sourceWebsite']?.toString().trim().isNotEmpty ?? false);
+        isExternalSource;
   }
 
   static bool _isSelectedCandidateMap(Map<String, dynamic> m) {
     return m['isSelectedCandidate'] == true || m['isSelectedCandidate'] == 1;
+  }
+
+  static bool _isManuallyLinkedMap(Map<String, dynamic>? m) {
+    return m != null &&
+        (m['isManuallyLinked'] == true || m['isManuallyLinked'] == 1);
   }
 
   static bool _isRecallWatchMap(Map<String, dynamic>? m) {
@@ -1081,6 +1096,11 @@ class LocalScoutEngine {
         removed++;
         continue;
       }
+      if (_isManuallyLinkedMap(m) &&
+          !doesStoredMatchSatisfyTarget(m, matchedTarget)) {
+        kept.add(m);
+        continue;
+      }
       final curTid = (m['targetId']?.toString() ?? '').trim();
       if (curTid.isNotEmpty && curTid != matchedTarget.id) {
         kept.add(<String, dynamic>{
@@ -1092,11 +1112,7 @@ class LocalScoutEngine {
         kept.add(m);
       }
     }
-    if (removed > 0 || kept.length != _matches.length) {
-      _matches = kept;
-    } else {
-      _matches = kept;
-    }
+    _matches = kept;
     return removed;
   }
 
@@ -1321,10 +1337,19 @@ class LocalScoutEngine {
       'isSelectedCandidate': selected,
       'selectedAt': selected ? nowIso : null,
       'selectedUpdatedAt': nowIso,
+      if (!selected) 'isManuallyLinked': false,
     };
 
-    // Third-party dealership vehicles ONLY belong in Found Matches while selected as a candidate!
-    if (!selected && _isThirdPartyMatchMap(prev)) {
+    final normGuest = GuestProfile.fromJson(_normalizeGuestMap(_guests[gIdx]));
+    final satisfiesGuestTargets = !selected
+        ? normGuest.effectiveTargets
+            .any((t) => doesStoredMatchSatisfyTarget(updatedMap, t))
+        : true;
+
+    // Third-party vehicles and manually linked non-criteria vehicles ONLY belong in Found Matches while selected!
+    if (!selected &&
+        (_isThirdPartyMatchMap(prev) ||
+            (_isManuallyLinkedMap(prev) && !satisfiesGuestTargets))) {
       _matches.removeAt(mIdx);
     } else {
       _matches[mIdx] = updatedMap;
@@ -1348,6 +1373,192 @@ class LocalScoutEngine {
       guest: refreshed.guest,
       matches: refreshed.matches,
       match: VehicleMatch.fromJson(updatedMap),
+    );
+  }
+
+  /// Attaches an individual vehicle from Simple Inventory Search (`InventorySearchScreen`)
+  /// to a monitored guest and marks it as a `Selected Candidate` (`isSelectedCandidate: true`).
+  static Future<
+          ({GuestProfile guest, List<VehicleMatch> matches, VehicleMatch match})>
+      linkInventoryVehicleToGuest({
+    required String guestId,
+    required VehicleMatch vehicle,
+  }) async {
+    await ensureInitialized();
+    final gIdx = _guests.indexWhere((g) => g['id']?.toString() == guestId);
+    if (gIdx == -1) throw Exception('Guest not found');
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    _guests[gIdx] = _normalizeGuestMap(_guests[gIdx]);
+    final guest = _hydrateGuest(_guests[gIdx]);
+
+    final cleanVin = vehicle.vin.trim().toUpperCase();
+    final cleanStock = vehicle.stockNumber.trim().toUpperCase();
+    final resolvedVin = cleanVin.isNotEmpty
+        ? cleanVin
+        : (cleanStock.isNotEmpty
+            ? 'STK-$cleanStock'
+            : 'LINK-${DateTime.now().millisecondsSinceEpoch}');
+
+    final isExternal = vehicle.isThirdPartyCandidate &&
+        !vehicle.sourceHostLabel.toLowerCase().contains('prestonmotor.com');
+    final resolvedSourceWebsite = isExternal
+        ? (vehicle.sourceWebsite.trim().isNotEmpty
+            ? vehicle.sourceWebsite.trim()
+            : vehicle.listingUrl.trim())
+        : '';
+
+    final existingIdx = _matches.indexWhere(
+      (m) =>
+          m['guestId']?.toString() == guestId &&
+          ((m['vin']?.toString() ?? '').trim().toUpperCase() == resolvedVin ||
+              (vehicle.id.trim().isNotEmpty &&
+                  m['id']?.toString() == vehicle.id.trim())),
+    );
+
+    _delistedWebsiteVins.remove(resolvedVin);
+
+    Map<String, dynamic> savedMap;
+    if (existingIdx != -1) {
+      final prev = _matches[existingIdx];
+      savedMap = <String, dynamic>{
+        ...prev,
+        'vin': resolvedVin,
+        if (vehicle.stockNumber.trim().isNotEmpty)
+          'stockNumber': vehicle.stockNumber.trim(),
+        if (vehicle.title.trim().isNotEmpty) 'title': vehicle.title.trim(),
+        if (vehicle.price != null) 'price': vehicle.price,
+        if (vehicle.location.trim().isNotEmpty)
+          'location': vehicle.location.trim(),
+        if (vehicle.photoUrl.trim().isNotEmpty)
+          'photoUrl': vehicle.photoUrl.trim(),
+        if (vehicle.listingUrl.trim().isNotEmpty)
+          'listingUrl': vehicle.listingUrl.trim(),
+        'isSelectedCandidate': true,
+        'selectedAt': nowIso,
+        'selectedUpdatedAt': nowIso,
+        'isManuallyLinked': true,
+        'lastSeenAt': nowIso,
+        if (isExternal) 'isThirdPartyCandidate': true,
+        if (resolvedSourceWebsite.isNotEmpty)
+          'sourceWebsite': resolvedSourceWebsite,
+      };
+      _matches[existingIdx] = savedMap;
+    } else {
+      final probeMap = <String, dynamic>{
+        ...vehicle.toJson(),
+        'guestId': guestId,
+        'vin': resolvedVin,
+        'isThirdPartyCandidate': isExternal,
+        'sourceWebsite': resolvedSourceWebsite,
+      };
+      VehicleSearchTarget? naturalTarget;
+      for (final t in guest.effectiveTargets) {
+        if (doesStoredMatchSatisfyTarget(probeMap, t)) {
+          naturalTarget = t;
+          break;
+        }
+      }
+
+      final features = vehicle.matchedFeatures.isNotEmpty
+          ? vehicle.matchedFeatures
+          : (vehicle.allHighlights.isNotEmpty
+              ? vehicle.allHighlights.take(4).toList()
+              : const <String>['Linked from Inventory Search']);
+
+      final createdMatch = VehicleMatch(
+        id: 'match-linked-${DateTime.now().microsecondsSinceEpoch}-$resolvedVin',
+        guestId: guestId,
+        vin: resolvedVin,
+        stockNumber: vehicle.stockNumber.trim(),
+        title: vehicle.title.trim().isNotEmpty
+            ? vehicle.title.trim()
+            : '${vehicle.year ?? ''} ${vehicle.make} ${vehicle.model} ${vehicle.trim}'
+                .trim(),
+        year: vehicle.year,
+        make: vehicle.make,
+        model: vehicle.model,
+        trim: vehicle.trim,
+        condition: vehicle.condition,
+        price: vehicle.price,
+        msrp: vehicle.msrp,
+        dealerFee: vehicle.dealerFee,
+        location: vehicle.location.trim().isNotEmpty
+            ? vehicle.location.trim()
+            : 'Preston Automotive Group',
+        mileage: vehicle.mileage,
+        drivetrain: vehicle.drivetrain,
+        transmission: vehicle.transmission,
+        engine: vehicle.engine,
+        doors: vehicle.doors,
+        bedLength: vehicle.bedLength,
+        bodyStyle: vehicle.bodyStyle,
+        commentsSummary: vehicle.commentsSummary,
+        exteriorColor: vehicle.exteriorColor,
+        interiorColor: vehicle.interiorColor,
+        photoUrl: vehicle.photoUrl,
+        listingUrl: vehicle.listingUrl.trim().isNotEmpty
+            ? vehicle.listingUrl.trim()
+            : (resolvedSourceWebsite.isNotEmpty
+                ? resolvedSourceWebsite
+                : _prestonBase),
+        matchedFeatures: features,
+        allHighlights: vehicle.allHighlights,
+        agentSummary: vehicle.agentSummary.trim().isNotEmpty
+            ? vehicle.agentSummary.trim()
+            : 'Manually linked to ${guest.name} from Simple Inventory Search.',
+        matchScore: vehicle.matchScore > 0 ? vehicle.matchScore : 95,
+        foundAt: nowIso,
+        searchSlot: 'Linked from Inventory Search',
+        lastSeenAt: nowIso,
+        targetId: naturalTarget?.id ?? '',
+        targetLabel: naturalTarget?.label ?? 'Linked from Inventory Search',
+        isSelectedCandidate: true,
+        selectedAt: nowIso,
+        selectedUpdatedAt: nowIso,
+        isThirdPartyCandidate: isExternal,
+        sourceWebsite: resolvedSourceWebsite,
+        isManuallyLinked: true,
+      );
+      savedMap = createdMatch.toJson();
+      _matches.insert(0, savedMap);
+    }
+
+    final seenSet = <String>{
+      ...((_guests[gIdx]['seenMatchVins'] as List<dynamic>?)
+              ?.map((e) => e.toString().trim())
+              .where((s) => s.isNotEmpty) ??
+          const <String>[]),
+      resolvedVin,
+    };
+    final schedSet = <String>{
+      ...((_guests[gIdx]['scheduledCallVins'] as List<dynamic>?)
+              ?.map((e) => e.toString().trim())
+              .where((s) => s.isNotEmpty) ??
+          const <String>[]),
+      resolvedVin,
+    };
+
+    _guests[gIdx] = <String, dynamic>{
+      ..._guests[gIdx],
+      'seenMatchVins': seenSet.toList(),
+      'scheduledCallVins': schedSet.toList(),
+      'updatedAt': nowIso,
+    };
+
+    final titleLabel = (savedMap['title']?.toString() ?? '').trim();
+    _recordBackupSnapshotSync(
+      label:
+          'Auto-Backup • Linked ${titleLabel.isNotEmpty ? titleLabel : resolvedVin} to ${guest.name}',
+    );
+    await _persist();
+    onDataMutatedForCloudSave?.call();
+
+    final refreshed = await getGuestWithMatches(guestId);
+    return (
+      guest: refreshed.guest,
+      matches: refreshed.matches,
+      match: VehicleMatch.fromJson(savedMap),
     );
   }
 
@@ -3316,7 +3527,11 @@ class LocalScoutEngine {
     if (canPruneLive) {
       if (preservedMatchesByVin != null) {
         for (final entry in preservedMatchesByVin.entries) {
-          if (_isThirdPartyMatchMap(entry.value)) continue;
+          if (_isThirdPartyMatchMap(entry.value) ||
+              (_isManuallyLinkedMap(entry.value) &&
+                  _isSelectedCandidateMap(entry.value))) {
+            continue;
+          }
           final upper = entry.key.trim().toUpperCase();
           if (upper.isNotEmpty && !matchedVinsUpper.contains(upper)) {
             removedGuestVinsUpper.add(upper);
@@ -3328,12 +3543,15 @@ class LocalScoutEngine {
         final validTargetIds = allTargets.map((t) => t.id).toSet();
         final isPrimaryTarget =
             allTargets.isNotEmpty && allTargets.first.id == onlyTargetId;
-        // Keep matches belonging to the guest's other vehicle targets & selected third-party candidates
+        // Keep matches belonging to the guest's other vehicle targets, selected third-party candidates, & manually linked candidates
         _matches.removeWhere((m) {
           if (m['guestId']?.toString() != guestId) return false;
           final mVin = (m['vin']?.toString() ?? '').trim();
           if (_isThirdPartyMatchMap(m)) {
             if (!_isSelectedCandidateMap(m)) return true;
+            return bestByVin.containsKey(mVin);
+          }
+          if (_isManuallyLinkedMap(m) && _isSelectedCandidateMap(m)) {
             return bestByVin.containsKey(mVin);
           }
           if (allTargets.length <= 1) {
@@ -3355,12 +3573,15 @@ class LocalScoutEngine {
           return shouldRemove;
         });
       } else {
-        // Full scan across all vehicleTargets: rebuild Preston matches while preserving selected third-party candidates
+        // Full scan across all vehicleTargets: rebuild Preston matches while preserving selected third-party & manually linked candidates
         _matches.removeWhere((m) {
           if (m['guestId']?.toString() != guestId) return false;
           final mVin = (m['vin']?.toString() ?? '').trim();
           if (_isThirdPartyMatchMap(m)) {
             if (!_isSelectedCandidateMap(m)) return true;
+            return bestByVin.containsKey(mVin);
+          }
+          if (_isManuallyLinkedMap(m) && _isSelectedCandidateMap(m)) {
             return bestByVin.containsKey(mVin);
           }
           final upper = mVin.toUpperCase();
@@ -3431,6 +3652,7 @@ class LocalScoutEngine {
               prev?['isSelectedCandidate'] == 1,
           'selectedAt': prev?['selectedAt'],
           'selectedUpdatedAt': prev?['selectedUpdatedAt'],
+          if (_isManuallyLinkedMap(prev)) 'isManuallyLinked': true,
           'isOnRecallWatch': _isRecallWatchMap(prev),
           if (prev?['recallWatchAddedAt'] != null)
             'recallWatchAddedAt': prev?['recallWatchAddedAt'],
@@ -5520,6 +5742,9 @@ class LocalScoutEngine {
           _delistedWebsiteVins.remove(upperVin);
         }
       }
+      if (_isManuallyLinkedMap(matchMap) && _isSelectedCandidateMap(matchMap)) {
+        return false;
+      }
       final guestScan = (mergedGuest.lastFullScanAt ?? '').trim();
       final targetScan = (matchedTarget.lastSearchedAt ?? '').trim();
       final scanCutoff =
@@ -5589,9 +5814,12 @@ class LocalScoutEngine {
         final existingIdx = localMatchesByKey[key];
 
         if (existingIdx == null) {
+          final isLinkedSel =
+              _isManuallyLinkedMap(rm) && _isSelectedCandidateMap(rm);
           final rmTid = (rm['targetId']?.toString() ?? '').trim();
           final guestTargets = mergedGuest.effectiveTargets;
-          if (rmTid.isNotEmpty &&
+          if (!isLinkedSel &&
+              rmTid.isNotEmpty &&
               guestTargets.length > 1 &&
               !guestTargets.any((t) => t.id == rmTid)) {
             localChanged = true;
@@ -5600,7 +5828,8 @@ class LocalScoutEngine {
           final targetCutoff =
               (matchedTarget.criteriaUpdatedAt ?? mergedGuest.criteriaUpdatedAt ?? '')
                   .trim();
-          if (!_isThirdPartyMatchMap(rm) &&
+          if (!isLinkedSel &&
+              !_isThirdPartyMatchMap(rm) &&
               targetCutoff.isNotEmpty &&
               rmSeen.isNotEmpty &&
               rmSeen.compareTo(targetCutoff) < 0) {
@@ -5610,7 +5839,7 @@ class LocalScoutEngine {
 
           _matches.add(<String, dynamic>{
             ...rm,
-            if ((rm['targetId']?.toString() ?? '').trim().isEmpty)
+            if (!isLinkedSel && (rm['targetId']?.toString() ?? '').trim().isEmpty)
               'targetId': matchedTarget.id,
           });
           localMatchesByKey[key] = _matches.length - 1;
@@ -5638,6 +5867,8 @@ class LocalScoutEngine {
               remoteSelWins ? rm['selectedAt'] : existing['selectedAt'];
           final mergedSelUpd =
               remoteSelWins ? rm['selectedUpdatedAt'] : existing['selectedUpdatedAt'];
+          final mergedIsManuallyLinked = mergedIsSel &&
+              (_isManuallyLinkedMap(rm) || _isManuallyLinkedMap(existing));
 
           final rmRwUpd =
               (rm['recallWatchUpdatedAt'] ?? rm['recallWatchAddedAt'] ?? '')
@@ -5683,6 +5914,7 @@ class LocalScoutEngine {
               'isSelectedCandidate': mergedIsSel,
               'selectedAt': mergedSelAt,
               'selectedUpdatedAt': mergedSelUpd,
+              'isManuallyLinked': mergedIsManuallyLinked,
               ...mergedRwFields,
             };
             localChanged = true;
@@ -5693,6 +5925,7 @@ class LocalScoutEngine {
               'isSelectedCandidate': mergedIsSel,
               'selectedAt': mergedSelAt,
               'selectedUpdatedAt': mergedSelUpd,
+              'isManuallyLinked': mergedIsManuallyLinked,
               ...mergedRwFields,
             };
             localChanged = true;
@@ -6970,7 +7203,7 @@ class LocalScoutEngine {
       searchSlot: 'Simple Inventory Search • $dealershipName',
       lastSeenAt: nowIso,
       isThirdPartyCandidate: isExternalDealer,
-      sourceWebsite: websiteUrl,
+      sourceWebsite: isExternalDealer ? websiteUrl : '',
     );
   }
 
