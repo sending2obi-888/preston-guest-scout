@@ -15,6 +15,7 @@ import 'package:preston_guest_scout/screens/read_only_shared_list_screen.dart';
 import 'package:preston_guest_scout/screens/vin_recall_screen.dart';
 import 'package:preston_guest_scout/screens/window_sticker_screen.dart';
 import 'package:preston_guest_scout/services/api_service.dart';
+import 'package:preston_guest_scout/services/biometric_auth_service.dart';
 import 'package:preston_guest_scout/services/calendar_service.dart';
 import 'package:preston_guest_scout/services/document_equivalent_service.dart';
 import 'package:preston_guest_scout/services/document_picker_service.dart';
@@ -10030,6 +10031,415 @@ void main() {
     GoogleDriveSyncService.instance.resetForTest();
     LocalScoutEngine.cancelSchedulerForTest();
     LocalScoutEngine.resetForTest();
+  });
+
+  testWidgets(
+      'Login options include Biometric (Fingerprint or Face) sign-in, enroll & sign in seamlessly, restore after sign-out, and re-authenticate from the expired login banner',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+    BiometricAuthService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const authChannel = MethodChannel('com.prestonmotor.scout/google_auth');
+    const bioChannel = MethodChannel('com.prestonmotor.scout/biometric_auth');
+
+    String? storedJson;
+    int biometricPromptCalls = 0;
+    int interactivePickerCalls = 0;
+    int silentSignInCalls = 0;
+    String lastSilentEmailHint = '';
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') {
+          return storedJson ??
+              jsonEncode({
+                'guests': [],
+                'matches': [],
+                'settings': {'calendarPromptDismissed': true},
+              });
+        }
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['json'] is String) {
+            storedJson = args['json'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      bioChannel,
+      (call) async {
+        if (call.method == 'getBiometricStatus') {
+          return <String, dynamic>{
+            'available': true,
+            'enrolled': true,
+            'hasFingerprint': true,
+            'hasFace': true,
+            'status': 'ready',
+          };
+        }
+        if (call.method == 'authenticateBiometric') {
+          biometricPromptCalls++;
+          return <String, dynamic>{
+            'authenticated': true,
+            'canceled': false,
+            'status': 'authenticated',
+          };
+        }
+        return true;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      authChannel,
+      (call) async {
+        if (call.method == 'getSigningInfo') {
+          return <String, dynamic>{
+            'packageName': 'com.prestonmotor.preston_guest_scout',
+            'sha1': OAuthDefaults.kConfiguredAndroidSigningSha1,
+            'savedEmail': '',
+          };
+        }
+        if (call.method == 'signInWithGoogle') {
+          interactivePickerCalls++;
+          return <String, dynamic>{
+            'signedIn': true,
+            'email': 'sending2obi@gmail.com',
+            'displayName': 'Obi Onyeador',
+            'photoUrl': '',
+            'accessToken': 'ya29.mock_first_token',
+            'authMethod': 'native_google_sso',
+          };
+        }
+        if (call.method == 'silentSignIn') {
+          silentSignInCalls++;
+          final args = (call.arguments as Map?) ?? const {};
+          lastSilentEmailHint = args['emailHint']?.toString() ?? '';
+          if (lastSilentEmailHint.isNotEmpty) {
+            return <String, dynamic>{
+              'signedIn': true,
+              'email': lastSilentEmailHint,
+              'displayName': 'Obi Onyeador',
+              'photoUrl': '',
+              'accessToken': 'ya29.mock_biometric_restored_token',
+              'authMethod': 'native_google_sso',
+            };
+          }
+          return <String, dynamic>{'signedIn': false};
+        }
+        if (call.method == 'signOut') {
+          return true;
+        }
+        return null;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 1400);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await GoogleDriveSyncService.instance.initialize();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GoogleAccountSyncDialog(onSynced: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Login Options display Biometric (Fingerprint or Face) sign-in alongside Google SSO
+    expect(find.text('Sign in with Google or Biometrics'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('biometric_login_option_badge')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Biometric Login ready (Fingerprint or Face)'),
+      findsOneWidget,
+    );
+    final bioSignInBtn = find.byKey(const ValueKey('biometric_sign_in_button'));
+    expect(bioSignInBtn, findsOneWidget);
+    expect(find.text('Sign in with Biometrics'), findsOneWidget);
+
+    // 2. First-time tap on "Sign in with Biometrics" prompts Fingerprint/Face, chains into Google SSO, and auto-enrolls Biometric Login
+    await tester.tap(bioSignInBtn);
+    await tester.pumpAndSettle();
+
+    expect(biometricPromptCalls, 1);
+    expect(interactivePickerCalls, 1);
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(GoogleDriveSyncService.instance.authMethod, 'biometric_sso');
+    expect(BiometricAuthService.instance.isBiometricLoginEnabled, isTrue);
+    expect(
+      BiometricAuthService.instance.enrolledEmail,
+      'sending2obi@gmail.com',
+    );
+    expect(
+      find.text('Biometric Login (Fingerprint / Face)'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('biometric_settings_card')),
+      findsOneWidget,
+    );
+
+    // 3. Sign out -> Biometric enrollment remains ready for sending2obi@gmail.com,
+    // and tapping "Sign in with Biometrics" signs right back in via silentSignIn(emailHint) without re-opening picker!
+    await tester.tap(find.text('Sign Out'));
+    await tester.pumpAndSettle();
+
+    expect(GoogleDriveSyncService.instance.isSignedIn, isFalse);
+    expect(
+      find.textContaining(
+        'Biometric Login (Fingerprint or Face) ready for sending2obi@gmail.com',
+      ),
+      findsOneWidget,
+    );
+
+    final prevSilentCalls = silentSignInCalls;
+    await tester.tap(find.byKey(const ValueKey('biometric_sign_in_button')));
+    await tester.pumpAndSettle();
+
+    expect(biometricPromptCalls, 2);
+    expect(interactivePickerCalls, 1); // Did NOT need interactive picker again!
+    expect(silentSignInCalls, greaterThan(prevSilentCalls));
+    expect(lastSilentEmailHint, 'sending2obi@gmail.com');
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+
+    // 4. Mark session expired and mount MainShellScreen -> Expired Login Banner exposes 1-tap "Biometric Login"
+    await GoogleDriveSyncService.instance.markSessionExpired();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MainShellScreen(
+          themeMode: ThemeMode.light,
+          onToggleTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('login_expired_banner')), findsOneWidget);
+    final bannerBioBtn =
+        find.byKey(const ValueKey('login_expired_banner_biometric_button'));
+    expect(bannerBioBtn, findsOneWidget);
+    expect(find.text('Biometric Login'), findsOneWidget);
+
+    await tester.tap(bannerBioBtn);
+    await tester.pumpAndSettle();
+
+    expect(biometricPromptCalls, 3);
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(GoogleDriveSyncService.instance.isSessionExpired, isFalse);
+    expect(find.byKey(const ValueKey('login_expired_banner')), findsNothing);
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    BiometricAuthService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(authChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(bioChannel, null);
+  });
+
+  testWidgets(
+      'BiometricAuthService handles Face-only / Fingerprint-only labels, unenrolled device settings prompt, and optional Require Biometric Unlock on App Open',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+    BiometricAuthService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const authChannel = MethodChannel('com.prestonmotor.scout/google_auth');
+    const bioChannel = MethodChannel('com.prestonmotor.scout/biometric_auth');
+
+    String? storedJson;
+    bool openedEnrollSettings = false;
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') {
+          return storedJson ??
+              jsonEncode({
+                'guests': [],
+                'matches': [],
+                'settings': {'calendarPromptDismissed': true},
+              });
+        }
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['json'] is String) {
+            storedJson = args['json'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      authChannel,
+      (call) async {
+        if (call.method == 'getSigningInfo') {
+          return <String, dynamic>{
+            'packageName': 'com.prestonmotor.preston_guest_scout',
+            'sha1': OAuthDefaults.kConfiguredAndroidSigningSha1,
+            'savedEmail': '',
+          };
+        }
+        if (call.method == 'silentSignIn') {
+          return <String, dynamic>{'signedIn': false};
+        }
+        return null;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      bioChannel,
+      (call) async {
+        if (call.method == 'openBiometricEnrollSettings') {
+          openedEnrollSettings = true;
+          return true;
+        }
+        return null;
+      },
+    );
+
+    // 1. Face-only & Fingerprint-only labels
+    BiometricAuthService.instance.configureMockBiometricsForTest(
+      available: true,
+      enrolled: true,
+      hasFingerprint: false,
+      hasFace: true,
+    );
+    expect(BiometricAuthService.instance.biometricTypeLabel, 'Face Authentication');
+
+    BiometricAuthService.instance.configureMockBiometricsForTest(
+      available: true,
+      enrolled: true,
+      hasFingerprint: true,
+      hasFace: false,
+    );
+    expect(BiometricAuthService.instance.biometricTypeLabel, 'Fingerprint');
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1200, 1400);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    // 2. Hardware present but unenrolled -> button offers "Set Up Fingerprint / Face" and launches OS Biometric Settings
+    BiometricAuthService.instance.configureMockBiometricsForTest(
+      available: true,
+      enrolled: false,
+      hasFingerprint: true,
+      hasFace: true,
+      status: 'none_enrolled',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GoogleAccountSyncDialog(onSynced: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Set Up Fingerprint / Face'), findsOneWidget);
+    final enrollBtn = find.byKey(const ValueKey('biometric_sign_in_button'));
+    await tester.ensureVisible(enrollBtn);
+    await tester.tap(enrollBtn);
+    await tester.pumpAndSettle();
+    expect(openedEnrollSettings, isTrue);
+
+    // 3. Optional Require Biometric Unlock on App Open locks workspace until unlocked via Fingerprint or Face
+    BiometricAuthService.instance.configureMockBiometricsForTest(
+      available: true,
+      enrolled: true,
+      hasFingerprint: true,
+      hasFace: true,
+      authHandler: ({required title, required subtitle}) async =>
+          const BiometricAuthOutcome(
+        authenticated: true,
+        status: 'authenticated',
+      ),
+    );
+    await BiometricAuthService.instance.enableBiometricLoginForAccount(
+      email: 'sending2obi@gmail.com',
+      displayName: 'Obi Onyeador',
+    );
+    final lockEnabled =
+        await BiometricAuthService.instance.setRequireBiometricOnAppOpen(true);
+    expect(lockEnabled, isTrue);
+
+    // Simulate cold start with persisted biometric app-lock preference
+    BiometricAuthService.instance.resetForTest();
+    BiometricAuthService.instance.configureMockBiometricsForTest(
+      available: true,
+      enrolled: true,
+      hasFingerprint: true,
+      hasFace: true,
+      authHandler: ({required title, required subtitle}) async =>
+          const BiometricAuthOutcome(
+        authenticated: true,
+        status: 'authenticated',
+      ),
+    );
+    await BiometricAuthService.instance.initialize();
+    expect(BiometricAuthService.instance.isAppLocked, isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MainShellScreen(
+          themeMode: ThemeMode.light,
+          onToggleTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('biometric_app_lock_overlay')),
+      findsOneWidget,
+    );
+    expect(find.text('Biometric Authentication Required'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('biometric_unlock_app_button')));
+    await tester.pumpAndSettle();
+
+    expect(BiometricAuthService.instance.isAppLocked, isFalse);
+    expect(
+      find.byKey(const ValueKey('biometric_app_lock_overlay')),
+      findsNothing,
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    BiometricAuthService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(authChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(bioChannel, null);
   });
 }
 

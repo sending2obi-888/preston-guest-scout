@@ -11,6 +11,7 @@ import 'screens/read_only_shared_list_screen.dart';
 import 'screens/vin_recall_screen.dart';
 import 'screens/window_sticker_screen.dart';
 import 'services/api_service.dart';
+import 'services/biometric_auth_service.dart';
 import 'services/calendar_service.dart';
 import 'services/google_drive_sync_service.dart';
 import 'services/local_engine.dart';
@@ -310,6 +311,7 @@ class _MainShellScreenState extends State<MainShellScreen>
   }
 
   Future<void> _initializeAndQueryDriveOnOpen() async {
+    unawaited(BiometricAuthService.instance.initialize());
     await CalendarService.instance.initialize();
     await _refreshAll();
     if (mounted &&
@@ -410,11 +412,40 @@ class _MainShellScreenState extends State<MainShellScreen>
     }
   }
 
+  Future<void> _handleBiometricExpiredLogin() async {
+    final sync = GoogleDriveSyncService.instance;
+    final bio = BiometricAuthService.instance;
+    final ok = await sync.signInWithBiometrics();
+    if (!mounted) return;
+    if (ok) {
+      await _refreshAll(silent: true);
+      if (!mounted) return;
+      final label = sync.userEmail.isNotEmpty
+          ? sync.userEmail
+          : sync.userDisplayName;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Authenticated via ${bio.biometricTypeLabel} as $label — Google Drive multi-device sync resumed!',
+          ),
+        ),
+      );
+    } else if (!sync.isSigningIn && (sync.lastError ?? '').isNotEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(sync.lastError!)),
+      );
+    }
+  }
+
   Widget _buildExpiredLoginBanner(BuildContext context, ColorScheme scheme) {
     return ListenableBuilder(
-      listenable: GoogleDriveSyncService.instance,
+      listenable: Listenable.merge([
+        GoogleDriveSyncService.instance,
+        BiometricAuthService.instance,
+      ]),
       builder: (context, _) {
         final sync = GoogleDriveSyncService.instance;
+        final bio = BiometricAuthService.instance;
         if (!sync.shouldShowExpiredLoginBanner) {
           return const SizedBox.shrink();
         }
@@ -451,7 +482,7 @@ class _MainShellScreenState extends State<MainShellScreen>
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
+                  constraints: const BoxConstraints(maxWidth: 740),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.center,
@@ -490,12 +521,47 @@ class _MainShellScreenState extends State<MainShellScreen>
                     ],
                   ),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
+                    if (bio.isHardwareAvailable)
+                      FilledButton.icon(
+                        key: const ValueKey(
+                          'login_expired_banner_biometric_button',
+                        ),
+                        onPressed:
+                            (sync.isSigningIn || bio.isAuthenticating)
+                                ? null
+                                : _handleBiometricExpiredLogin,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: scheme.primary,
+                          foregroundColor: scheme.onPrimary,
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 13,
+                            vertical: 9,
+                          ),
+                        ),
+                        icon: bio.isAuthenticating
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.fingerprint_rounded, size: 17),
+                        label: const Text(
+                          'Biometric Login',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
                     FilledButton.icon(
                       key: const ValueKey('login_expired_banner_login_button'),
-                      onPressed: sync.isSigningIn
+                      onPressed: (sync.isSigningIn || bio.isAuthenticating)
                           ? null
                           : _handleReconnectExpiredLogin,
                       style: FilledButton.styleFrom(
@@ -507,7 +573,7 @@ class _MainShellScreenState extends State<MainShellScreen>
                           vertical: 9,
                         ),
                       ),
-                      icon: sync.isSigningIn
+                      icon: (sync.isSigningIn && !bio.isAuthenticating)
                           ? const SizedBox(
                               width: 15,
                               height: 15,
@@ -518,11 +584,12 @@ class _MainShellScreenState extends State<MainShellScreen>
                             )
                           : const Icon(Icons.login_rounded, size: 17),
                       label: Text(
-                        sync.isSigningIn ? 'Logging In...' : 'Log In Again',
+                        (sync.isSigningIn && !bio.isAuthenticating)
+                            ? 'Logging In...'
+                            : 'Log In Again',
                         style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
                     ),
-                    const SizedBox(width: 4),
                     IconButton(
                       key:
                           const ValueKey('login_expired_banner_dismiss_button'),
@@ -542,6 +609,104 @@ class _MainShellScreenState extends State<MainShellScreen>
           ),
         );
       },
+    );
+  }
+
+  Widget _buildBiometricAppLockOverlay(
+    BuildContext context,
+    ColorScheme scheme,
+  ) {
+    final bio = BiometricAuthService.instance;
+    final textTheme = Theme.of(context).textTheme;
+    return Material(
+      key: const ValueKey('biometric_app_lock_overlay'),
+      color: scheme.surface,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Card(
+            elevation: 0,
+            margin: const EdgeInsets.all(24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+              side: BorderSide(color: scheme.outlineVariant),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 68,
+                    height: 68,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.fingerprint_rounded,
+                          size: 30,
+                          color: scheme.onPrimaryContainer,
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.face_rounded,
+                          size: 24,
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Biometric Authentication Required',
+                    textAlign: TextAlign.center,
+                    style: textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    bio.enrolledAccountLabel.isNotEmpty
+                        ? 'Verify ${bio.biometricTypeLabel} for ${bio.enrolledAccountLabel} to unlock Preston Motor Guest Scout.'
+                        : 'Verify ${bio.biometricTypeLabel} to unlock Preston Motor Guest Scout.',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      key: const ValueKey('biometric_unlock_app_button'),
+                      onPressed: bio.isAuthenticating
+                          ? null
+                          : () => bio.unlockAppWithBiometrics(),
+                      icon: const Icon(Icons.fingerprint_rounded),
+                      label: Text('Unlock with ${bio.biometricTypeLabel}'),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextButton.icon(
+                    key: const ValueKey(
+                      'biometric_unlock_google_fallback_button',
+                    ),
+                    onPressed: bio.isAuthenticating
+                        ? null
+                        : _openGoogleAccountSyncDialog,
+                    icon: const Icon(Icons.login_rounded, size: 18),
+                    label: const Text('Sign in with Google Instead'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -919,11 +1084,19 @@ class _MainShellScreenState extends State<MainShellScreen>
           ),
         ],
       ),
-      body: Column(
-        children: [
-          _buildExpiredLoginBanner(context, scheme),
-          Expanded(child: mainContent),
-        ],
+      body: ListenableBuilder(
+        listenable: BiometricAuthService.instance,
+        builder: (context, _) {
+          if (BiometricAuthService.instance.isAppLocked) {
+            return _buildBiometricAppLockOverlay(context, scheme);
+          }
+          return Column(
+            children: [
+              _buildExpiredLoginBanner(context, scheme),
+              Expanded(child: mainContent),
+            ],
+          );
+        },
       ),
       bottomNavigationBar: wideChromebook
           ? null

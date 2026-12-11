@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import '../config/oauth_defaults.dart';
 import 'api_service.dart';
+import 'biometric_auth_service.dart';
 import 'google_pkce_loopback.dart';
 import 'google_web_auth.dart';
 import 'local_engine.dart';
@@ -39,7 +40,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
   String _refreshToken = '';
   int _expiresAtMs = 0;
   String _authMethod =
-      ''; // native_google_sso | oauth_pkce | web_gis_sso | connected_drive | server_drive_relay
+      ''; // native_google_sso | biometric_sso | oauth_pkce | web_gis_sso | connected_drive | server_drive_relay
 
   bool _connectedDriveAvailable = false;
   String _driveFileId = '';
@@ -145,6 +146,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
     _lastSavedAt = null;
     _lastError = null;
     ApiService.setAuthBearerToken('');
+    BiometricAuthService.instance.resetState();
     notifyListeners();
   }
 
@@ -436,6 +438,16 @@ class GoogleDriveSyncService extends ChangeNotifier {
       _expiredAccountName = '';
       _needsOAuthSetup = false;
       _lastError = null;
+      BiometricAuthService.instance.clearAppLockAfterAlternateLogin();
+      unawaited(
+        BiometricAuthService.instance.syncAccountMetadataIfEnabled(
+          email: _userEmail,
+          displayName: _userDisplayName,
+          photoUrl: _userPhotoUrl,
+          refreshToken: _refreshToken,
+          authMethod: _authMethod,
+        ),
+      );
     }
     ApiService.setAuthBearerToken(_accessToken);
     notifyListeners();
@@ -783,6 +795,263 @@ class GoogleDriveSyncService extends ChangeNotifier {
       _deviceUserCode = '';
       _deviceVerificationUrl = '';
       notifyListeners();
+    }
+  }
+
+  /// Authenticates using OS Biometrics (Fingerprint or Face Authentication) and
+  /// signs in or restores/refreshes the user's Google account session.
+  /// - If an account is already bound to Biometric Login (or a prior/expired session exists),
+  ///   restores/refreshes the Google OAuth session immediately after biometric verification.
+  /// - On first-time biometric login without a linked account, chains into Google SSO
+  ///   after verifying Fingerprint/Face and automatically enrolls Biometric Login for future 1-tap logins.
+  Future<bool> signInWithBiometrics() async {
+    await initialize();
+    await BiometricAuthService.instance.initialize();
+    if (_isSigningIn) return false;
+
+    final bio = BiometricAuthService.instance;
+    if (!kIsWeb && bio.needsDeviceEnrollment) {
+      await bio.openDeviceBiometricSettings();
+      _lastError =
+          'No fingerprint or face is enrolled on this device yet. Add one in Device Settings, then tap Sign in with Biometrics.';
+      notifyListeners();
+      return false;
+    }
+    if (!bio.isHardwareAvailable) {
+      _lastError =
+          'Fingerprint or Face authentication hardware is not available on this device.';
+      notifyListeners();
+      return false;
+    }
+
+    _isSigningIn = true;
+    _lastError = null;
+    notifyListeners();
+
+    bool delegatedToInteractiveSso = false;
+    try {
+      final hintEmail = bio.enrolledEmail.trim().isNotEmpty
+          ? bio.enrolledEmail.trim()
+          : (_expiredAccountEmail.trim().isNotEmpty
+              ? _expiredAccountEmail.trim()
+              : _pendingSelectedEmail.trim());
+      final hintName = bio.enrolledDisplayName.trim().isNotEmpty
+          ? bio.enrolledDisplayName.trim()
+          : _expiredAccountName.trim();
+      final hintPhoto = bio.enrolledPhotoUrl.trim().isNotEmpty
+          ? bio.enrolledPhotoUrl.trim()
+          : _userPhotoUrl.trim();
+
+      final outcome = await bio.authenticate(
+        title: 'Sign in with Biometrics',
+        subtitle: hintEmail.isNotEmpty
+            ? 'Verify fingerprint or face for $hintEmail'
+            : 'Verify your fingerprint or face to sign in',
+        emailHint: hintEmail,
+        displayNameHint: hintName,
+      );
+
+      if (!outcome.authenticated) {
+        _lastError = outcome.canceled
+            ? 'Biometric sign-in was canceled.'
+            : (outcome.error ??
+                'Fingerprint or face authentication did not complete.');
+        return false;
+      }
+
+      bio.clearAppLockAfterAlternateLogin();
+
+      if (kIsWeb) {
+        if (effectiveOAuthClientId.isEmpty) {
+          await _loadRemoteWebOAuthConfig();
+        }
+        final webClientId = effectiveOAuthClientId;
+        if (webClientId.isNotEmpty) {
+          var webRes = await signInWithGoogleWebGis(
+            clientId: webClientId,
+            driveScope: defaultDriveScope,
+            loginHint: hintEmail,
+            silentPrompt: hintEmail.isNotEmpty,
+          );
+          if (webRes['signedIn'] != true && hintEmail.isNotEmpty) {
+            webRes = await signInWithGoogleWebGis(
+              clientId: webClientId,
+              driveScope: defaultDriveScope,
+              loginHint: hintEmail,
+              silentPrompt: false,
+            );
+          }
+          if (webRes['signedIn'] == true) {
+            final sessionMap = Map<String, dynamic>.from(webRes)
+              ..['authMethod'] = 'biometric_sso';
+            _applySessionMap(sessionMap);
+            await bio.enableBiometricLoginForAccount(
+              email: _userEmail,
+              displayName: _userDisplayName,
+              photoUrl: _userPhotoUrl,
+              authMethod: 'biometric_sso',
+              skipPromptIfAlreadyVerified: true,
+            );
+            await queryAndSyncDrive(pushAfterMerge: true);
+            return true;
+          }
+          _lastError = webRes['error']?.toString() ??
+              'Biometric verification succeeded, but Google authorization did not complete.';
+          return false;
+        }
+
+        if (!ApiService.isUsingLocalEngine) {
+          await _refreshWebBackendDriveStatus();
+          if (_connectedDriveAvailable) {
+            _isSignedIn = true;
+            _authMethod = 'biometric_sso';
+            _needsOAuthSetup = false;
+            await bio.enableBiometricLoginForAccount(
+              email: _userEmail,
+              displayName: _userDisplayName,
+              photoUrl: _userPhotoUrl,
+              authMethod: 'biometric_sso',
+              skipPromptIfAlreadyVerified: true,
+            );
+            await queryAndSyncDrive(pushAfterMerge: true);
+            return true;
+          }
+        }
+
+        _lastError =
+            'App-wide Web Google OAuth Client ID has not been configured yet.';
+        return false;
+      }
+
+      // 1. Native OAuth Refresh Token path (when previously enrolled via PKCE / Device Flow)
+      final savedRefresh = bio.storedRefreshToken.trim().isNotEmpty
+          ? bio.storedRefreshToken.trim()
+          : _refreshToken.trim();
+      if (savedRefresh.isNotEmpty && effectiveNativeOAuthClientId.isNotEmpty) {
+        try {
+          final body = <String, String>{
+            'client_id': effectiveNativeOAuthClientId,
+            'refresh_token': savedRefresh,
+            'grant_type': 'refresh_token',
+          };
+          if (_customOAuthClientId.trim().isNotEmpty &&
+              _customOAuthClientSecret.trim().isNotEmpty) {
+            body['client_secret'] = _customOAuthClientSecret.trim();
+          }
+          final res = await http
+              .post(
+                Uri.parse('https://oauth2.googleapis.com/token'),
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: body,
+              )
+              .timeout(const Duration(seconds: 15));
+          if (res.statusCode == 200) {
+            final data = jsonDecode(res.body) as Map<String, dynamic>;
+            final newToken = data['access_token']?.toString() ?? '';
+            if (newToken.isNotEmpty) {
+              final exp = (data['expires_in'] as num?)?.toInt() ?? 3500;
+              _applySessionMap(<String, dynamic>{
+                'signedIn': true,
+                'email': hintEmail,
+                'displayName': hintName.isNotEmpty ? hintName : hintEmail,
+                'photoUrl': hintPhoto,
+                'accessToken': newToken,
+                'refreshToken': savedRefresh,
+                'expiresAtMs':
+                    DateTime.now().millisecondsSinceEpoch + exp * 1000,
+                'authMethod': 'biometric_sso',
+              });
+              await _persistNativeSession();
+              await bio.enableBiometricLoginForAccount(
+                email: _userEmail,
+                displayName: _userDisplayName,
+                photoUrl: _userPhotoUrl,
+                refreshToken: savedRefresh,
+                authMethod: 'biometric_sso',
+                skipPromptIfAlreadyVerified: true,
+              );
+              await queryAndSyncDrive(pushAfterMerge: true);
+              return true;
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 2. Native OS silent token mint for enrolled / expired Google account email
+      if (hintEmail.isNotEmpty) {
+        try {
+          final silentRes = await _authChannel
+              .invokeMapMethod<String, dynamic>('silentSignIn', {
+            'driveScope': defaultDriveScope,
+            'emailHint': hintEmail,
+            'displayNameHint': hintName,
+            'photoUrlHint': hintPhoto,
+            'invalidateToken': _accessToken.isNotEmpty ? _accessToken : null,
+            'allowInteractiveConsent': true,
+          });
+          if (silentRes != null && silentRes['signedIn'] == true) {
+            final sessionMap = Map<String, dynamic>.from(silentRes)
+              ..['authMethod'] = 'biometric_sso';
+            _applySessionMap(sessionMap);
+            await _persistNativeSession();
+            await bio.enableBiometricLoginForAccount(
+              email: _userEmail,
+              displayName: _userDisplayName,
+              photoUrl: _userPhotoUrl,
+              authMethod: 'biometric_sso',
+              skipPromptIfAlreadyVerified: true,
+            );
+            await queryAndSyncDrive(pushAfterMerge: true);
+            return true;
+          }
+        } catch (_) {}
+      }
+
+      // 3. Sync Server Relay if configured
+      if (_syncServerUrl.trim().isNotEmpty) {
+        final relayed = await _trySignInViaSyncServer(
+          _syncServerUrl,
+          hintEmail,
+        );
+        if (relayed) {
+          _authMethod = 'biometric_sso';
+          await _persistNativeSession();
+          await bio.enableBiometricLoginForAccount(
+            email: _userEmail,
+            displayName: _userDisplayName,
+            photoUrl: _userPhotoUrl,
+            authMethod: 'biometric_sso',
+            skipPromptIfAlreadyVerified: true,
+          );
+          notifyListeners();
+          return true;
+        }
+      }
+
+      // 4. First-time biometric sign-in: chain straight into Google SSO & auto-enroll Biometric Login
+      _isSigningIn = false;
+      delegatedToInteractiveSso = true;
+      final googleOk = await signInWithGoogle();
+      if (googleOk && _isSignedIn) {
+        _authMethod = 'biometric_sso';
+        await _persistNativeSession();
+        await bio.enableBiometricLoginForAccount(
+          email: _userEmail,
+          displayName: _userDisplayName,
+          photoUrl: _userPhotoUrl,
+          refreshToken: _refreshToken,
+          authMethod: 'biometric_sso',
+          skipPromptIfAlreadyVerified: true,
+        );
+        notifyListeners();
+        return true;
+      }
+      return false;
+    } finally {
+      if (!delegatedToInteractiveSso) {
+        _isSigningIn = false;
+        notifyListeners();
+      }
     }
   }
 

@@ -5281,6 +5281,7 @@ class LocalScoutEngine {
   static Future<Map<String, dynamic>> getLocalAuthConfig() async {
     await ensureInitialized();
     final session = _settings['googleAuthSession'];
+    final biometricAuth = _settings['biometricAuth'];
     return <String, dynamic>{
       'googleOAuthClientId':
           _settings['googleOAuthClientId']?.toString() ?? '',
@@ -5291,6 +5292,9 @@ class LocalScoutEngine {
       'session': session is Map
           ? Map<String, dynamic>.from(session)
           : <String, dynamic>{},
+      'biometricAuth': biometricAuth is Map
+          ? Map<String, dynamic>.from(biometricAuth)
+          : <String, dynamic>{},
     };
   }
 
@@ -5300,6 +5304,7 @@ class LocalScoutEngine {
     String? syncServerUrl,
     String? driveSyncFileId,
     Map<String, dynamic>? session,
+    Map<String, dynamic>? biometricAuth,
   }) async {
     await ensureInitialized();
     if (googleOAuthClientId != null) {
@@ -5316,6 +5321,9 @@ class LocalScoutEngine {
     }
     if (session != null) {
       _settings['googleAuthSession'] = session;
+    }
+    if (biometricAuth != null) {
+      _settings['biometricAuth'] = biometricAuth;
     }
     await _persist();
   }
@@ -7703,6 +7711,8 @@ class LocalScoutEngine {
     _delistedWebsiteVins = {};
     _settings.remove('stickerPullUsername');
     _settings.remove('stickerPullPassword');
+    _settings.remove('googleAuthSession');
+    _settings.remove('biometricAuth');
     _settings['calendarPermissionGranted'] = false;
     _settings['calendarPromptDismissed'] = false;
     WindowStickerService.resetMocksAndCacheForTest();

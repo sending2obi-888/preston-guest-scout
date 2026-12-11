@@ -104,7 +104,219 @@
         } catch (_) {}
       };
 
-      window.prestonGoogleWebSignIn = function (clientId, driveScope) {
+      const BIOMETRIC_STORAGE_KEY = 'preston_biometric_web_cred_v1';
+
+      function bytesToBase64Url(bytes) {
+        let bin = '';
+        const arr = new Uint8Array(bytes);
+        for (let i = 0; i < arr.length; i++) {
+          bin += String.fromCharCode(arr[i]);
+        }
+        return window.btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+
+      function base64UrlToBytes(b64url) {
+        const padded = String(b64url || '').replace(/-/g, '+').replace(/_/g, '/');
+        const padLen = (4 - (padded.length % 4)) % 4;
+        const bin = window.atob(padded + '='.repeat(padLen));
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          out[i] = bin.charCodeAt(i);
+        }
+        return out;
+      }
+
+      function readStoredWebBiometric() {
+        try {
+          const raw = window.localStorage.getItem(BIOMETRIC_STORAGE_KEY);
+          return raw ? JSON.parse(raw) : null;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      window.prestonGetWebBiometricStatus = async function () {
+        const hasWebAuthn = Boolean(window.PublicKeyCredential && navigator.credentials);
+        let platformAvailable = false;
+        if (hasWebAuthn && typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+          try {
+            platformAvailable = Boolean(await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+          } catch (_) {
+            platformAvailable = false;
+          }
+        }
+        const stored = readStoredWebBiometric();
+        return JSON.stringify({
+          available: hasWebAuthn,
+          enrolled: Boolean(platformAvailable || (stored && stored.credentialId)),
+          platformAvailable: platformAvailable,
+          hasCredential: Boolean(stored && stored.credentialId),
+          enrolledEmail: (stored && stored.email) || '',
+          enrolledDisplayName: (stored && stored.displayName) || ''
+        });
+      };
+
+      window.prestonEnrollWebBiometric = async function (email, displayName) {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+          return JSON.stringify({
+            authenticated: false,
+            error: 'Biometric / Passkey authentication (WebAuthn) is not supported in this browser.'
+          });
+        }
+        try {
+          const challenge = new Uint8Array(32);
+          const userId = new Uint8Array(16);
+          window.crypto.getRandomValues(challenge);
+          window.crypto.getRandomValues(userId);
+
+          const cleanEmail = (email && String(email).trim()) || 'user@prestonmotor.com';
+          const cleanName = (displayName && String(displayName).trim()) || cleanEmail;
+
+          let platformAvail = false;
+          if (typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
+            try {
+              platformAvail = Boolean(await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+            } catch (_) {}
+          }
+
+          const authSelection = {
+            userVerification: 'required',
+            residentKey: 'preferred'
+          };
+          if (platformAvail) {
+            authSelection.authenticatorAttachment = 'platform';
+          }
+
+          const cred = await navigator.credentials.create({
+            publicKey: {
+              challenge: challenge,
+              rp: {
+                name: 'Preston Motor Guest Scout',
+                id: window.location.hostname || undefined
+              },
+              user: {
+                id: userId,
+                name: cleanEmail,
+                displayName: cleanName
+              },
+              pubKeyCredParams: [
+                { type: 'public-key', alg: -7 },
+                { type: 'public-key', alg: -257 }
+              ],
+              authenticatorSelection: authSelection,
+              timeout: 60000,
+              attestation: 'none'
+            }
+          });
+
+          if (!cred || !cred.rawId) {
+            return JSON.stringify({
+              authenticated: false,
+              canceled: true,
+              error: 'Biometric enrollment was canceled before completing.'
+            });
+          }
+
+          const credId = bytesToBase64Url(cred.rawId);
+          const record = {
+            credentialId: credId,
+            email: (email && String(email).trim()) || '',
+            displayName: (displayName && String(displayName).trim()) || '',
+            enrolledAt: new Date().toISOString()
+          };
+          try {
+            window.localStorage.setItem(BIOMETRIC_STORAGE_KEY, JSON.stringify(record));
+          } catch (_) {}
+
+          return JSON.stringify({
+            authenticated: true,
+            credentialId: credId,
+            email: record.email,
+            displayName: record.displayName
+          });
+        } catch (err) {
+          const name = (err && err.name) ? String(err.name) : '';
+          const canceled = name === 'NotAllowedError' || name === 'AbortError';
+          return JSON.stringify({
+            authenticated: false,
+            canceled: canceled,
+            error: canceled
+              ? 'Biometric verification was canceled.'
+              : ((err && err.message) || 'Unable to verify fingerprint or face.')
+          });
+        }
+      };
+
+      window.prestonAuthenticateWebBiometric = async function (emailHint, displayNameHint) {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+          return JSON.stringify({
+            authenticated: false,
+            error: 'Biometric / Passkey authentication (WebAuthn) is not supported in this browser.'
+          });
+        }
+        const stored = readStoredWebBiometric();
+        if (!stored || !stored.credentialId) {
+          return await window.prestonEnrollWebBiometric(emailHint || '', displayNameHint || '');
+        }
+        try {
+          const challenge = new Uint8Array(32);
+          window.crypto.getRandomValues(challenge);
+          const assertion = await navigator.credentials.get({
+            publicKey: {
+              challenge: challenge,
+              allowCredentials: [
+                {
+                  type: 'public-key',
+                  id: base64UrlToBytes(stored.credentialId)
+                }
+              ],
+              userVerification: 'required',
+              timeout: 60000
+            }
+          });
+          if (!assertion) {
+            return JSON.stringify({
+              authenticated: false,
+              canceled: true,
+              error: 'Biometric verification was canceled.'
+            });
+          }
+          return JSON.stringify({
+            authenticated: true,
+            credentialId: stored.credentialId,
+            email: stored.email || emailHint || '',
+            displayName: stored.displayName || displayNameHint || ''
+          });
+        } catch (err) {
+          const name = (err && err.name) ? String(err.name) : '';
+          const canceled = name === 'NotAllowedError' || name === 'AbortError';
+          return JSON.stringify({
+            authenticated: false,
+            canceled: canceled,
+            error: canceled
+              ? 'Biometric verification was canceled.'
+              : ((err && err.message) || 'Fingerprint or face authentication failed.')
+          });
+        }
+      };
+
+      window.prestonUpdateWebBiometricAccount = function (email, displayName) {
+        try {
+          const stored = readStoredWebBiometric();
+          if (!stored) return;
+          stored.email = email || stored.email || '';
+          stored.displayName = displayName || stored.displayName || '';
+          window.localStorage.setItem(BIOMETRIC_STORAGE_KEY, JSON.stringify(stored));
+        } catch (_) {}
+      };
+
+      window.prestonClearWebBiometric = function () {
+        try {
+          window.localStorage.removeItem(BIOMETRIC_STORAGE_KEY);
+        } catch (_) {}
+      };
+
+      window.prestonGoogleWebSignIn = function (clientId, driveScope, loginHint, silentPrompt) {
         return new Promise(function (resolve) {
           if (!clientId || !clientId.trim()) {
             resolve(JSON.stringify({
@@ -123,9 +335,10 @@
 
           const scope = (driveScope || 'https://www.googleapis.com/auth/drive.file') +
             ' https://www.googleapis.com/auth/calendar.events openid email profile';
+          const cleanHint = (loginHint && String(loginHint).trim()) || '';
 
           try {
-            const tokenClient = window.google.accounts.oauth2.initTokenClient({
+            const clientCfg = {
               client_id: clientId.trim(),
               scope: scope,
               callback: async function (resp) {
@@ -136,8 +349,8 @@
                   }));
                   return;
                 }
-                let email = '';
-                let displayName = 'Google Account';
+                let email = cleanHint;
+                let displayName = cleanHint || 'Google Account';
                 let photoUrl = '';
                 try {
                   const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -145,8 +358,8 @@
                   });
                   if (uRes.ok) {
                     const info = await uRes.json();
-                    email = info.email || '';
-                    displayName = info.name || info.email || 'Google Account';
+                    email = info.email || email;
+                    displayName = info.name || info.email || displayName;
                     photoUrl = info.picture || '';
                   }
                 } catch (_) {}
@@ -179,8 +392,21 @@
                   error: friendly || 'Google Sign-In popup closed.'
                 }));
               }
-            });
-            tokenClient.requestAccessToken({ prompt: 'select_account' });
+            };
+            if (cleanHint) {
+              clientCfg.hint = cleanHint;
+            }
+            const tokenClient = window.google.accounts.oauth2.initTokenClient(clientCfg);
+            const reqOpts = {};
+            if (silentPrompt && cleanHint) {
+              reqOpts.prompt = '';
+              reqOpts.hint = cleanHint;
+            } else if (cleanHint) {
+              reqOpts.hint = cleanHint;
+            } else {
+              reqOpts.prompt = 'select_account';
+            }
+            tokenClient.requestAccessToken(reqOpts);
           } catch (e) {
             resolve(JSON.stringify({
               signedIn: false,

@@ -47,6 +47,7 @@ class MainActivity : FlutterActivity() {
         const val NOTIF_CHANNEL = "com.prestonmotor.scout/notifications"
         const val CALENDAR_CHANNEL = "com.prestonmotor.scout/calendar"
         const val WINDOW_STICKER_CHANNEL = "com.prestonmotor.scout/window_sticker"
+        const val BIOMETRIC_CHANNEL = "com.prestonmotor.scout/biometric_auth"
         const val MATCH_ALERT_CHANNEL_ID = MatchNotificationHelper.MATCH_ALERT_CHANNEL_ID
         const val PREFS_NAME = "preston_scout_widget_prefs"
         const val KEY_RECENT_TEN_JSON = "recent_ten_guests_json"
@@ -83,6 +84,7 @@ class MainActivity : FlutterActivity() {
     private var authChannel: MethodChannel? = null
     private var notifChannel: MethodChannel? = null
     private var calendarChannel: MethodChannel? = null
+    private var activeBiometricCancelSignal: android.os.CancellationSignal? = null
     private var pendingLaunchGuestId: String? = null
     private var pendingScheduledSlot: String? = null
     private var pendingOAuthRedirectUri: String? = null
@@ -904,19 +906,30 @@ class MainActivity : FlutterActivity() {
                 "silentSignIn" -> {
                     val driveScope = call.argument<String>("driveScope") ?: DEFAULT_DRIVE_SCOPE
                     val invalidateToken = call.argument<String>("invalidateToken")
+                    val emailHint = call.argument<String>("emailHint")?.trim()
+                    val displayNameHint = call.argument<String>("displayNameHint")?.trim()
+                    val photoUrlHint = call.argument<String>("photoUrlHint")?.trim()
+                    val allowInteractive = call.argument<Boolean>("allowInteractiveConsent") ?: false
 
                     val savedEmail = readSavedSelectedEmail()
                     val lastAccount = GoogleSignIn.getLastSignedInAccount(this)
-                    val targetEmail = savedEmail ?: lastAccount?.email?.trim()
+                    val targetEmail = emailHint?.takeIf { it.isNotEmpty() }
+                        ?: savedEmail
+                        ?: lastAccount?.email?.trim()
 
                     if (!targetEmail.isNullOrBlank()) {
+                        val matchingLast = lastAccount?.takeIf {
+                            it.email?.equals(targetEmail, ignoreCase = true) == true
+                        }
                         fetchAccessTokenForEmailAsync(
                             email = targetEmail,
-                            displayName = lastAccount?.displayName,
-                            photoUrl = lastAccount?.photoUrl?.toString(),
+                            displayName = displayNameHint?.takeIf { it.isNotEmpty() }
+                                ?: matchingLast?.displayName,
+                            photoUrl = photoUrlHint?.takeIf { it.isNotEmpty() }
+                                ?: matchingLast?.photoUrl?.toString(),
                             driveScope = driveScope,
                             invalidateToken = invalidateToken,
-                            allowInteractiveConsent = false,
+                            allowInteractiveConsent = allowInteractive,
                             callbackResult = result
                         )
                     } else {
@@ -930,7 +943,7 @@ class MainActivity : FlutterActivity() {
                                     photoUrl = acct.photoUrl?.toString(),
                                     driveScope = driveScope,
                                     invalidateToken = invalidateToken,
-                                    allowInteractiveConsent = false,
+                                    allowInteractiveConsent = allowInteractive,
                                     callbackResult = result
                                 )
                             } else {
@@ -1101,6 +1114,287 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+
+        // 6. Native Biometric Authentication Channel (Fingerprint & Face Authentication)
+        val bioChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BIOMETRIC_CHANNEL)
+        bioChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getBiometricStatus" -> {
+                    result.success(queryDeviceBiometricStatus())
+                }
+                "authenticateBiometric" -> {
+                    val title = call.argument<String>("title")?.takeIf { it.isNotBlank() }
+                        ?: "Biometric Sign-In"
+                    val subtitle = call.argument<String>("subtitle")?.takeIf { it.isNotBlank() }
+                        ?: "Verify fingerprint or face to sign in"
+                    val description = call.argument<String>("description") ?: ""
+                    val negativeLabel = call.argument<String>("negativeButtonText")?.takeIf { it.isNotBlank() }
+                        ?: "Cancel"
+                    launchNativeBiometricPrompt(
+                        title = title,
+                        subtitle = subtitle,
+                        description = description,
+                        negativeLabel = negativeLabel,
+                        callbackResult = result
+                    )
+                }
+                "openBiometricEnrollSettings" -> {
+                    result.success(openDeviceBiometricEnrollSettings())
+                }
+                "cancelBiometricPrompt" -> {
+                    try {
+                        activeBiometricCancelSignal?.cancel()
+                    } catch (_: Exception) {}
+                    activeBiometricCancelSignal = null
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun queryDeviceBiometricStatus(): HashMap<String, Any?> {
+        val pm = packageManager
+        val hasFingerprintFeature = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+        val hasFaceFeature = pm.hasSystemFeature("android.hardware.biometrics.face")
+        val hasIrisFeature = pm.hasSystemFeature("android.hardware.biometrics.iris")
+
+        var available = false
+        var enrolled = false
+        var status = "unavailable"
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bm = getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+                val authenticators =
+                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                when (bm?.canAuthenticate(authenticators)) {
+                    android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS -> {
+                        available = true
+                        enrolled = true
+                        status = "ready"
+                    }
+                    android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                        available = true
+                        enrolled = false
+                        status = "none_enrolled"
+                    }
+                    android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> {
+                        available = hasFingerprintFeature || hasFaceFeature || hasIrisFeature
+                        enrolled = false
+                        status = "hw_unavailable"
+                    }
+                    else -> {
+                        available = false
+                        enrolled = false
+                        status = "no_hardware"
+                    }
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val bm = getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+                when (bm?.canAuthenticate()) {
+                    android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS -> {
+                        available = true
+                        enrolled = true
+                        status = "ready"
+                    }
+                    android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                        available = true
+                        enrolled = false
+                        status = "none_enrolled"
+                    }
+                    else -> {
+                        available = hasFingerprintFeature || hasFaceFeature
+                        enrolled = false
+                        status = "no_hardware"
+                    }
+                }
+            } else {
+                val fm = getSystemService(Context.FINGERPRINT_SERVICE) as? android.hardware.fingerprint.FingerprintManager
+                if (fm != null && fm.isHardwareDetected) {
+                    available = true
+                    enrolled = fm.hasEnrolledFingerprints()
+                    status = if (enrolled) "ready" else "none_enrolled"
+                }
+            }
+        } catch (_: Exception) {
+            available = hasFingerprintFeature || hasFaceFeature
+        }
+
+        val resolvedFingerprint = hasFingerprintFeature || (available && !hasFaceFeature)
+        val resolvedFace = hasFaceFeature || (available && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasFingerprintFeature)
+
+        return hashMapOf(
+            "available" to available,
+            "enrolled" to enrolled,
+            "hasFingerprint" to resolvedFingerprint,
+            "hasFace" to resolvedFace,
+            "status" to status
+        )
+    }
+
+    private fun openDeviceBiometricEnrollSettings(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val enrollIntent = Intent(android.provider.Settings.ACTION_BIOMETRIC_ENROLL).apply {
+                    putExtra(
+                        android.provider.Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                    )
+                }
+                startActivity(enrollIntent)
+                true
+            } else {
+                startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS))
+                true
+            }
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun launchNativeBiometricPrompt(
+        title: String,
+        subtitle: String,
+        description: String,
+        negativeLabel: String,
+        callbackResult: MethodChannel.Result
+    ) {
+        val statusMap = queryDeviceBiometricStatus()
+        val isAvailable = statusMap["available"] == true
+        val isEnrolled = statusMap["enrolled"] == true
+
+        if (!isAvailable) {
+            callbackResult.success(
+                hashMapOf<String, Any?>(
+                    "authenticated" to false,
+                    "canceled" to false,
+                    "status" to "no_hardware",
+                    "error" to "Fingerprint or Face authentication hardware is not available on this device."
+                )
+            )
+            return
+        }
+        if (!isEnrolled) {
+            callbackResult.success(
+                hashMapOf<String, Any?>(
+                    "authenticated" to false,
+                    "canceled" to false,
+                    "status" to "none_enrolled",
+                    "error" to "No fingerprint or face is enrolled on this device yet. Add one in Device Settings."
+                )
+            )
+            return
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            callbackResult.success(
+                hashMapOf<String, Any?>(
+                    "authenticated" to false,
+                    "canceled" to false,
+                    "status" to "unsupported_os",
+                    "error" to "Biometric prompt requires Android 9 or newer."
+                )
+            )
+            return
+        }
+
+        try {
+            activeBiometricCancelSignal?.cancel()
+        } catch (_: Exception) {}
+
+        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finishOnce = { payload: HashMap<String, Any?> ->
+            if (completed.compareAndSet(false, true)) {
+                activeBiometricCancelSignal = null
+                runOnUiThread {
+                    callbackResult.success(payload)
+                }
+            }
+        }
+
+        try {
+            val cancelSignal = android.os.CancellationSignal()
+            activeBiometricCancelSignal = cancelSignal
+
+            val builder = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+            if (description.isNotBlank()) {
+                builder.setDescription(description)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(
+                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                )
+            }
+            builder.setNegativeButton(negativeLabel, mainExecutor) { _, _ ->
+                finishOnce(
+                    hashMapOf(
+                        "authenticated" to false,
+                        "canceled" to true,
+                        "status" to "canceled",
+                        "error" to "Biometric sign-in was canceled."
+                    )
+                )
+            }
+
+            val prompt = builder.build()
+            prompt.authenticate(
+                cancelSignal,
+                mainExecutor,
+                object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        authResult: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?
+                    ) {
+                        finishOnce(
+                            hashMapOf(
+                                "authenticated" to true,
+                                "canceled" to false,
+                                "status" to "authenticated"
+                            )
+                        )
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        val isCanceled =
+                            errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_CANCELED ||
+                                errorCode == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                        finishOnce(
+                            hashMapOf(
+                                "authenticated" to false,
+                                "canceled" to isCanceled,
+                                "errorCode" to errorCode,
+                                "status" to if (isCanceled) "canceled" else "error",
+                                "error" to (errString?.toString()
+                                    ?: if (isCanceled) "Biometric authentication canceled." else "Biometric authentication failed.")
+                            )
+                        )
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        // System prompt remains open so user can retry fingerprint or face
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            finishOnce(
+                hashMapOf(
+                    "authenticated" to false,
+                    "canceled" to false,
+                    "status" to "exception",
+                    "error" to (e.localizedMessage ?: "Unable to open biometric prompt.")
+                )
+            )
         }
     }
 }

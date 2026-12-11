@@ -5,6 +5,8 @@ import 'dart:js_interop';
 external JSPromise<JSString> _prestonGoogleWebSignIn(
   JSString clientId,
   JSString driveScope,
+  JSString loginHint,
+  JSBoolean silentPrompt,
 );
 
 @JS('prestonReadSavedWebSession')
@@ -23,14 +25,42 @@ external void _prestonSaveExpiredWebSession(
 @JS('prestonRegisterVisibilityListener')
 external void _prestonRegisterVisibilityListener(JSFunction callback);
 
+@JS('prestonGetWebBiometricStatus')
+external JSPromise<JSString> _prestonGetWebBiometricStatus();
+
+@JS('prestonEnrollWebBiometric')
+external JSPromise<JSString> _prestonEnrollWebBiometric(
+  JSString email,
+  JSString displayName,
+);
+
+@JS('prestonAuthenticateWebBiometric')
+external JSPromise<JSString> _prestonAuthenticateWebBiometric(
+  JSString emailHint,
+  JSString displayNameHint,
+);
+
+@JS('prestonUpdateWebBiometricAccount')
+external void _prestonUpdateWebBiometricAccount(
+  JSString email,
+  JSString displayName,
+);
+
+@JS('prestonClearWebBiometric')
+external void _prestonClearWebBiometric();
+
 Future<Map<String, dynamic>> signInWithGoogleWebGis({
   required String clientId,
   required String driveScope,
+  String loginHint = '',
+  bool silentPrompt = false,
 }) async {
   try {
     final jsRes = await _prestonGoogleWebSignIn(
       clientId.toJS,
       driveScope.toJS,
+      loginHint.toJS,
+      silentPrompt.toJS,
     ).toDart;
     final raw = jsRes.toDart;
     if (raw.isEmpty) {
@@ -43,6 +73,72 @@ Future<Map<String, dynamic>> signInWithGoogleWebGis({
       'error': e.toString(),
     };
   }
+}
+
+Future<Map<String, dynamic>> getWebBiometricStatus() async {
+  try {
+    final jsRes = await _prestonGetWebBiometricStatus().toDart;
+    final raw = jsRes.toDart;
+    if (raw.isEmpty) return <String, dynamic>{'available': false};
+    return Map<String, dynamic>.from(jsonDecode(raw) as Map);
+  } catch (_) {
+    return <String, dynamic>{'available': false};
+  }
+}
+
+Future<Map<String, dynamic>> enrollWebBiometric({
+  String email = '',
+  String displayName = '',
+}) async {
+  try {
+    final jsRes = await _prestonEnrollWebBiometric(
+      email.toJS,
+      displayName.toJS,
+    ).toDart;
+    final raw = jsRes.toDart;
+    if (raw.isEmpty) return <String, dynamic>{'authenticated': false};
+    return Map<String, dynamic>.from(jsonDecode(raw) as Map);
+  } catch (e) {
+    return <String, dynamic>{
+      'authenticated': false,
+      'error': e.toString(),
+    };
+  }
+}
+
+Future<Map<String, dynamic>> authenticateWebBiometric({
+  String emailHint = '',
+  String displayNameHint = '',
+}) async {
+  try {
+    final jsRes = await _prestonAuthenticateWebBiometric(
+      emailHint.toJS,
+      displayNameHint.toJS,
+    ).toDart;
+    final raw = jsRes.toDart;
+    if (raw.isEmpty) return <String, dynamic>{'authenticated': false};
+    return Map<String, dynamic>.from(jsonDecode(raw) as Map);
+  } catch (e) {
+    return <String, dynamic>{
+      'authenticated': false,
+      'error': e.toString(),
+    };
+  }
+}
+
+void updateWebBiometricAccount({
+  required String email,
+  required String displayName,
+}) {
+  try {
+    _prestonUpdateWebBiometricAccount(email.toJS, displayName.toJS);
+  } catch (_) {}
+}
+
+void clearWebBiometric() {
+  try {
+    _prestonClearWebBiometric();
+  } catch (_) {}
 }
 
 Map<String, dynamic>? readSavedGoogleWebSession() {

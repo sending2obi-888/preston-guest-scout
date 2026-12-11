@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../services/biometric_auth_service.dart';
 import '../services/google_drive_sync_service.dart';
 
 class GoogleAccountSyncDialog extends StatefulWidget {
@@ -20,6 +21,7 @@ class GoogleAccountSyncDialog extends StatefulWidget {
 
 class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
   final GoogleDriveSyncService _sync = GoogleDriveSyncService.instance;
+  final BiometricAuthService _bio = BiometricAuthService.instance;
   late final TextEditingController _clientIdCtrl;
   late final TextEditingController _clientSecretCtrl;
   late final TextEditingController _syncServerCtrl;
@@ -32,6 +34,7 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
     _clientSecretCtrl =
         TextEditingController(text: _sync.customOAuthClientSecret);
     _syncServerCtrl = TextEditingController(text: _sync.syncServerUrl);
+    _bio.initialize();
   }
 
   @override
@@ -49,6 +52,8 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
 
   String _authMethodLabel(String method) {
     switch (method) {
+      case 'biometric_sso':
+        return 'Biometric Login (Fingerprint / Face)';
       case 'native_google_sso':
         return 'Android / Googlebook OS SSO';
       case 'oauth_pkce':
@@ -100,6 +105,74 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
     }
   }
 
+  Future<void> _handleBiometricSignIn() async {
+    await _syncInputsBeforeAuth();
+    final ok = await _sync.signInWithBiometrics();
+    if (!mounted) return;
+    if (ok) {
+      widget.onSynced();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Authenticated via ${_bio.biometricTypeLabel} as ${_sync.userEmail.isNotEmpty ? _sync.userEmail : _sync.userDisplayName} — synced with Google Drive!',
+          ),
+        ),
+      );
+    } else if ((_sync.lastError ?? '').trim().isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_sync.lastError!.trim())),
+      );
+    }
+  }
+
+  Future<void> _handleToggleBiometricLogin(bool enable) async {
+    if (enable) {
+      final ok = await _bio.enableBiometricLoginForAccount(
+        email: _sync.userEmail,
+        displayName: _sync.userDisplayName,
+        photoUrl: _sync.userPhotoUrl,
+      );
+      if (!mounted) return;
+      if (ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Biometric Login (${_bio.biometricTypeLabel}) enabled for ${_sync.userEmail.isNotEmpty ? _sync.userEmail : _sync.userDisplayName}.',
+            ),
+          ),
+        );
+      } else if ((_bio.lastError ?? '').trim().isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_bio.lastError!.trim())),
+        );
+      }
+    } else {
+      await _bio.disableBiometricLogin();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Biometric Login disabled on this device.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleToggleRequireOnOpen(bool value) async {
+    final ok = await _bio.setRequireBiometricOnAppOpen(value);
+    if (!mounted) return;
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            value
+                ? 'App will require ${_bio.biometricTypeLabel} unlock on launch.'
+                : 'Biometric unlock on app launch turned off.',
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _handleQueryNow() async {
     final ok = await _sync.queryAndSyncDrive(pushAfterMerge: true);
     if (!mounted) return;
@@ -145,10 +218,11 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
     final textTheme = Theme.of(context).textTheme;
 
     return ListenableBuilder(
-      listenable: _sync,
+      listenable: Listenable.merge([_sync, _bio]),
       builder: (context, _) {
         final signedIn = _sync.isSignedIn;
-        final busy = _sync.isSigningIn || _sync.isSyncing;
+        final busy =
+            _sync.isSigningIn || _sync.isSyncing || _bio.isAuthenticating;
         final hasDeviceCode = _sync.deviceUserCode.trim().isNotEmpty;
 
         return Dialog(
@@ -353,6 +427,117 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                     ),
                                   ],
                                 ),
+                                const SizedBox(height: 14),
+                                Container(
+                                  key:
+                                      const ValueKey('biometric_settings_card'),
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surface.withValues(alpha: 0.9),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: _bio.isBiometricLoginEnabled
+                                          ? scheme.primary
+                                              .withValues(alpha: 0.45)
+                                          : scheme.outlineVariant,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            Icons.fingerprint_rounded,
+                                            size: 20,
+                                            color: scheme.primary,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.face_rounded,
+                                            size: 18,
+                                            color: scheme.primary,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  'Biometric Login (Fingerprint & Face)',
+                                                  style: textTheme.titleSmall
+                                                      ?.copyWith(
+                                                    fontWeight: FontWeight.w800,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  _bio.isBiometricLoginEnabled
+                                                      ? 'Enabled (${_bio.biometricTypeLabel}) for ${_bio.enrolledAccountLabel.isNotEmpty ? _bio.enrolledAccountLabel : _sync.userEmail}'
+                                                      : (_bio.isHardwareAvailable
+                                                          ? 'Sign in with ${_bio.biometricTypeLabel} anytime your session expires or after signing out'
+                                                          : 'Fingerprint or Face authentication hardware not detected on this device'),
+                                                  style: textTheme.bodySmall
+                                                      ?.copyWith(
+                                                    color:
+                                                        scheme.onSurfaceVariant,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Switch(
+                                            key: const ValueKey(
+                                              'biometric_login_enable_switch',
+                                            ),
+                                            value: _bio.isBiometricLoginEnabled,
+                                            onChanged: (busy ||
+                                                    (!_bio.isHardwareAvailable &&
+                                                        !_bio
+                                                            .isBiometricLoginEnabled))
+                                                ? null
+                                                : _handleToggleBiometricLogin,
+                                          ),
+                                        ],
+                                      ),
+                                      if (_bio.isBiometricLoginEnabled &&
+                                          _bio.canAuthenticateNow) ...[
+                                        const Divider(height: 16),
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              Icons.lock_person_outlined,
+                                              size: 18,
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                'Require ${_bio.biometricTypeLabel} unlock on app open',
+                                                style: textTheme.bodySmall
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                            Switch(
+                                              key: const ValueKey(
+                                                'biometric_require_on_open_switch',
+                                              ),
+                                              value:
+                                                  _bio.requireBiometricOnAppOpen,
+                                              onChanged: busy
+                                                  ? null
+                                                  : _handleToggleRequireOnOpen,
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
                                 if (kIsWeb &&
                                     _sync.authMethod == 'connected_drive' &&
                                     _sync.effectiveOAuthClientId.isNotEmpty) ...[
@@ -373,14 +558,14 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Sign in with Google Single Sign-On',
+                                  'Sign in with Google or Biometrics',
                                   style: textTheme.titleMedium?.copyWith(
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'Connect your Google account so your guest vehicle searches, multi-vehicle criteria, and daily matches sync automatically across your Googlebook, Android phone, and Web browser.',
+                                  'Sign in with Fingerprint, Face Authentication, or Google SSO so your guest vehicle searches, multi-vehicle criteria, and daily matches sync automatically across your Googlebook, Android phone, and Web browser.',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                   ),
@@ -423,6 +608,64 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                     ),
                                   ),
                                 ],
+                                const SizedBox(height: 8),
+                                Container(
+                                  key: const ValueKey(
+                                    'biometric_login_option_badge',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _bio.isHardwareAvailable
+                                        ? scheme.tertiaryContainer
+                                            .withValues(alpha: 0.65)
+                                        : scheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.fingerprint_rounded,
+                                        size: 16,
+                                        color: _bio.isHardwareAvailable
+                                            ? scheme.onTertiaryContainer
+                                            : scheme.onSurfaceVariant,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.face_rounded,
+                                        size: 15,
+                                        color: _bio.isHardwareAvailable
+                                            ? scheme.onTertiaryContainer
+                                            : scheme.onSurfaceVariant,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          _bio.isBiometricLoginEnabled &&
+                                                  _bio.enrolledAccountLabel
+                                                      .isNotEmpty
+                                              ? 'Biometric Login (${_bio.biometricTypeLabel}) ready for ${_bio.enrolledAccountLabel}'
+                                              : (_bio.canAuthenticateNow
+                                                  ? 'Biometric Login ready (${_bio.biometricTypeLabel})'
+                                                  : (_bio.needsDeviceEnrollment
+                                                      ? 'Fingerprint / Face sensor available — tap Biometric button to enroll in Device Settings'
+                                                      : 'Biometric Login (Fingerprint or Face Authentication)')),
+                                          style:
+                                              textTheme.labelMedium?.copyWith(
+                                            color: _bio.isHardwareAvailable
+                                                ? scheme.onTertiaryContainer
+                                                : scheme.onSurfaceVariant,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                                 if (!kIsWeb &&
                                     _sync.pendingSelectedEmail.isNotEmpty) ...[
                                   const SizedBox(height: 8),
@@ -465,10 +708,36 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                   runSpacing: 10,
                                   children: [
                                     FilledButton.icon(
+                                      key: const ValueKey(
+                                        'biometric_sign_in_button',
+                                      ),
+                                      onPressed: busy
+                                          ? null
+                                          : _handleBiometricSignIn,
+                                      icon: _bio.isAuthenticating
+                                          ? const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            )
+                                          : const Icon(
+                                              Icons.fingerprint_rounded,
+                                              size: 19,
+                                            ),
+                                      label: Text(
+                                        _bio.needsDeviceEnrollment
+                                            ? 'Set Up Fingerprint / Face'
+                                            : 'Sign in with Biometrics',
+                                      ),
+                                    ),
+                                    FilledButton.icon(
                                       onPressed: busy
                                           ? null
                                           : () => _handleSignIn(),
-                                      icon: _sync.isSigningIn
+                                      icon: (_sync.isSigningIn &&
+                                              !_bio.isAuthenticating)
                                           ? const SizedBox(
                                               width: 16,
                                               height: 16,
