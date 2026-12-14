@@ -222,6 +222,7 @@ Future<Map<String, dynamic>> signInWithGoogleDeviceFlow({
         final exp = (tokenJson['expires_in'] as num?)?.toInt() ?? 3500;
         return <String, dynamic>{
           'signedIn': true,
+          'keepSignedInPermanently': true,
           'email': profile['email'] ?? '',
           'displayName': profile['displayName'] ?? 'Google Account',
           'photoUrl': profile['photoUrl'] ?? '',
@@ -279,7 +280,8 @@ Future<Map<String, dynamic>> signInWithBrowserLoopbackPkce({
       'client_id': clientId.trim(),
       'redirect_uri': redirectUri,
       'response_type': 'code',
-      'scope': '$driveScope openid email profile',
+      'scope':
+          '$driveScope https://www.googleapis.com/auth/calendar.events openid email profile',
       'code_challenge': challenge,
       'code_challenge_method': 'S256',
       'access_type': 'offline',
@@ -373,6 +375,7 @@ h2{color:#0b57d0;margin-top:0}a.btn{display:inline-block;margin-top:16px;padding
     final expiresIn = (tokenJson['expires_in'] as num?)?.toInt() ?? 3500;
     return <String, dynamic>{
       'signedIn': true,
+      'keepSignedInPermanently': true,
       'email': profile['email'] ?? '',
       'displayName': profile['displayName'] ?? 'Google Account',
       'photoUrl': profile['photoUrl'] ?? '',
@@ -422,6 +425,7 @@ Future<Map<String, dynamic>> signInWithCustomSchemePkce({
           '$driveScope https://www.googleapis.com/auth/calendar.events openid email profile',
       'code_challenge': challenge,
       'code_challenge_method': 'S256',
+      'access_type': 'offline',
       'state': state,
     };
     if (loginHint != null && loginHint.trim().isNotEmpty) {
@@ -529,6 +533,7 @@ Future<Map<String, dynamic>> signInWithCustomSchemePkce({
     final expiresIn = (tokenJson['expires_in'] as num?)?.toInt() ?? 3500;
     return <String, dynamic>{
       'signedIn': true,
+      'keepSignedInPermanently': true,
       'launched': true,
       'email': profile['email'] ?? '',
       'displayName': profile['displayName'] ?? 'Google Account',
@@ -674,6 +679,7 @@ Future<Map<String, dynamic>> signInWithHostedWebBridge({
     final expiresIn = int.tryParse(params['expires_in'] ?? '') ?? 3500;
     return <String, dynamic>{
       'signedIn': true,
+      'keepSignedInPermanently': true,
       'launched': true,
       'email': profile['email'] ?? (loginHint?.trim() ?? ''),
       'displayName': profile['displayName'] ??

@@ -141,6 +141,9 @@ void clearWebBiometric() {
   } catch (_) {}
 }
 
+@JS('prestonSavePermanentWebSession')
+external void _prestonSavePermanentWebSession(JSString sessionJson);
+
 Map<String, dynamic>? readSavedGoogleWebSession() {
   try {
     final raw = _prestonReadSavedWebSession().toDart;
@@ -150,9 +153,30 @@ Map<String, dynamic>? readSavedGoogleWebSession() {
       return decoded;
     }
     final exp = (decoded['expiresAtMs'] as num?)?.toInt() ?? 0;
-    if (decoded['signedIn'] == true &&
-        exp > 0 &&
-        DateTime.now().millisecondsSinceEpoch >= exp) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final isExpired = exp > 0 && nowMs >= exp;
+    final isPermanent = decoded['keepSignedInPermanently'] == true ||
+        (decoded['signedIn'] == true &&
+            !isExpired &&
+            decoded['keepSignedInPermanently'] != false);
+
+    if (decoded['signedIn'] == true && isPermanent) {
+      final updated = <String, dynamic>{
+        ...decoded,
+        'signedIn': true,
+        'keepSignedInPermanently': true,
+        'sessionExpired': false,
+        if (isExpired) 'accessToken': '',
+        'needsSilentTokenRefresh':
+            isExpired || (exp > 0 && nowMs >= exp - 5 * 60 * 1000),
+      };
+      if (decoded['keepSignedInPermanently'] != true) {
+        savePermanentGoogleWebSession(updated);
+      }
+      return updated;
+    }
+
+    if (decoded['signedIn'] == true && isExpired) {
       final email = decoded['email']?.toString() ?? '';
       final displayName = decoded['displayName']?.toString() ?? '';
       final photoUrl = decoded['photoUrl']?.toString() ?? '';
@@ -174,6 +198,12 @@ Map<String, dynamic>? readSavedGoogleWebSession() {
   } catch (_) {
     return null;
   }
+}
+
+void savePermanentGoogleWebSession(Map<String, dynamic> session) {
+  try {
+    _prestonSavePermanentWebSession(jsonEncode(session).toJS);
+  } catch (_) {}
 }
 
 void clearSavedGoogleWebSession() {

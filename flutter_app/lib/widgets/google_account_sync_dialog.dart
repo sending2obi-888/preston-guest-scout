@@ -392,25 +392,83 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                               ),
                                             ),
                                           const SizedBox(height: 4),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 3,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: scheme.primaryContainer,
-                                              borderRadius:
-                                                  BorderRadius.circular(999),
-                                            ),
-                                            child: Text(
-                                              _authMethodLabel(_sync.authMethod),
-                                              style: textTheme.labelSmall
-                                                  ?.copyWith(
-                                                color:
-                                                    scheme.onPrimaryContainer,
-                                                fontWeight: FontWeight.w600,
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 6,
+                                            children: [
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color:
+                                                      scheme.primaryContainer,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          999),
+                                                ),
+                                                child: Text(
+                                                  _authMethodLabel(
+                                                      _sync.authMethod),
+                                                  style: textTheme.labelSmall
+                                                      ?.copyWith(
+                                                    color: scheme
+                                                        .onPrimaryContainer,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
                                               ),
-                                            ),
+                                              if (_sync
+                                                  .keepSignedInPermanently)
+                                                Container(
+                                                  key: const ValueKey(
+                                                    'permanent_sign_in_badge',
+                                                  ),
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 3,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: scheme
+                                                        .tertiaryContainer,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            999),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        Icons
+                                                            .verified_user_rounded,
+                                                        size: 13,
+                                                        color: scheme
+                                                            .onTertiaryContainer,
+                                                      ),
+                                                      const SizedBox(width: 4),
+                                                      Flexible(
+                                                        child: Text(
+                                                          'Stays Signed In Permanently',
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: textTheme
+                                                              .labelSmall
+                                                              ?.copyWith(
+                                                            color: scheme
+                                                                .onTertiaryContainer,
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                         ],
                                       ),
@@ -565,7 +623,7 @@ class _GoogleAccountSyncDialogState extends State<GoogleAccountSyncDialog> {
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'Sign in with Fingerprint, Face Authentication, or Google SSO so your guest vehicle searches, multi-vehicle criteria, and daily matches sync automatically across your Googlebook, Android phone, and Web browser.',
+                                  'Sign in once with Fingerprint, Face Authentication, or Google SSO to stay signed in permanently across restarts while your guest vehicle searches, multi-vehicle criteria, and daily matches sync automatically across your Googlebook, Android phone, and Web browser.',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                   ),

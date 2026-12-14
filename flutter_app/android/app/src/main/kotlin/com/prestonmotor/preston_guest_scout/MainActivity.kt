@@ -552,6 +552,7 @@ class MainActivity : FlutterActivity() {
                 val resolvedName = if (!displayName.isNullOrBlank()) displayName else cleanEmail
                 val payload = hashMapOf<String, Any?>(
                     "signedIn" to true,
+                    "keepSignedInPermanently" to true,
                     "email" to cleanEmail,
                     "displayName" to resolvedName,
                     "photoUrl" to (photoUrl ?: ""),
@@ -576,6 +577,17 @@ class MainActivity : FlutterActivity() {
                     runOnUiThread {
                         callbackResult.success(hashMapOf<String, Any?>("signedIn" to false))
                     }
+                }
+            } catch (ioEx: java.io.IOException) {
+                // Transient offline / network interruption — keep user's permanent login active
+                val payload = hashMapOf<String, Any?>(
+                    "signedIn" to false,
+                    "transientError" to true,
+                    "selectedEmail" to cleanEmail,
+                    "nativeAuthError" to (ioEx.localizedMessage ?: "Network temporarily unavailable")
+                )
+                runOnUiThread {
+                    callbackResult.success(payload)
                 }
             } catch (e: Exception) {
                 // Occurs when (packageName, SHA-1) has not been registered as an Android OAuth 2.0 Client yet.

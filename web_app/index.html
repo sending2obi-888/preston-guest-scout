@@ -95,6 +95,7 @@
         try {
           window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
             signedIn: false,
+            keepSignedInPermanently: false,
             sessionExpired: true,
             email: email || '',
             displayName: displayName || '',
@@ -103,6 +104,38 @@
           }));
         } catch (_) {}
       };
+
+      window.prestonSavePermanentWebSession = function (sessionJson) {
+        try {
+          const parsed = typeof sessionJson === 'string'
+            ? JSON.parse(sessionJson)
+            : (sessionJson || {});
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.assign({}, parsed, {
+            signedIn: true,
+            keepSignedInPermanently: true,
+            sessionExpired: false
+          })));
+        } catch (_) {}
+      };
+
+      function waitForGoogleGisReady(timeoutMs) {
+        return new Promise(function (resolve) {
+          if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+            resolve(true);
+            return;
+          }
+          const deadline = Date.now() + (timeoutMs || 4500);
+          const timer = setInterval(function () {
+            if (window.google && window.google.accounts && window.google.accounts.oauth2) {
+              clearInterval(timer);
+              resolve(true);
+            } else if (Date.now() >= deadline) {
+              clearInterval(timer);
+              resolve(false);
+            }
+          }, 100);
+        });
+      }
 
       const BIOMETRIC_STORAGE_KEY = 'preston_biometric_web_cred_v1';
 
@@ -317,7 +350,7 @@
       };
 
       window.prestonGoogleWebSignIn = function (clientId, driveScope, loginHint, silentPrompt) {
-        return new Promise(function (resolve) {
+        return new Promise(async function (resolve) {
           if (!clientId || !clientId.trim()) {
             resolve(JSON.stringify({
               signedIn: false,
@@ -325,17 +358,26 @@
             }));
             return;
           }
-          if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+          const gisReady = await waitForGoogleGisReady(4500);
+          if (!gisReady || !window.google || !window.google.accounts || !window.google.accounts.oauth2) {
             resolve(JSON.stringify({
               signedIn: false,
+              silentFailed: Boolean(silentPrompt),
               error: 'Google Identity Services script is still loading. Please try again in a moment.'
             }));
             return;
           }
 
+          let existingSession = null;
+          try {
+            const rawSaved = window.localStorage.getItem(STORAGE_KEY);
+            if (rawSaved) existingSession = JSON.parse(rawSaved);
+          } catch (_) {}
+
           const scope = (driveScope || 'https://www.googleapis.com/auth/drive.file') +
             ' https://www.googleapis.com/auth/calendar.events openid email profile';
-          const cleanHint = (loginHint && String(loginHint).trim()) || '';
+          const cleanHint = (loginHint && String(loginHint).trim()) ||
+            ((existingSession && existingSession.email) ? String(existingSession.email).trim() : '');
 
           try {
             const clientCfg = {
@@ -345,13 +387,14 @@
                 if (!resp || resp.error || !resp.access_token) {
                   resolve(JSON.stringify({
                     signedIn: false,
+                    silentFailed: Boolean(silentPrompt),
                     error: (resp && (resp.error_description || resp.error)) || 'Google authorization was closed before completing.'
                   }));
                   return;
                 }
                 let email = cleanHint;
-                let displayName = cleanHint || 'Google Account';
-                let photoUrl = '';
+                let displayName = (existingSession && existingSession.displayName) || cleanHint || 'Google Account';
+                let photoUrl = (existingSession && existingSession.photoUrl) || '';
                 try {
                   const uRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
                     headers: { Authorization: 'Bearer ' + resp.access_token }
@@ -360,19 +403,24 @@
                     const info = await uRes.json();
                     email = info.email || email;
                     displayName = info.name || info.email || displayName;
-                    photoUrl = info.picture || '';
+                    photoUrl = info.picture || photoUrl;
                   }
                 } catch (_) {}
 
                 const expiresInSec = Number(resp.expires_in || 3500);
+                const preservedMethod = (silentPrompt && existingSession && existingSession.authMethod)
+                  ? existingSession.authMethod
+                  : 'web_gis_sso';
                 const sessionPayload = {
                   signedIn: true,
+                  keepSignedInPermanently: true,
+                  sessionExpired: false,
                   email: email,
                   displayName: displayName,
                   photoUrl: photoUrl,
                   accessToken: resp.access_token,
                   expiresAtMs: Date.now() + expiresInSec * 1000,
-                  authMethod: 'web_gis_sso'
+                  authMethod: preservedMethod
                 };
                 try {
                   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionPayload));
@@ -389,6 +437,7 @@
                 }
                 resolve(JSON.stringify({
                   signedIn: false,
+                  silentFailed: Boolean(silentPrompt),
                   error: friendly || 'Google Sign-In popup closed.'
                 }));
               }
@@ -410,6 +459,7 @@
           } catch (e) {
             resolve(JSON.stringify({
               signedIn: false,
+              silentFailed: Boolean(silentPrompt),
               error: (e && e.message) || 'Failed to initialize Google Identity Services.'
             }));
           }

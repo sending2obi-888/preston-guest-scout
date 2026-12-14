@@ -29,6 +29,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
   bool _deviceFlowCanceled = false;
 
   bool _isSignedIn = false;
+  bool _keepSignedInPermanently = false;
   bool _isSessionExpired = false;
   bool _sessionExpiredBannerDismissed = false;
   String _userEmail = '';
@@ -63,6 +64,11 @@ class GoogleDriveSyncService extends ChangeNotifier {
 
   Timer? _autoSaveDebounce;
   Future<bool>? _syncInFlight;
+  Future<bool>? _webTokenRefreshInFlight;
+  Future<Map<String, dynamic>?> Function({
+    required String refreshToken,
+    required String clientId,
+  })? _mockTokenRefreshHandlerForTest;
   final Set<VoidCallback> _onCloudMergedCallbacks = <VoidCallback>{};
   final StreamController<String> _oauthRedirectController =
       StreamController<String>.broadcast();
@@ -70,6 +76,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
   bool get isSigningIn => _isSigningIn;
   bool get isSyncing => _isSyncing;
   bool get isSignedIn => _isSignedIn;
+  bool get keepSignedInPermanently => _keepSignedInPermanently;
   bool get isSessionExpired => _isSessionExpired;
   bool get shouldShowExpiredLoginBanner =>
       _isSessionExpired && !_isSignedIn && !_sessionExpiredBannerDismissed;
@@ -112,15 +119,28 @@ class GoogleDriveSyncService extends ChangeNotifier {
   String? get lastError => _lastError;
 
   @visibleForTesting
+  void setMockTokenRefreshHandlerForTest(
+    Future<Map<String, dynamic>?> Function({
+      required String refreshToken,
+      required String clientId,
+    })? handler,
+  ) {
+    _mockTokenRefreshHandlerForTest = handler;
+  }
+
+  @visibleForTesting
   void resetForTest() {
     _autoSaveDebounce?.cancel();
     _autoSaveDebounce = null;
     _syncInFlight = null;
+    _webTokenRefreshInFlight = null;
+    _mockTokenRefreshHandlerForTest = null;
     _initialized = false;
     _isSigningIn = false;
     _isSyncing = false;
     _deviceFlowCanceled = false;
     _isSignedIn = false;
+    _keepSignedInPermanently = false;
     _isSessionExpired = false;
     _sessionExpiredBannerDismissed = false;
     _userEmail = '';
@@ -171,6 +191,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
       _expiredAccountName = _userDisplayName.trim();
     }
     _isSignedIn = false;
+    _keepSignedInPermanently = false;
     _isSessionExpired = true;
     _sessionExpiredBannerDismissed = false;
     _accessToken = '';
@@ -192,6 +213,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
           syncServerUrl: _syncServerUrl,
           session: <String, dynamic>{
             'signedIn': false,
+            'keepSignedInPermanently': false,
             'sessionExpired': true,
             'email': _expiredAccountEmail,
             'displayName': _expiredAccountName,
@@ -204,21 +226,25 @@ class GoogleDriveSyncService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Checks whether the current token's `expiresAtMs` has elapsed and attempts
-  /// silent renewal where supported; if renewal cannot complete, marks the login expired.
+  /// Checks whether the current access token is approaching or past `expiresAtMs` and
+  /// silently renews it in the background while keeping permanent sessions signed in.
   Future<bool> checkSessionExpiry() async {
     await initialize();
     if (!_isSignedIn) return _isSessionExpired;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if (_expiresAtMs > 0 && nowMs >= _expiresAtMs) {
+    final isPastExpiry = _expiresAtMs > 0 && nowMs >= _expiresAtMs;
+    final isNearExpiry =
+        _expiresAtMs > 0 && nowMs >= (_expiresAtMs - 5 * 60 * 1000);
+    if (_accessToken.isEmpty || isNearExpiry) {
       if (kIsWeb) {
         if (_authMethod != 'connected_drive') {
-          await markSessionExpired();
-          return true;
+          await _ensureValidWebAccessToken(forceRefresh: isPastExpiry);
+          return _isSessionExpired;
         }
       } else {
         final refreshed = await _restoreOrRefreshNativeSession(
-          invalidateToken: _accessToken.isNotEmpty ? _accessToken : null,
+          invalidateToken:
+              (isPastExpiry && _accessToken.isNotEmpty) ? _accessToken : null,
         );
         return !refreshed && _isSessionExpired;
       }
@@ -407,6 +433,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
         // If connected workspace Google Drive is authenticated and no manual GIS override is active
         if (_connectedDriveAvailable && !_isSignedIn && !_isSessionExpired) {
           _isSignedIn = true;
+          _keepSignedInPermanently = true;
           _authMethod = 'connected_drive';
           _userEmail = data['connectedAccountEmail']?.toString() ??
               'Connected Google Account';
@@ -420,16 +447,38 @@ class GoogleDriveSyncService extends ChangeNotifier {
   }
 
   void _applySessionMap(Map<String, dynamic> map) {
-    _isSignedIn = map['signedIn'] == true;
+    final mapSignedIn = map['signedIn'] == true;
+    final mapExp = (map['expiresAtMs'] as num?)?.toInt() ?? 0;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final isAlreadyExpired = mapExp > 0 && nowMs >= mapExp;
+
+    _isSignedIn = mapSignedIn;
+    if (mapSignedIn) {
+      if (map['keepSignedInPermanently'] == true) {
+        _keepSignedInPermanently = true;
+      } else if (map['keepSignedInPermanently'] == false) {
+        _keepSignedInPermanently = false;
+      } else if (!isAlreadyExpired) {
+        _keepSignedInPermanently = true;
+      }
+    } else {
+      _keepSignedInPermanently = false;
+    }
+
     _userEmail = map['email']?.toString() ?? '';
     _userDisplayName = map['displayName']?.toString() ??
         (_userEmail.isNotEmpty ? _userEmail : 'Google Account');
     _userPhotoUrl = map['photoUrl']?.toString() ?? '';
     _accessToken = map['accessToken']?.toString() ?? '';
+    if (mapSignedIn && isAlreadyExpired && _keepSignedInPermanently) {
+      // Clear stale 1-hour access token so background silent refresh mints a fresh one
+      // while keeping the user's permanent account session active.
+      _accessToken = '';
+    }
     if ((map['refreshToken']?.toString() ?? '').isNotEmpty) {
       _refreshToken = map['refreshToken'].toString();
     }
-    _expiresAtMs = (map['expiresAtMs'] as num?)?.toInt() ?? 0;
+    _expiresAtMs = mapExp;
     _authMethod = map['authMethod']?.toString() ?? 'native_google_sso';
     if (_isSignedIn) {
       _isSessionExpired = false;
@@ -438,6 +487,21 @@ class GoogleDriveSyncService extends ChangeNotifier {
       _expiredAccountName = '';
       _needsOAuthSetup = false;
       _lastError = null;
+      if (kIsWeb &&
+          _keepSignedInPermanently &&
+          _authMethod != 'connected_drive') {
+        savePermanentGoogleWebSession(<String, dynamic>{
+          'signedIn': true,
+          'keepSignedInPermanently': true,
+          'sessionExpired': false,
+          'email': _userEmail,
+          'displayName': _userDisplayName,
+          'photoUrl': _userPhotoUrl,
+          'accessToken': _accessToken,
+          'expiresAtMs': _expiresAtMs,
+          'authMethod': _authMethod,
+        });
+      }
       BiometricAuthService.instance.clearAppLockAfterAlternateLogin();
       unawaited(
         BiometricAuthService.instance.syncAccountMetadataIfEnabled(
@@ -507,6 +571,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
           _syncServerUrl = cleanBase;
           _applySessionMap({
             'signedIn': true,
+            'keepSignedInPermanently': true,
             'email': email,
             'displayName': name,
             'photoUrl': data['connectedAccountPhotoUrl']?.toString() ?? '',
@@ -556,7 +621,10 @@ class GoogleDriveSyncService extends ChangeNotifier {
             driveScope: defaultDriveScope,
           );
           if (webRes['signedIn'] == true) {
-            _applySessionMap(webRes);
+            _applySessionMap(<String, dynamic>{
+              ...webRes,
+              'keepSignedInPermanently': true,
+            });
             await queryAndSyncDrive(pushAfterMerge: true);
             return true;
           }
@@ -569,6 +637,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
           await _refreshWebBackendDriveStatus();
           if (_connectedDriveAvailable) {
             _isSignedIn = true;
+            _keepSignedInPermanently = true;
             _authMethod = 'connected_drive';
             _needsOAuthSetup = false;
             await queryAndSyncDrive(pushAfterMerge: true);
@@ -592,7 +661,10 @@ class GoogleDriveSyncService extends ChangeNotifier {
 
           if (nativeRes != null) {
             if (nativeRes['signedIn'] == true) {
-              _applySessionMap(nativeRes);
+              _applySessionMap(<String, dynamic>{
+                ...nativeRes,
+                'keepSignedInPermanently': true,
+              });
               await _persistNativeSession();
               await queryAndSyncDrive(pushAfterMerge: true);
               return true;
@@ -883,7 +955,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
           }
           if (webRes['signedIn'] == true) {
             final sessionMap = Map<String, dynamic>.from(webRes)
-              ..['authMethod'] = 'biometric_sso';
+              ..['authMethod'] = 'biometric_sso'
+              ..['keepSignedInPermanently'] = true;
             _applySessionMap(sessionMap);
             await bio.enableBiometricLoginForAccount(
               email: _userEmail,
@@ -904,6 +977,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
           await _refreshWebBackendDriveStatus();
           if (_connectedDriveAvailable) {
             _isSignedIn = true;
+            _keepSignedInPermanently = true;
             _authMethod = 'biometric_sso';
             _needsOAuthSetup = false;
             await bio.enableBiometricLoginForAccount(
@@ -928,53 +1002,43 @@ class GoogleDriveSyncService extends ChangeNotifier {
           ? bio.storedRefreshToken.trim()
           : _refreshToken.trim();
       if (savedRefresh.isNotEmpty && effectiveNativeOAuthClientId.isNotEmpty) {
-        try {
-          final body = <String, String>{
-            'client_id': effectiveNativeOAuthClientId,
-            'refresh_token': savedRefresh,
-            'grant_type': 'refresh_token',
-          };
-          if (_customOAuthClientId.trim().isNotEmpty &&
-              _customOAuthClientSecret.trim().isNotEmpty) {
-            body['client_secret'] = _customOAuthClientSecret.trim();
+        final refreshedData =
+            await _exchangeRefreshTokenForAccessToken(savedRefresh);
+        if (refreshedData != null) {
+          final newToken = refreshedData['access_token']?.toString() ?? '';
+          if (newToken.isNotEmpty) {
+            final exp = (refreshedData['expires_in'] as num?)?.toInt() ?? 3500;
+            final rotatedRefresh =
+                (refreshedData['refresh_token']?.toString() ?? '')
+                        .trim()
+                        .isNotEmpty
+                    ? refreshedData['refresh_token'].toString().trim()
+                    : savedRefresh;
+            _applySessionMap(<String, dynamic>{
+              'signedIn': true,
+              'keepSignedInPermanently': true,
+              'email': hintEmail,
+              'displayName': hintName.isNotEmpty ? hintName : hintEmail,
+              'photoUrl': hintPhoto,
+              'accessToken': newToken,
+              'refreshToken': rotatedRefresh,
+              'expiresAtMs':
+                  DateTime.now().millisecondsSinceEpoch + exp * 1000,
+              'authMethod': 'biometric_sso',
+            });
+            await _persistNativeSession();
+            await bio.enableBiometricLoginForAccount(
+              email: _userEmail,
+              displayName: _userDisplayName,
+              photoUrl: _userPhotoUrl,
+              refreshToken: rotatedRefresh,
+              authMethod: 'biometric_sso',
+              skipPromptIfAlreadyVerified: true,
+            );
+            await queryAndSyncDrive(pushAfterMerge: true);
+            return true;
           }
-          final res = await http
-              .post(
-                Uri.parse('https://oauth2.googleapis.com/token'),
-                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: body,
-              )
-              .timeout(const Duration(seconds: 15));
-          if (res.statusCode == 200) {
-            final data = jsonDecode(res.body) as Map<String, dynamic>;
-            final newToken = data['access_token']?.toString() ?? '';
-            if (newToken.isNotEmpty) {
-              final exp = (data['expires_in'] as num?)?.toInt() ?? 3500;
-              _applySessionMap(<String, dynamic>{
-                'signedIn': true,
-                'email': hintEmail,
-                'displayName': hintName.isNotEmpty ? hintName : hintEmail,
-                'photoUrl': hintPhoto,
-                'accessToken': newToken,
-                'refreshToken': savedRefresh,
-                'expiresAtMs':
-                    DateTime.now().millisecondsSinceEpoch + exp * 1000,
-                'authMethod': 'biometric_sso',
-              });
-              await _persistNativeSession();
-              await bio.enableBiometricLoginForAccount(
-                email: _userEmail,
-                displayName: _userDisplayName,
-                photoUrl: _userPhotoUrl,
-                refreshToken: savedRefresh,
-                authMethod: 'biometric_sso',
-                skipPromptIfAlreadyVerified: true,
-              );
-              await queryAndSyncDrive(pushAfterMerge: true);
-              return true;
-            }
-          }
-        } catch (_) {}
+        }
       }
 
       // 2. Native OS silent token mint for enrolled / expired Google account email
@@ -991,7 +1055,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
           });
           if (silentRes != null && silentRes['signedIn'] == true) {
             final sessionMap = Map<String, dynamic>.from(silentRes)
-              ..['authMethod'] = 'biometric_sso';
+              ..['authMethod'] = 'biometric_sso'
+              ..['keepSignedInPermanently'] = true;
             _applySessionMap(sessionMap);
             await _persistNativeSession();
             await bio.enableBiometricLoginForAccount(
@@ -1015,6 +1080,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
         );
         if (relayed) {
           _authMethod = 'biometric_sso';
+          _keepSignedInPermanently = true;
           await _persistNativeSession();
           await bio.enableBiometricLoginForAccount(
             email: _userEmail,
@@ -1034,6 +1100,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
       final googleOk = await signInWithGoogle();
       if (googleOk && _isSignedIn) {
         _authMethod = 'biometric_sso';
+        _keepSignedInPermanently = true;
         await _persistNativeSession();
         await bio.enableBiometricLoginForAccount(
           email: _userEmail,
@@ -1080,6 +1147,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
     }
 
     _isSignedIn = false;
+    _keepSignedInPermanently = false;
     _isSessionExpired = false;
     _sessionExpiredBannerDismissed = false;
     _userEmail = '';
@@ -1105,6 +1173,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
       syncServerUrl: _syncServerUrl,
       session: <String, dynamic>{
         'signedIn': _isSignedIn,
+        'keepSignedInPermanently': _keepSignedInPermanently,
         'email': _userEmail,
         'displayName': _userDisplayName,
         'photoUrl': _userPhotoUrl,
@@ -1114,6 +1183,129 @@ class GoogleDriveSyncService extends ChangeNotifier {
         'authMethod': _authMethod,
       },
     );
+  }
+
+  Future<Map<String, dynamic>?> _exchangeRefreshTokenForAccessToken(
+    String refreshTok,
+  ) async {
+    final cleanRefresh = refreshTok.trim();
+    final refreshClientId = effectiveNativeOAuthClientId;
+    if (cleanRefresh.isEmpty || refreshClientId.isEmpty) return null;
+
+    if (_mockTokenRefreshHandlerForTest != null) {
+      try {
+        return await _mockTokenRefreshHandlerForTest!(
+          refreshToken: cleanRefresh,
+          clientId: refreshClientId,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+
+    try {
+      final body = <String, String>{
+        'client_id': refreshClientId,
+        'refresh_token': cleanRefresh,
+        'grant_type': 'refresh_token',
+      };
+      if (_customOAuthClientId.trim().isNotEmpty &&
+          _customOAuthClientSecret.trim().isNotEmpty) {
+        body['client_secret'] = _customOAuthClientSecret.trim();
+      }
+      final res = await http
+          .post(
+            Uri.parse('https://oauth2.googleapis.com/token'),
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: body,
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode == 200) {
+        return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Silently renews the Web GIS access token (`prompt: ''` with `loginHint`) when the
+  /// 1-hour token window approaches or passes expiry, while keeping permanent sessions
+  /// signed in even if the browser is temporarily offline or blocks background popups.
+  Future<bool> _ensureValidWebAccessToken({bool forceRefresh = false}) async {
+    if (!kIsWeb) return _isSignedIn;
+    if (!_isSignedIn) return false;
+    if (_authMethod == 'connected_drive') return true;
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final isPastExpiry = _expiresAtMs > 0 && nowMs >= _expiresAtMs;
+    final isNearExpiry =
+        _expiresAtMs > 0 && nowMs >= (_expiresAtMs - 5 * 60 * 1000);
+    if (!forceRefresh && _accessToken.isNotEmpty && !isNearExpiry) {
+      return true;
+    }
+
+    if (_webTokenRefreshInFlight != null) {
+      return _webTokenRefreshInFlight!;
+    }
+
+    final completer = Completer<bool>();
+    _webTokenRefreshInFlight = completer.future;
+
+    try {
+      if (effectiveOAuthClientId.isEmpty) {
+        await _loadRemoteWebOAuthConfig();
+      }
+      final webClientId = effectiveOAuthClientId;
+      if (webClientId.isNotEmpty && _userEmail.trim().isNotEmpty) {
+        final preservedMethod = _authMethod;
+        final webRes = await signInWithGoogleWebGis(
+          clientId: webClientId,
+          driveScope: defaultDriveScope,
+          loginHint: _userEmail.trim(),
+          silentPrompt: true,
+        );
+        final freshToken = webRes['accessToken']?.toString() ?? '';
+        if (webRes['signedIn'] == true && freshToken.isNotEmpty) {
+          _applySessionMap(<String, dynamic>{
+            ...webRes,
+            'keepSignedInPermanently': true,
+            if (preservedMethod == 'biometric_sso')
+              'authMethod': 'biometric_sso',
+          });
+          completer.complete(true);
+          return true;
+        }
+      }
+
+      if (_keepSignedInPermanently) {
+        if (isPastExpiry || forceRefresh) {
+          _accessToken = '';
+          _expiresAtMs = 0;
+          ApiService.setAuthBearerToken('');
+          savePermanentGoogleWebSession(<String, dynamic>{
+            'signedIn': true,
+            'keepSignedInPermanently': true,
+            'sessionExpired': false,
+            'email': _userEmail,
+            'displayName': _userDisplayName,
+            'photoUrl': _userPhotoUrl,
+            'accessToken': '',
+            'expiresAtMs': 0,
+            'authMethod': _authMethod,
+          });
+          notifyListeners();
+        }
+        completer.complete(_accessToken.isNotEmpty && !isPastExpiry);
+        return _accessToken.isNotEmpty && !isPastExpiry;
+      }
+
+      if (isPastExpiry || forceRefresh) {
+        await markSessionExpired();
+      }
+      completer.complete(false);
+      return false;
+    } finally {
+      _webTokenRefreshInFlight = null;
+    }
   }
 
   Future<bool> _restoreOrRefreshNativeSession({String? invalidateToken}) async {
@@ -1126,77 +1318,103 @@ class GoogleDriveSyncService extends ChangeNotifier {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final hadActiveLogin = _isSignedIn;
     final isPastExpiry = _expiresAtMs > 0 && nowMs >= _expiresAtMs;
+    final isNearExpiry =
+        _expiresAtMs > 0 && nowMs >= (_expiresAtMs - 5 * 60 * 1000);
+    final needsFreshToken =
+        invalidateToken != null || _accessToken.isEmpty || isNearExpiry;
 
-    // 1. If signed in via OAuth PKCE / Device Flow with a refresh token, refresh silently if needed
-    if (_authMethod == 'oauth_pkce' && _refreshToken.isNotEmpty) {
-      if (invalidateToken == null &&
-          _accessToken.isNotEmpty &&
-          _expiresAtMs > nowMs + 60000) {
+    // 1. OAuth 2.0 Refresh Token renewal (works for oauth_pkce, biometric_sso, and any flow with a refresh_token)
+    final effectiveRefresh = _refreshToken.trim().isNotEmpty
+        ? _refreshToken.trim()
+        : BiometricAuthService.instance.storedRefreshToken.trim();
+    if (effectiveRefresh.isNotEmpty) {
+      if (!needsFreshToken) {
         return true;
       }
-      final refreshClientId = effectiveNativeOAuthClientId;
-      if (refreshClientId.isNotEmpty) {
-        try {
-          final body = <String, String>{
-            'client_id': refreshClientId,
-            'refresh_token': _refreshToken,
-            'grant_type': 'refresh_token',
-          };
-          if (_customOAuthClientId.trim().isNotEmpty &&
-              _customOAuthClientSecret.trim().isNotEmpty) {
-            body['client_secret'] = _customOAuthClientSecret.trim();
-          }
-          final res = await http
-              .post(
-                Uri.parse('https://oauth2.googleapis.com/token'),
-                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: body,
-              )
-              .timeout(const Duration(seconds: 15));
-          if (res.statusCode == 200) {
-            final data = jsonDecode(res.body) as Map<String, dynamic>;
-            final newToken = data['access_token']?.toString() ?? '';
-            if (newToken.isNotEmpty) {
-              _accessToken = newToken;
-              final exp = (data['expires_in'] as num?)?.toInt() ?? 3500;
-              _expiresAtMs = DateTime.now().millisecondsSinceEpoch + exp * 1000;
-              _isSignedIn = true;
-              _isSessionExpired = false;
-              _sessionExpiredBannerDismissed = false;
-              ApiService.setAuthBearerToken(_accessToken);
-              await _persistNativeSession();
-              notifyListeners();
-              return true;
-            }
-          }
-        } catch (_) {}
+      final data = await _exchangeRefreshTokenForAccessToken(effectiveRefresh);
+      if (data != null) {
+        final newToken = data['access_token']?.toString() ?? '';
+        if (newToken.isNotEmpty) {
+          _accessToken = newToken;
+          final rotatedRefresh =
+              (data['refresh_token']?.toString() ?? '').trim();
+          _refreshToken =
+              rotatedRefresh.isNotEmpty ? rotatedRefresh : effectiveRefresh;
+          final exp = (data['expires_in'] as num?)?.toInt() ?? 3500;
+          _expiresAtMs = DateTime.now().millisecondsSinceEpoch + exp * 1000;
+          _isSignedIn = true;
+          _keepSignedInPermanently = true;
+          _isSessionExpired = false;
+          _sessionExpiredBannerDismissed = false;
+          _lastError = null;
+          ApiService.setAuthBearerToken(_accessToken);
+          await _persistNativeSession();
+          unawaited(
+            BiometricAuthService.instance.syncAccountMetadataIfEnabled(
+              email: _userEmail,
+              displayName: _userDisplayName,
+              photoUrl: _userPhotoUrl,
+              refreshToken: _refreshToken,
+              authMethod: _authMethod,
+            ),
+          );
+          notifyListeners();
+          return true;
+        }
       }
     }
 
-    if (_authMethod == 'web_gis_sso' &&
+    if (_isSignedIn &&
         invalidateToken == null &&
         _accessToken.isNotEmpty &&
-        _expiresAtMs > nowMs + 60000) {
+        _expiresAtMs > nowMs + 5 * 60 * 1000) {
       return true;
     }
 
-    // 2. Native OS Google Sign-In silent restore / token refresh
+    // 2. Native OS Google Sign-In silent restore / token refresh (passes emailHint so any prior login method can renew via OS account)
     try {
+      final emailHint = _userEmail.trim().isNotEmpty
+          ? _userEmail.trim()
+          : _pendingSelectedEmail.trim();
+      final preservedAuthMethod = _authMethod;
+      final wasPermanent = _keepSignedInPermanently;
       final silentRes =
           await _authChannel.invokeMapMethod<String, dynamic>('silentSignIn', {
         'driveScope': defaultDriveScope,
         'invalidateToken': invalidateToken,
+        if (emailHint.isNotEmpty) 'emailHint': emailHint,
+        if (_userDisplayName.trim().isNotEmpty)
+          'displayNameHint': _userDisplayName.trim(),
+        if (_userPhotoUrl.trim().isNotEmpty)
+          'photoUrlHint': _userPhotoUrl.trim(),
       });
       if (silentRes != null && silentRes['signedIn'] == true) {
-        _applySessionMap(silentRes);
+        _applySessionMap(<String, dynamic>{
+          ...silentRes,
+          'keepSignedInPermanently':
+              wasPermanent || silentRes['keepSignedInPermanently'] == true || hadActiveLogin,
+          if (preservedAuthMethod == 'biometric_sso')
+            'authMethod': 'biometric_sso',
+        });
         await _persistNativeSession();
         return true;
       }
     } catch (_) {}
 
-    // If a previously signed-in token expired or was invalidated (401) and silent renewal failed,
-    // mark the user's login as expired so the app prompts them to log in again.
-    if (hadActiveLogin && (isPastExpiry || invalidateToken != null)) {
+    // 3. Permanent Session Guarantee: if the user already signed in once (_keepSignedInPermanently == true),
+    //    never kick them out on 1-hour access-token expiry or transient offline periods!
+    if (hadActiveLogin &&
+        (isPastExpiry || invalidateToken != null || _accessToken.isEmpty)) {
+      if (_keepSignedInPermanently) {
+        if (isPastExpiry || invalidateToken != null) {
+          _accessToken = '';
+          _expiresAtMs = 0;
+          ApiService.setAuthBearerToken('');
+          await _persistNativeSession();
+          notifyListeners();
+        }
+        return false;
+      }
       await markSessionExpired();
       return false;
     }
@@ -1237,13 +1455,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
     try {
       if (kIsWeb) {
         await ApiService.ensureWebBackendChecked();
-        if (_isSignedIn &&
-            _authMethod != 'connected_drive' &&
-            _expiresAtMs > 0 &&
-            DateTime.now().millisecondsSinceEpoch >= _expiresAtMs) {
-          await markSessionExpired();
-          completer.complete(false);
-          return false;
+        if (_isSignedIn && _authMethod != 'connected_drive') {
+          await _ensureValidWebAccessToken();
         }
         if (ApiService.isUsingLocalEngine) {
           if (!_isSignedIn || _accessToken.isEmpty) {
@@ -1252,12 +1465,15 @@ class GoogleDriveSyncService extends ChangeNotifier {
           }
           final ok = await _syncDirectWithDriveRestApi(
             pushAfterMerge: pushAfterMerge,
-            allowTokenRetry: false,
+            allowTokenRetry: true,
           );
           completer.complete(ok);
           return ok;
         }
-        final ok = await _syncViaWebBackend(pushAfterMerge: pushAfterMerge);
+        final ok = await _syncViaWebBackend(
+          pushAfterMerge: pushAfterMerge,
+          allowTokenRetry: true,
+        );
         completer.complete(ok);
         return ok;
       }
@@ -1275,7 +1491,8 @@ class GoogleDriveSyncService extends ChangeNotifier {
       if (!_isSignedIn ||
           _accessToken.isEmpty ||
           (_expiresAtMs > 0 &&
-              DateTime.now().millisecondsSinceEpoch >= _expiresAtMs)) {
+              DateTime.now().millisecondsSinceEpoch >=
+                  (_expiresAtMs - 5 * 60 * 1000))) {
         final restored = await _restoreOrRefreshNativeSession();
         if (!restored || _accessToken.isEmpty) {
           completer.complete(false);
@@ -1339,7 +1556,9 @@ class GoogleDriveSyncService extends ChangeNotifier {
           _lastError = data['error'].toString();
         }
       } else if (res.statusCode == 401) {
-        await markSessionExpired();
+        if (!_keepSignedInPermanently) {
+          await markSessionExpired();
+        }
       } else {
         _lastError = 'Sync server returned HTTP ${res.statusCode}.';
       }
@@ -1353,7 +1572,10 @@ class GoogleDriveSyncService extends ChangeNotifier {
     }
   }
 
-  Future<bool> _syncViaWebBackend({required bool pushAfterMerge}) async {
+  Future<bool> _syncViaWebBackend({
+    required bool pushAfterMerge,
+    bool allowTokenRetry = false,
+  }) async {
     _isSyncing = true;
     _lastError = null;
     notifyListeners();
@@ -1391,7 +1613,19 @@ class GoogleDriveSyncService extends ChangeNotifier {
           _lastError = data['error'].toString();
         }
       } else if (res.statusCode == 401 && _accessToken.isNotEmpty) {
-        await markSessionExpired();
+        if (allowTokenRetry) {
+          final refreshed = await _ensureValidWebAccessToken(forceRefresh: true);
+          if (refreshed && _accessToken.isNotEmpty) {
+            _isSyncing = false;
+            return await _syncViaWebBackend(
+              pushAfterMerge: pushAfterMerge,
+              allowTokenRetry: false,
+            );
+          }
+        }
+        if (!_keepSignedInPermanently) {
+          await markSessionExpired();
+        }
       }
       return false;
     } catch (e) {
@@ -1428,7 +1662,9 @@ class GoogleDriveSyncService extends ChangeNotifier {
 
         if (pushAfterMerge) {
           final mergedLocal = await LocalScoutEngine.exportCloudSnapshot(
-            deviceLabel: 'Preston Guest Scout Android/Googlebook',
+            deviceLabel: kIsWeb
+                ? 'Preston Guest Scout Web'
+                : 'Preston Guest Scout Android/Googlebook',
           );
           await _uploadCloudFileToDrive(
             accessToken: _accessToken,
@@ -1441,7 +1677,9 @@ class GoogleDriveSyncService extends ChangeNotifier {
         // First time syncing on this Google account — create preston_guest_scout_cloud_sync.json
         _lastQueriedAt = DateTime.now();
         final initialLocal = await LocalScoutEngine.exportCloudSnapshot(
-          deviceLabel: 'Preston Guest Scout Android/Googlebook',
+          deviceLabel: kIsWeb
+              ? 'Preston Guest Scout Web'
+              : 'Preston Guest Scout Android/Googlebook',
         );
         final createdId = await _uploadCloudFileToDrive(
           accessToken: _accessToken,
@@ -1459,9 +1697,11 @@ class GoogleDriveSyncService extends ChangeNotifier {
       return true;
     } on _DriveUnauthorizedException {
       if (allowTokenRetry) {
-        final refreshed = await _restoreOrRefreshNativeSession(
-          invalidateToken: _accessToken,
-        );
+        final refreshed = kIsWeb
+            ? await _ensureValidWebAccessToken(forceRefresh: true)
+            : await _restoreOrRefreshNativeSession(
+                invalidateToken: _accessToken,
+              );
         if (refreshed && _accessToken.isNotEmpty) {
           _isSyncing = false;
           return _syncDirectWithDriveRestApi(
@@ -1470,7 +1710,13 @@ class GoogleDriveSyncService extends ChangeNotifier {
           );
         }
       }
-      await markSessionExpired();
+      if (!_keepSignedInPermanently) {
+        await markSessionExpired();
+      } else {
+        _accessToken = '';
+        _expiresAtMs = 0;
+        ApiService.setAuthBearerToken('');
+      }
       return false;
     } catch (e) {
       _lastError = e.toString();

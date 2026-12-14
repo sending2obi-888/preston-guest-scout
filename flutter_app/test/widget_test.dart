@@ -10441,15 +10441,240 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(bioChannel, null);
   });
+
+  testWidgets(
+      'Signing in once keeps the user permanently signed in across multi-day token expiry, offline startups, and silent renewal until explicit Sign Out',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+    BiometricAuthService.instance.resetForTest();
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((_) async => null);
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const authChannel = MethodChannel('com.prestonmotor.scout/google_auth');
+
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {
+        'calendarPromptDismissed': true,
+      },
+    });
+
+    bool isDeviceOnline = true;
+    final List<String> silentEmailHintsReceived = <String>[];
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      authChannel,
+      (call) async {
+        if (call.method == 'getSigningInfo') {
+          return <String, dynamic>{
+            'packageName': 'com.prestonmotor.preston_guest_scout',
+            'sha1': OAuthDefaults.kConfiguredAndroidSigningSha1,
+            'savedEmail': '',
+          };
+        }
+        if (call.method == 'signInWithGoogle') {
+          return <String, dynamic>{
+            'signedIn': true,
+            'email': 'obi@prestonmotor.com',
+            'displayName': 'Obi Onyeador',
+            'accessToken': 'initial-1hr-token',
+            'expiresAtMs': DateTime.now()
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'authMethod': 'web_gis_sso',
+          };
+        }
+        if (call.method == 'silentSignIn') {
+          final args = call.arguments as Map?;
+          final hint = args?['emailHint']?.toString() ?? '';
+          if (hint.isNotEmpty) silentEmailHintsReceived.add(hint);
+          if (!isDeviceOnline) {
+            return <String, dynamic>{
+              'signedIn': false,
+              'transientError': true,
+              'selectedEmail': hint,
+            };
+          }
+          if (hint == 'obi@prestonmotor.com') {
+            return <String, dynamic>{
+              'signedIn': true,
+              'email': 'obi@prestonmotor.com',
+              'displayName': 'Obi Onyeador',
+              'accessToken': 'fresh-silent-token-day3',
+              'expiresAtMs': DateTime.now()
+                  .add(const Duration(hours: 1))
+                  .millisecondsSinceEpoch,
+              'authMethod': 'native_google_sso',
+            };
+          }
+          return <String, dynamic>{'signedIn': false};
+        }
+        if (call.method == 'signOut') {
+          return true;
+        }
+        return null;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1360, 1100);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    // 1. User signs in once
+    final signedInOk = await GoogleDriveSyncService.instance.signInWithGoogle();
+    expect(signedInOk, isTrue);
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(GoogleDriveSyncService.instance.keepSignedInPermanently, isTrue);
+    expect(GoogleDriveSyncService.instance.isSessionExpired, isFalse);
+
+    // Open GoogleAccountSyncDialog and verify "Stays Signed In Permanently" badge is shown
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GoogleAccountSyncDialog(onSynced: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('permanent_sign_in_badge')),
+      findsOneWidget,
+    );
+    expect(find.text('Stays Signed In Permanently'), findsOneWidget);
+
+    // 2. Simulate closing the app and reopening 3 days later WHILE OFFLINE
+    //    (initial 1-hour accessToken expired 71 hours ago)
+    final storeDecoded =
+        Map<String, dynamic>.from(jsonDecode(persistedStore) as Map);
+    final settingsMap =
+        Map<String, dynamic>.from(storeDecoded['settings'] as Map);
+    final savedSession =
+        Map<String, dynamic>.from(settingsMap['googleAuthSession'] as Map);
+    expect(savedSession['keepSignedInPermanently'], isTrue);
+    savedSession['expiresAtMs'] = DateTime.now()
+        .subtract(const Duration(hours: 71))
+        .millisecondsSinceEpoch;
+    settingsMap['googleAuthSession'] = savedSession;
+    storeDecoded['settings'] = settingsMap;
+    persistedStore = jsonEncode(storeDecoded);
+
+    isDeviceOnline = false;
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.resetForTest();
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    // Even offline 3 days after the 1-hour token window, the user STAYS permanently signed in
+    // with zero "Your login has expired" banner!
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(GoogleDriveSyncService.instance.keepSignedInPermanently, isTrue);
+    expect(GoogleDriveSyncService.instance.isSessionExpired, isFalse);
+    expect(GoogleDriveSyncService.instance.userEmail, 'obi@prestonmotor.com');
+    expect(find.byKey(const ValueKey('login_expired_banner')), findsNothing);
+    expect(find.text('Obi • Drive Synced'), findsOneWidget);
+
+    // 3. Device comes back online -> checkSessionExpiry silently renews token using emailHint
+    isDeviceOnline = true;
+    await GoogleDriveSyncService.instance.checkSessionExpiry();
+    await tester.pumpAndSettle();
+
+    expect(silentEmailHintsReceived, contains('obi@prestonmotor.com'));
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(GoogleDriveSyncService.instance.isSessionExpired, isFalse);
+    expect(
+      GoogleDriveSyncService.instance.accessToken,
+      'fresh-silent-token-day3',
+    );
+
+    // 4. Verify OAuth 2.0 refresh_token permanent renewal also works for biometric_sso / oauth_pkce 5 days later
+    final fiveDaysAgoMs = DateTime.now()
+        .subtract(const Duration(days: 5))
+        .millisecondsSinceEpoch;
+    persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {
+        'calendarPromptDismissed': true,
+        'googleAuthSession': {
+          'signedIn': true,
+          'keepSignedInPermanently': true,
+          'email': 'obi@prestonmotor.com',
+          'displayName': 'Obi Onyeador',
+          'accessToken': 'stale-5day-token',
+          'refreshToken': 'perm-refresh-tok-777',
+          'expiresAtMs': fiveDaysAgoMs,
+          'authMethod': 'biometric_sso',
+        },
+      },
+    });
+
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.resetForTest();
+    int oauthRefreshCalls = 0;
+    GoogleDriveSyncService.instance.setMockTokenRefreshHandlerForTest(
+      ({required refreshToken, required clientId}) async {
+        oauthRefreshCalls++;
+        expect(refreshToken, 'perm-refresh-tok-777');
+        return <String, dynamic>{
+          'access_token': 'refreshed-oauth-token-day5',
+          'expires_in': 3600,
+        };
+      },
+    );
+
+    await GoogleDriveSyncService.instance.initialize();
+    expect(oauthRefreshCalls, 1);
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(GoogleDriveSyncService.instance.keepSignedInPermanently, isTrue);
+    expect(GoogleDriveSyncService.instance.authMethod, 'biometric_sso');
+    expect(
+      GoogleDriveSyncService.instance.accessToken,
+      'refreshed-oauth-token-day5',
+    );
+
+    // 5. Explicit Sign Out is the ONLY action that signs the user out and clears permanent sign-in
+    await GoogleDriveSyncService.instance.signOut();
+    await tester.pumpAndSettle();
+    expect(GoogleDriveSyncService.instance.isSignedIn, isFalse);
+    expect(GoogleDriveSyncService.instance.keepSignedInPermanently, isFalse);
+    expect(GoogleDriveSyncService.instance.isSessionExpired, isFalse);
+
+    // Cold restart after explicit Sign Out stays signed out
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.resetForTest();
+    await GoogleDriveSyncService.instance.initialize();
+    expect(GoogleDriveSyncService.instance.isSignedIn, isFalse);
+    expect(GoogleDriveSyncService.instance.keepSignedInPermanently, isFalse);
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    BiometricAuthService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(authChannel, null);
+  });
 }
-
-
-
-
-
-
-
-
-
-
-

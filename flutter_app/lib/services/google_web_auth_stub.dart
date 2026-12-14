@@ -34,6 +34,8 @@ void clearWebBiometric() {}
 
 Map<String, dynamic>? readSavedGoogleWebSession() => null;
 
+void savePermanentGoogleWebSession(Map<String, dynamic> session) {}
+
 void clearSavedGoogleWebSession() {}
 
 void saveExpiredGoogleWebSession({
