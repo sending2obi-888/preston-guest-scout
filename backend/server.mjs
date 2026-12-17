@@ -313,6 +313,13 @@ function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
     features,
   });
 
+  const cleanSpecific = String(rawSpec.specificVinOrStock || '')
+    .replace(/^\s*(?:vin|stock(?:\s*(?:no\.?|number|#))?)\s*[:#-]?\s*/i, '')
+    .trim()
+    .toUpperCase()
+    .replace(/^#+/, '')
+    .trim();
+
   return {
     id: String(rawSpec.id || fallbackId),
     condition: normalized.condition || 'Any',
@@ -334,6 +341,7 @@ function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
     exteriorColor: normalized.exteriorColor || '',
     features,
     notes: (rawSpec.notes || '').trim(),
+    ...(cleanSpecific ? { specificVinOrStock: cleanSpecific } : {}),
     createdAt: String(rawSpec.createdAt || createdAtIso),
     criteriaUpdatedAt: rawSpec.criteriaUpdatedAt ? String(rawSpec.criteriaUpdatedAt) : null,
   };
@@ -672,14 +680,118 @@ const server = http.createServer(async (req, res) => {
       const nowIso = new Date().toISOString();
 
       let vehicleTargets = [];
+      const associatedVehicles = Array.isArray(body.associatedVehicles)
+        ? body.associatedVehicles.filter((v) => v && typeof v === 'object')
+        : [];
+      const cleanTypedSpecific = String(body.specificVinOrStock || '')
+        .replace(/^\s*(?:vin|stock(?:\s*(?:no\.?|number|#))?)\s*[:#-]?\s*/i, '')
+        .trim()
+        .toUpperCase()
+        .replace(/^#+/, '')
+        .trim();
+      const cleanTypedAlnum = cleanTypedSpecific.replace(/[^A-Z0-9]/g, '');
+
       if (Array.isArray(body.vehicleTargets) && body.vehicleTargets.length > 0) {
         vehicleTargets = body.vehicleTargets.map((vt, idx) =>
           buildNormalizedVehicleTarget(vt, `${id}-vt-${idx + 1}`, nowIso)
         );
       } else {
-        vehicleTargets = [
-          buildNormalizedVehicleTarget(body, `${id}-primary`, nowIso),
-        ];
+        const baseTarget = buildNormalizedVehicleTarget(
+          { ...body, specificVinOrStock: '' },
+          `${id}-primary`,
+          nowIso
+        );
+        const hasGeneralCriteria = Boolean(
+          baseTarget.make ||
+            baseTarget.model ||
+            baseTarget.trim ||
+            baseTarget.doors ||
+            baseTarget.bedLength ||
+            baseTarget.exteriorColor ||
+            baseTarget.minPrice ||
+            baseTarget.maxPrice ||
+            baseTarget.minYear ||
+            baseTarget.maxYear ||
+            baseTarget.maxMileage ||
+            baseTarget.notes ||
+            (baseTarget.features && baseTarget.features.length > 0) ||
+            baseTarget.condition !== 'Any' ||
+            baseTarget.vehicleType !== 'Any' ||
+            baseTarget.drivetrain !== 'Any' ||
+            baseTarget.transmission !== 'Any'
+        );
+
+        const specificTargetTokens = [];
+        const seenAlnums = new Set();
+        let typedMatchesChosenVehicle = false;
+
+        for (const v of associatedVehicles) {
+          const cleanVin = String(v.vin || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const cleanStock = String(v.stockNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const matchesTyped =
+            cleanTypedAlnum &&
+            ((cleanVin && cleanVin === cleanTypedAlnum) ||
+              (cleanStock && cleanStock === cleanTypedAlnum) ||
+              (cleanTypedAlnum.length >= 6 &&
+                cleanTypedAlnum.length < 17 &&
+                cleanVin.length === 17 &&
+                cleanVin.endsWith(cleanTypedAlnum)));
+          if (matchesTyped) {
+            typedMatchesChosenVehicle = true;
+            const exactOnTyped =
+              cleanTypedAlnum === cleanVin || cleanTypedAlnum === cleanStock;
+            const resolvedToken = exactOnTyped
+              ? cleanTypedSpecific
+              : String(v.stockNumber || v.vin || '').trim().toUpperCase().replace(/^#+/, '');
+            const resolvedAlnum = resolvedToken.replace(/[^A-Z0-9]/g, '');
+            if (resolvedAlnum && !seenAlnums.has(resolvedAlnum)) {
+              seenAlnums.add(resolvedAlnum);
+              specificTargetTokens.push(resolvedToken);
+            }
+            continue;
+          }
+          const preferred = String(v.stockNumber || v.vin || '')
+            .trim()
+            .toUpperCase()
+            .replace(/^#+/, '');
+          const alnum = preferred.replace(/[^A-Z0-9]/g, '');
+          if (alnum && !seenAlnums.has(alnum)) {
+            seenAlnums.add(alnum);
+            specificTargetTokens.push(preferred);
+          }
+        }
+
+        if (
+          cleanTypedAlnum &&
+          !typedMatchesChosenVehicle &&
+          !seenAlnums.has(cleanTypedAlnum)
+        ) {
+          seenAlnums.add(cleanTypedAlnum);
+          specificTargetTokens.push(cleanTypedSpecific);
+        }
+
+        if (hasGeneralCriteria || specificTargetTokens.length === 0) {
+          vehicleTargets.push(baseTarget);
+          specificTargetTokens.forEach((tok, idx) => {
+            vehicleTargets.push(
+              buildNormalizedVehicleTarget(
+                { specificVinOrStock: tok },
+                `${id}-specific-${idx + 1}`,
+                nowIso
+              )
+            );
+          });
+        } else {
+          specificTargetTokens.forEach((tok, idx) => {
+            vehicleTargets.push(
+              buildNormalizedVehicleTarget(
+                { specificVinOrStock: tok },
+                idx === 0 ? `${id}-primary` : `${id}-specific-${idx + 1}`,
+                nowIso
+              )
+            );
+          });
+        }
       }
       const primary = vehicleTargets[0];
 
@@ -728,6 +840,116 @@ const server = http.createServer(async (req, res) => {
           });
         } catch (err) {
           searchResult = { error: err.message };
+        }
+      }
+
+      // Attach any chosen specific vehicles + mark any specificVinOrStock target matches as Selected Candidates
+      const specificTargetIdSet = new Set(
+        vehicleTargets
+          .filter((t) => String(t.specificVinOrStock || '').trim())
+          .map((t) => t.id)
+      );
+      if (specificTargetIdSet.size > 0) {
+        const markSpecificStmt = db.prepare(
+          `UPDATE matches
+           SET is_selected_candidate = 1,
+               is_manually_linked = 1,
+               selected_at = COALESCE(selected_at, ?),
+               selected_updated_at = ?
+           WHERE guest_id = ? AND target_id = ?`
+        );
+        for (const tid of specificTargetIdSet) {
+          markSpecificStmt.run(nowIso, nowIso, id, tid);
+        }
+      }
+
+      if (associatedVehicles.length > 0) {
+        const upsertAssocStmt = db.prepare(
+          `INSERT INTO matches (
+             id, guest_id, vin, stock_number, title, year, make, model, trim, condition,
+             price, msrp, dealer_fee, location, mileage, drivetrain, transmission, engine,
+             doors, bed_length, body_style, comments_summary,
+             exterior_color, interior_color, photo_url, listing_url,
+             matched_features_json, all_highlights_json, agent_summary, match_score,
+             found_at, search_slot, last_seen_at, target_id, target_label,
+             is_selected_candidate, selected_at, selected_updated_at,
+             is_third_party_candidate, is_manually_linked, source_website
+           ) VALUES (
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?, ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?,
+             ?, ?, ?, ?, ?,
+             1, ?, ?,
+             ?, 1, ?
+           )
+           ON CONFLICT(guest_id, vin) DO UPDATE SET
+             price = COALESCE(excluded.price, matches.price),
+             msrp = COALESCE(excluded.msrp, matches.msrp),
+             location = CASE WHEN excluded.location != '' THEN excluded.location ELSE matches.location END,
+             photo_url = CASE WHEN excluded.photo_url != '' THEN excluded.photo_url ELSE matches.photo_url END,
+             listing_url = CASE WHEN excluded.listing_url != '' THEN excluded.listing_url ELSE matches.listing_url END,
+             last_seen_at = excluded.last_seen_at,
+             is_selected_candidate = 1,
+             selected_at = COALESCE(matches.selected_at, excluded.selected_at),
+             selected_updated_at = excluded.selected_updated_at,
+             is_manually_linked = 1`
+        );
+        for (const v of associatedVehicles) {
+          const rawVin = String(v.vin || '').trim();
+          const stockNumber = String(v.stockNumber || '').trim();
+          const effectiveVin = rawVin || (stockNumber ? `STOCK-${stockNumber.toUpperCase()}` : '');
+          if (!effectiveVin) continue;
+          const matchingSpecificTarget = vehicleTargets.find((t) => {
+            const tok = String(t.specificVinOrStock || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (!tok) return false;
+            const cVin = rawVin.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const cStock = stockNumber.toUpperCase().replace(/[^A-Z0-9]/g, '');
+            return cVin === tok || cStock === tok || (tok.length >= 6 && cVin.length === 17 && cVin.endsWith(tok));
+          });
+          const resolvedTarget = matchingSpecificTarget || primary;
+          upsertAssocStmt.run(
+            crypto.randomUUID(),
+            id,
+            effectiveVin,
+            stockNumber,
+            String(v.title || effectiveVin),
+            v.year != null ? Number(v.year) : null,
+            String(v.make || ''),
+            String(v.model || ''),
+            String(v.trim || ''),
+            String(v.condition || ''),
+            v.price != null ? Number(v.price) : null,
+            v.msrp != null ? Number(v.msrp) : null,
+            v.dealerFee != null ? Number(v.dealerFee) : null,
+            String(v.location || 'Preston Automotive Group'),
+            Number(v.mileage || 0),
+            String(v.drivetrain || ''),
+            String(v.transmission || ''),
+            String(v.engine || ''),
+            String(v.doors || ''),
+            String(v.bedLength || ''),
+            String(v.bodyStyle || ''),
+            String(v.commentsSummary || ''),
+            String(v.exteriorColor || ''),
+            String(v.interiorColor || ''),
+            String(v.photoUrl || ''),
+            String(v.listingUrl || 'https://www.prestonmotor.com'),
+            JSON.stringify(Array.isArray(v.matchedFeatures) ? v.matchedFeatures : []),
+            JSON.stringify(Array.isArray(v.allHighlights) ? v.allHighlights : []),
+            String(v.agentSummary || `Specific vehicle associated with ${name} on Quick Guest Intake.`),
+            Number(v.matchScore || 100),
+            nowIso,
+            'Associated on Guest Intake',
+            nowIso,
+            resolvedTarget.id,
+            formatVehicleTargetLabel(resolvedTarget),
+            nowIso,
+            nowIso,
+            v.isThirdPartyCandidate ? 1 : 0,
+            String(v.sourceWebsite || '')
+          );
         }
       }
 
@@ -1579,7 +1801,8 @@ const server = http.createServer(async (req, res) => {
         );
 
         const hasAnyCriteria = Boolean(
-          newTarget.make ||
+          newTarget.specificVinOrStock ||
+            newTarget.make ||
             newTarget.model ||
             newTarget.trim ||
             newTarget.doors ||
@@ -1598,7 +1821,7 @@ const server = http.createServer(async (req, res) => {
         );
         if (!hasAnyCriteria) {
           return sendJson(res, 400, {
-            error: 'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
+            error: 'Please enter at least a specific VIN/Stock #, make, model, vehicle type, budget, color, or requirement for the vehicle.',
           });
         }
 
@@ -1693,7 +1916,8 @@ const server = http.createServer(async (req, res) => {
         );
 
         const hasAnyCriteria = Boolean(
-          updatedTarget.make ||
+          updatedTarget.specificVinOrStock ||
+            updatedTarget.make ||
             updatedTarget.model ||
             updatedTarget.trim ||
             updatedTarget.doors ||
@@ -1712,7 +1936,7 @@ const server = http.createServer(async (req, res) => {
         );
         if (!hasAnyCriteria) {
           return sendJson(res, 400, {
-            error: 'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
+            error: 'Please enter at least a specific VIN/Stock #, make, model, vehicle type, budget, color, or requirement for the vehicle.',
           });
         }
 

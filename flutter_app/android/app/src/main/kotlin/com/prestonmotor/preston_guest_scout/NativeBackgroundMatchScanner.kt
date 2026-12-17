@@ -133,12 +133,20 @@ object NativeBackgroundMatchScanner {
                             continue
                         }
                         val eVin = existingMatch.optString("vin", "").trim()
+                        val isThirdPartySelected = existingMatch.optBoolean("isThirdPartyCandidate", false) &&
+                            existingMatch.optBoolean("isSelectedCandidate", false)
+                        val isManuallyLinkedSelected = existingMatch.optBoolean("isManuallyLinked", false) &&
+                            existingMatch.optBoolean("isSelectedCandidate", false)
                         val pair = matchedByVin[eVin] ?: matchedByVin.entries.firstOrNull {
                             it.key.equals(eVin, ignoreCase = true)
                         }?.value
                         if (pair == null || !matchedUpper.contains(eVin.uppercase(Locale.US))) {
-                            guestChanged = true
-                            storeMutated = true
+                            if (isThirdPartySelected || isManuallyLinkedSelected) {
+                                nextList.add(existingMatch)
+                            } else {
+                                guestChanged = true
+                                storeMutated = true
+                            }
                         } else {
                             val liveV = pair.first
                             if (liveV.has("price")) existingMatch.put("price", liveV.optDouble("price"))
@@ -439,7 +447,20 @@ object NativeBackgroundMatchScanner {
         return ""
     }
 
+    private fun formatSpecificVinOrStockLabel(raw: String): String {
+        val clean = raw.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return ""
+        val alnum = clean.replace(Regex("[^A-Z0-9]"), "")
+        val isFullVin = alnum.length == 17 &&
+            Regex("^[A-HJ-NPR-Z0-9]{17}$").matches(alnum) &&
+            Regex("[A-Z]").containsMatchIn(alnum) &&
+            Regex("[0-9]").containsMatchIn(alnum)
+        return if (isFullVin) "VIN $alnum" else "Stock #$clean"
+    }
+
     private fun buildTargetLabel(target: JSONObject): String {
+        val specificRaw = target.optString("specificVinOrStock", "").trim()
+        val specificLabel = formatSpecificVinOrStockLabel(specificRaw)
         val parts = mutableListOf<String>()
         val cond = target.optString("condition", "Any").trim()
         if (cond.isNotEmpty() && !cond.equals("Any", ignoreCase = true)) parts.add(cond)
@@ -459,9 +480,12 @@ object NativeBackgroundMatchScanner {
         if (doors.isNotEmpty()) qualifiers.add("$doors Doors")
         if (cab.isNotEmpty()) qualifiers.add(cab)
         if (bed.isNotEmpty()) qualifiers.add("${bed.removeSuffix("'")} ft Bed")
+        if (specificLabel.isNotEmpty() && (parts.isNotEmpty() || qualifiers.isNotEmpty())) {
+            qualifiers.add(specificLabel)
+        }
         val base = parts.joinToString(" ")
         return when {
-            base.isEmpty() && qualifiers.isEmpty() -> "Target Vehicle"
+            base.isEmpty() && qualifiers.isEmpty() -> if (specificLabel.isNotEmpty()) specificLabel else "Target Vehicle"
             qualifiers.isEmpty() -> base
             base.isEmpty() -> qualifiers.joinToString(" • ")
             else -> "$base • ${qualifiers.joinToString(" • ")}"
@@ -620,6 +644,32 @@ object NativeBackgroundMatchScanner {
             cond == "pre-owned" || cond == "used" || cond == "cpo" || cond == "certified pre-owned" ->
                 listOf(1446611)
             else -> listOf(1446609, 1446611)
+        }
+        val specificVinOrStock = target.optString("specificVinOrStock", "").trim()
+        if (specificVinOrStock.isNotEmpty()) {
+            val cleanQuery = specificVinOrStock.replace(Regex("\\s+"), "").uppercase(Locale.US)
+            val cleanAlnum = cleanQuery.replace(Regex("[^A-Z0-9]"), "")
+            val byVinSpecific = LinkedHashMap<String, JSONObject>()
+            var okSpecific = false
+            val paramSets = mutableListOf<Map<String, String>>()
+            if (cleanAlnum.length == 17) {
+                paramSets.add(mapOf("Vin" to cleanAlnum))
+            }
+            paramSets.add(mapOf("Stock" to cleanQuery))
+            paramSets.add(mapOf("q" to cleanQuery))
+            for (pid in pageIds) {
+                for (pset in paramSets) {
+                    val res = querySinglePage(pid, pset, 1)
+                    if (res.third) okSpecific = true
+                    for (v in res.first) {
+                        val vin = v.optString("vin", "")
+                        if (vin.isNotEmpty() && !byVinSpecific.containsKey(vin)) {
+                            byVinSpecific[vin] = v
+                        }
+                    }
+                }
+            }
+            return Pair(byVinSpecific.values.toList(), okSpecific)
         }
         val model = target.optString("model", "").trim()
         val make = inferMakeFromModel(target.optString("make", ""), model)
@@ -969,6 +1019,16 @@ object NativeBackgroundMatchScanner {
     }
 
     private fun matchesTargetCriteria(target: JSONObject, v: JSONObject): Boolean {
+        val specificRaw = target.optString("specificVinOrStock", "").trim()
+        if (specificRaw.isNotEmpty()) {
+            val cleanAlnum = specificRaw.uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+            val vVin = v.optString("vin", "").trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+            val vStock = v.optString("stockNumber", "").trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+            val matchesVinOrStock = (vVin.isNotEmpty() && vVin == cleanAlnum) ||
+                (vStock.isNotEmpty() && vStock == cleanAlnum) ||
+                (cleanAlnum.length in 6..16 && vVin.length == 17 && vVin.endsWith(cleanAlnum))
+            if (!matchesVinOrStock) return false
+        }
         val targetVehicleType = normalizeVehicleType(target.optString("vehicleType", "Any"))
         if (targetVehicleType != "Any") {
             val classified = classifyVehicleType(v)

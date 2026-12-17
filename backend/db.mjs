@@ -297,8 +297,19 @@ export function setSetting(key, value) {
   ).run(key, String(value ?? ''));
 }
 
+function formatSpecificVinOrStockLabel(raw) {
+  const clean = String(raw || '').trim().toUpperCase();
+  if (!clean) return '';
+  const alnum = clean.replace(/[^A-Z0-9]/g, '');
+  if (alnum.length === 17 && /^[A-HJ-NPR-Z0-9]{17}$/.test(alnum) && /[A-Z]/.test(alnum) && /[0-9]/.test(alnum)) {
+    return `VIN ${alnum}`;
+  }
+  return `Stock #${clean.replace(/^#+/, '')}`;
+}
+
 export function formatVehicleTargetLabel(rawTarget) {
   if (!rawTarget) return 'Custom Vehicle Requirements';
+  const specificLabel = formatSpecificVinOrStockLabel(rawTarget.specificVinOrStock);
   const t = parseNaturalLanguageCriteria(rawTarget);
   const parts = [];
   if (t.condition && t.condition !== 'Any') parts.push(t.condition);
@@ -320,8 +331,12 @@ export function formatVehicleTargetLabel(rawTarget) {
   if (t.doors) qualifiers.push(formatDoorsLabel(t.doors));
   if (t.cabStyle) qualifiers.push(t.cabStyle);
   if (t.bedLength) qualifiers.push(formatBedLengthLabel(t.bedLength));
+  if (specificLabel && (parts.length > 0 || qualifiers.length > 0)) {
+    qualifiers.push(specificLabel);
+  }
 
   if (parts.length === 0 && qualifiers.length === 0) {
+    if (specificLabel) return specificLabel;
     if (t.minPrice && t.maxPrice) {
       return `Vehicles $${Number(t.minPrice).toLocaleString()}–$${Number(t.maxPrice).toLocaleString()}`;
     }
@@ -358,6 +373,7 @@ export function mapGuestRow(row) {
     .filter((t) => t && typeof t === 'object')
     .map((t, idx) => {
       const norm = parseNaturalLanguageCriteria(t);
+      const cleanSpecific = String(t.specificVinOrStock || '').trim().toUpperCase();
       return {
         id: String(t.id || `${row.id}-vt-${idx + 1}`),
         condition: String(norm.condition || 'Any'),
@@ -379,6 +395,7 @@ export function mapGuestRow(row) {
         exteriorColor: String(norm.exteriorColor || ''),
         features: Array.isArray(norm.features) ? norm.features.map(String) : [],
         notes: String(norm.notes || ''),
+        ...(cleanSpecific ? { specificVinOrStock: cleanSpecific } : {}),
         createdAt: String(t.createdAt || row.created_at),
         criteriaUpdatedAt: t.criteriaUpdatedAt ? String(t.criteriaUpdatedAt) : null,
         lastSearchedAt: t.lastSearchedAt ? String(t.lastSearchedAt) : null,

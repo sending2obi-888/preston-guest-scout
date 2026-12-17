@@ -479,6 +479,73 @@ function cleanKeywordFromNotes(notes) {
 }
 
 export async function searchPrestonInventoryWithMeta(rawGuest) {
+  const specificRaw = String(rawGuest?.specificVinOrStock || '').trim();
+  if (specificRaw) {
+    const q = normalizeInventoryLookupQuery(specificRaw);
+    const cfg = await refreshDealerOnConfig();
+    const paramSets = [
+      ...(q.queryType === 'vin' ? [{ Vin: q.cleanAlnum }] : []),
+      { Stock: q.cleanQuery },
+      { q: q.cleanQuery },
+    ];
+    const queries = [];
+    let fetchSucceeded = false;
+    for (const pageId of [cfg.newPageId, cfg.usedPageId]) {
+      for (const extra of paramSets) {
+        queries.push(
+          fetchSingleCosmosPage(cfg.dealerId, pageId, extra, 1, 1)
+            .then((r) => {
+              fetchSucceeded = true;
+              return r;
+            })
+            .catch(() => ({ vehicles: [], totalPages: 1 }))
+        );
+      }
+    }
+    const pages = await Promise.all(queries);
+    let combined = pages.flatMap((p) => p.vehicles || []);
+    let matched = combined.filter((item) =>
+      Boolean(
+        matchTypeForVehicleLookup({
+          vin: item?.vin,
+          stockNumber: item?.stockNumber,
+          cleanAlnum: q.cleanAlnum,
+        })
+      )
+    );
+    if (matched.length === 0) {
+      try {
+        const fullCatalog = await fetchEntirePrestonInventory();
+        fetchSucceeded = true;
+        matched = fullCatalog.filter((item) =>
+          Boolean(
+            matchTypeForVehicleLookup({
+              vin: item?.vin,
+              stockNumber: item?.stockNumber,
+              cleanAlnum: q.cleanAlnum,
+            })
+          )
+        );
+      } catch {
+        // Ignore fallback error
+      }
+    }
+    const byVinSpecific = new Map();
+    for (const v of matched) {
+      const key = String(v.vin || v.stockNumber || '').toUpperCase();
+      if (key && !byVinSpecific.has(key)) {
+        byVinSpecific.set(key, v);
+      }
+    }
+    const enriched = await enrichLincolnVehiclesFromVdp(
+      Array.from(byVinSpecific.values())
+    );
+    return {
+      vehicles: enriched,
+      fetchSucceeded,
+    };
+  }
+
   const guest = normalizeGuestSpecs(rawGuest);
   const cfg = await refreshDealerOnConfig();
   const cond = (guest.condition || 'Any').toLowerCase();

@@ -32,6 +32,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
   final _exteriorColorCtrl = TextEditingController();
   final _customFeatureCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
+  final _specificVinStockCtrl = TextEditingController();
 
   String _condition = 'Any';
   String _vehicleType = 'Any';
@@ -141,6 +142,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           NaturalLanguageVehicleParser.parseExteriorColors(t.exteriorColor);
       _selectedFeatures.addAll(t.features);
       _notesCtrl.text = t.notes;
+      _specificVinStockCtrl.text = t.specificVinOrStock;
 
       if (t.notes.trim().isNotEmpty) {
         final noteParsed = NaturalLanguageVehicleParser.parseCriteriaMap({
@@ -184,6 +186,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     _exteriorColorCtrl.dispose();
     _customFeatureCtrl.dispose();
     _notesCtrl.dispose();
+    _specificVinStockCtrl.dispose();
     super.dispose();
   }
 
@@ -496,7 +499,11 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
       }
     }
 
-    final hasAnyCriteria = make.isNotEmpty ||
+    final specificVinOrStock =
+        InventoryQueryHelper.cleanOptionalVinOrStock(_specificVinStockCtrl.text);
+
+    final hasAnyCriteria = specificVinOrStock.isNotEmpty ||
+        make.isNotEmpty ||
         model.isNotEmpty ||
         trim.isNotEmpty ||
         _doors.isNotEmpty ||
@@ -516,7 +523,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
     if (!hasAnyCriteria) {
       setState(() {
         _errorText =
-            'Enter a make, model, vehicle type, price range, color, or requirement for the vehicle.';
+            'Enter a specific VIN/Stock #, make, model, vehicle type, price range, color, or requirement for the vehicle.';
       });
       return;
     }
@@ -550,6 +557,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           exteriorColor: combinedColors,
           features: _selectedFeatures.toList(),
           notes: notes,
+          specificVinOrStock: specificVinOrStock,
         );
       } else {
         res = await ApiService.addVehicleToGuest(
@@ -571,6 +579,7 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
           exteriorColor: combinedColors,
           features: _selectedFeatures.toList(),
           notes: notes,
+          specificVinOrStock: specificVinOrStock,
         );
       }
       if (!mounted) return;
@@ -712,6 +721,29 @@ class _AddVehicleCriteriaDialogState extends State<AddVehicleCriteriaDialog> {
                         ),
                       ),
                     ],
+
+                    const SizedBox(height: 16),
+                    TextField(
+                      key: const ValueKey('dialog_specific_vin_stock_input'),
+                      controller: _specificVinStockCtrl,
+                      textCapitalization: TextCapitalization.characters,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        labelText:
+                            'Specific VIN or Stock # (Optional — Pin to Exact Vehicle)',
+                        hintText:
+                            'e.g. F260104, last 6–8 of VIN, or full 17-character VIN',
+                        prefixIcon: const Icon(Icons.tag_rounded),
+                        suffixIcon: _specificVinStockCtrl.text.trim().isNotEmpty
+                            ? IconButton(
+                                tooltip: 'Clear Specific VIN / Stock #',
+                                onPressed: () =>
+                                    setState(() => _specificVinStockCtrl.clear()),
+                                icon: const Icon(Icons.clear_rounded, size: 18),
+                              )
+                            : null,
+                      ),
+                    ),
 
                     const SizedBox(height: 16),
                     Text(

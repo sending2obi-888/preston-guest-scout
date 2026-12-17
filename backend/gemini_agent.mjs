@@ -53,8 +53,26 @@ function doesVehicleMatchDrivetrain(targetDrivetrain, v) {
 
 export function preFilterCandidates(rawGuest, candidates) {
   const guest = normalizeGuestSpecs(rawGuest);
+  const specificRaw = String(rawGuest?.specificVinOrStock || '').trim();
+  const specificAlnum = specificRaw.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
   return candidates.filter((v) => {
+    // -1. Specific VIN or Stock # target filter
+    if (specificAlnum) {
+      const vVin = String(v.vin || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const vStock = String(v.stockNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const matchesVinOrStock =
+        (vVin && vVin === specificAlnum) ||
+        (vStock && vStock === specificAlnum) ||
+        (specificAlnum.length >= 6 &&
+          specificAlnum.length < 17 &&
+          vVin.length === 17 &&
+          vVin.endsWith(specificAlnum));
+      if (!matchesVinOrStock) {
+        return false;
+      }
+    }
+
     // 0. Vehicle Type (Car, SUV, Truck, Van)
     if (
       guest.vehicleType &&
@@ -261,6 +279,17 @@ function storedMatchToCandidate(m = {}) {
 
 export function doesStoredMatchSatisfyTarget(matchObj, rawTarget) {
   if (!matchObj || !rawTarget) return false;
+  const specificRaw = String(rawTarget.specificVinOrStock || '').trim();
+  if (specificRaw) {
+    const cleanAlnum = specificRaw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const mVin = String(matchObj.vin || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const mStock = String(matchObj.stockNumber || matchObj.stock_number || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const matchesVinOrStock =
+      (mVin && mVin === cleanAlnum) ||
+      (mStock && mStock === cleanAlnum) ||
+      (cleanAlnum.length >= 6 && cleanAlnum.length < 17 && mVin.length === 17 && mVin.endsWith(cleanAlnum));
+    if (!matchesVinOrStock) return false;
+  }
   const spec = normalizeGuestSpecs(rawTarget);
   const v = storedMatchToCandidate(matchObj);
 

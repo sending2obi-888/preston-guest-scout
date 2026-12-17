@@ -183,6 +183,8 @@ class ApiService {
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
+    String specificVinOrStock = '',
+    List<VehicleMatch> associatedVehicles = const [],
   }) async {
     if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
@@ -207,6 +209,8 @@ class ApiService {
         exteriorColor: exteriorColor,
         features: features,
         notes: notes,
+        specificVinOrStock: specificVinOrStock,
+        associatedVehicles: associatedVehicles,
       );
     }
 
@@ -234,6 +238,11 @@ class ApiService {
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
+        if (specificVinOrStock.trim().isNotEmpty)
+          'specificVinOrStock': specificVinOrStock.trim(),
+        if (associatedVehicles.isNotEmpty)
+          'associatedVehicles':
+              associatedVehicles.map((v) => v.toJson()).toList(),
         'runImmediateSearch': true,
       }),
     );
@@ -711,6 +720,7 @@ class ApiService {
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
+    String specificVinOrStock = '',
   }) async {
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.addVehicleTargetToGuest(
@@ -732,6 +742,7 @@ class ApiService {
         exteriorColor: exteriorColor,
         features: features,
         notes: notes,
+        specificVinOrStock: specificVinOrStock,
       );
     }
 
@@ -756,6 +767,8 @@ class ApiService {
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
+        if (specificVinOrStock.trim().isNotEmpty)
+          'specificVinOrStock': specificVinOrStock.trim(),
         'runImmediateSearch': true,
       }),
     );
@@ -801,6 +814,7 @@ class ApiService {
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
+    String specificVinOrStock = '',
   }) async {
     if (_useLocalOnDeviceEngine) {
       return LocalScoutEngine.updateVehicleTargetOnGuest(
@@ -823,6 +837,7 @@ class ApiService {
         exteriorColor: exteriorColor,
         features: features,
         notes: notes,
+        specificVinOrStock: specificVinOrStock,
       );
     }
 
@@ -849,6 +864,7 @@ class ApiService {
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
+        'specificVinOrStock': specificVinOrStock.trim(),
         'runImmediateSearch': true,
       }),
     );

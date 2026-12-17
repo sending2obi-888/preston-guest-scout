@@ -21,6 +21,7 @@ class VehicleSearchTarget {
   final String exteriorColor;
   final List<String> features;
   final String notes;
+  final String specificVinOrStock;
   final String createdAt;
   final String? criteriaUpdatedAt;
   final String? lastSearchedAt;
@@ -46,6 +47,7 @@ class VehicleSearchTarget {
     this.exteriorColor = '',
     this.features = const [],
     this.notes = '',
+    this.specificVinOrStock = '',
     this.createdAt = '',
     this.criteriaUpdatedAt,
     this.lastSearchedAt,
@@ -55,6 +57,9 @@ class VehicleSearchTarget {
     final norm = NaturalLanguageVehicleParser.parseCriteriaMap(json);
     final rawCriteriaUpd = json['criteriaUpdatedAt']?.toString().trim() ?? '';
     final rawLastSearched = json['lastSearchedAt']?.toString().trim() ?? '';
+    final cleanSpecific = InventoryQueryHelper.cleanOptionalVinOrStock(
+      json['specificVinOrStock']?.toString() ?? '',
+    );
     return VehicleSearchTarget(
       id: json['id']?.toString() ?? '',
       condition: norm['condition']?.toString() ?? 'Any',
@@ -79,6 +84,7 @@ class VehicleSearchTarget {
               .toList() ??
           const [],
       notes: norm['notes']?.toString() ?? '',
+      specificVinOrStock: cleanSpecific,
       createdAt: json['createdAt']?.toString() ?? '',
       criteriaUpdatedAt: rawCriteriaUpd.isEmpty ? null : rawCriteriaUpd,
       lastSearchedAt: rawLastSearched.isEmpty ? null : rawLastSearched,
@@ -106,12 +112,18 @@ class VehicleSearchTarget {
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
+        if (specificVinOrStock.trim().isNotEmpty)
+          'specificVinOrStock': specificVinOrStock.trim(),
         'createdAt': createdAt,
         if (criteriaUpdatedAt != null) 'criteriaUpdatedAt': criteriaUpdatedAt,
         if (lastSearchedAt != null) 'lastSearchedAt': lastSearchedAt,
       };
 
   String get label {
+    final specificLabel = specificVinOrStock.trim().isNotEmpty
+        ? InventoryQueryHelper.formatSpecificVinOrStockLabel(specificVinOrStock)
+        : '';
+
     final parts = <String>[];
     if (condition != 'Any' && condition.isNotEmpty) parts.add(condition);
     if (minYear != null && maxYear != null) {
@@ -142,8 +154,14 @@ class VehicleSearchTarget {
     if (transmission != 'Any' && transmission.isNotEmpty) {
       qualifiers.add(transmission);
     }
+    if (specificLabel.isNotEmpty && (parts.isNotEmpty || qualifiers.isNotEmpty)) {
+      qualifiers.add(specificLabel);
+    }
 
     if (parts.isEmpty && qualifiers.isEmpty) {
+      if (specificLabel.isNotEmpty) {
+        return specificLabel;
+      }
       if (minPrice != null && maxPrice != null) {
         return 'Vehicles \$${minPrice!.toStringAsFixed(0)}–\$${maxPrice!.toStringAsFixed(0)}';
       }
@@ -217,6 +235,7 @@ class GuestProfile {
   final String exteriorColor;
   final List<String> features;
   final String notes;
+  final String specificVinOrStock;
   final List<VehicleSearchTarget> vehicleTargets;
   final List<GuestNote> clientNotes;
   final bool initialSearchCompleted;
@@ -256,6 +275,7 @@ class GuestProfile {
     this.exteriorColor = '',
     this.features = const [],
     this.notes = '',
+    this.specificVinOrStock = '',
     this.vehicleTargets = const [],
     this.clientNotes = const [],
     this.initialSearchCompleted = false,
@@ -323,6 +343,7 @@ class GuestProfile {
           'exteriorColor': json['exteriorColor']?.toString() ?? '',
           'features': primaryFeatures,
           'notes': json['notes']?.toString() ?? '',
+          'specificVinOrStock': json['specificVinOrStock']?.toString() ?? '',
           'createdAt': createdAtStr,
           if (rawCriteriaUpd.isNotEmpty) 'criteriaUpdatedAt': rawCriteriaUpd,
           if (rawLastFullScan.isNotEmpty) 'lastSearchedAt': rawLastFullScan,
@@ -406,6 +427,7 @@ class GuestProfile {
       exteriorColor: first.exteriorColor,
       features: first.features,
       notes: first.notes,
+      specificVinOrStock: first.specificVinOrStock,
       vehicleTargets: parsedTargets,
       clientNotes: parsedNotes,
       initialSearchCompleted: hasCompletedInitial,
@@ -451,6 +473,7 @@ class GuestProfile {
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
+        'specificVinOrStock': specificVinOrStock,
         'createdAt': createdAt,
         if (criteriaUpdatedAt != null) 'criteriaUpdatedAt': criteriaUpdatedAt,
         if (lastFullScanAt != null) 'lastSearchedAt': lastFullScanAt,
@@ -501,6 +524,8 @@ class GuestProfile {
         ..write(t.exteriorColor)
         ..write(' ')
         ..write(t.notes)
+        ..write(' ')
+        ..write(t.specificVinOrStock)
         ..write(' ')
         ..write(t.features.join(' '));
     }
@@ -3158,6 +3183,30 @@ class InventoryQueryHelper {
       return 'vin';
     }
     return null;
+  }
+
+  /// Cleans an optional VIN or Stock Number input without throwing when blank.
+  static String cleanOptionalVinOrStock(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    try {
+      return normalizeQuery(trimmed).cleanQuery;
+    } catch (_) {
+      return trimmed.toUpperCase();
+    }
+  }
+
+  /// Formats a human-readable label (`VIN 1FTFW1E8...` or `Stock #F260104`) for a specific target.
+  static String formatSpecificVinOrStockLabel(String raw) {
+    final clean = cleanOptionalVinOrStock(raw);
+    if (clean.isEmpty) return '';
+    final alnum = clean.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    final isFullVin = alnum.length == 17 &&
+        RegExp(r'^[A-HJ-NPR-Z0-9]{17}$').hasMatch(alnum) &&
+        RegExp(r'[A-Z]').hasMatch(alnum) &&
+        RegExp(r'[0-9]').hasMatch(alnum);
+    if (isFullVin) return 'VIN $alnum';
+    return 'Stock #$clean';
   }
 }
 

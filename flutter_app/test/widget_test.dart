@@ -2193,10 +2193,13 @@ void main() {
     );
 
     // Select 3 colors: White, Blue, and Gray
+    await tester.ensureVisible(find.byKey(const ValueKey('color_chip_white')));
     await tester.tap(find.byKey(const ValueKey('color_chip_white')));
     await tester.pump();
+    await tester.ensureVisible(find.byKey(const ValueKey('color_chip_blue')));
     await tester.tap(find.byKey(const ValueKey('color_chip_blue')));
     await tester.pump();
+    await tester.ensureVisible(find.byKey(const ValueKey('color_chip_gray')));
     await tester.tap(find.byKey(const ValueKey('color_chip_gray')));
     await tester.pumpAndSettle();
 
@@ -2205,11 +2208,14 @@ void main() {
     expect(find.text('Colors: White, Blue, Gray'), findsOneWidget);
 
     // Also add a custom OEM paint color ("Rapid Red")
-    await tester.enterText(
-      find.byKey(const ValueKey('custom_exterior_color_input')),
-      'Rapid Red',
-    );
-    await tester.tap(find.byKey(const ValueKey('add_custom_color_button')));
+    final customColorInput =
+        find.byKey(const ValueKey('custom_exterior_color_input'));
+    await tester.ensureVisible(customColorInput);
+    await tester.enterText(customColorInput, 'Rapid Red');
+    final addCustomColorBtn =
+        find.byKey(const ValueKey('add_custom_color_button'));
+    await tester.ensureVisible(addCustomColorBtn);
+    await tester.tap(addCustomColorBtn);
     await tester.pumpAndSettle();
 
     expect(find.text('4 selected (matches any)'), findsOneWidget);
@@ -10676,5 +10682,329 @@ void main() {
         .setMockMethodCallHandler(storeChannel, null);
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(authChannel, null);
+  });
+
+  testWidgets(
+      'Quick Guest & Vehicle Search supports searching and choosing a specific VIN or Stock # to associate with the guest in addition to the general search',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    final mockCatalog = <Map<String, dynamic>>[
+      {
+        'vin': '1FTFW1E87RFA10011',
+        'stockNumber': 'F260111',
+        'title': '2026 Ford F-150 XLT',
+        'year': 2026,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 51200.0,
+        'location': 'Preston Ford of Hurlock',
+        'drivetrain': '4WD',
+        'exteriorColor': 'Oxford White',
+      },
+      {
+        'vin': '1FTFW1E87RFA10012',
+        'stockNumber': 'F260112',
+        'title': '2026 Ford F-150 XLT',
+        'year': 2026,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 53900.0,
+        'location': 'Boulevard Ford of Georgetown',
+        'drivetrain': '4WD',
+        'exteriorColor': 'Carbonized Gray',
+      },
+      {
+        'vin': '5LMPJ8KA0RJA99999',
+        'stockNumber': 'L240901',
+        'title': '2024 Lincoln Nautilus Reserve',
+        'year': 2024,
+        'make': 'Lincoln',
+        'model': 'Nautilus',
+        'trim': 'Reserve',
+        'condition': 'Pre-Owned',
+        'price': 44500.0,
+        'location': 'Preston Lincoln of Hurlock',
+        'drivetrain': 'AWD',
+        'exteriorColor': 'Infinite Black',
+      },
+      {
+        'vin': '1FMUK8DH8RGA99999',
+        'stockNumber': 'F240902',
+        'title': '2024 Ford Explorer XLT',
+        'year': 2024,
+        'make': 'Ford',
+        'model': 'Explorer',
+        'trim': 'XLT',
+        'condition': 'Pre-Owned',
+        'price': 36900.0,
+        'location': 'Pittsville Ford',
+        'drivetrain': '4WD',
+        'exteriorColor': 'Iconic Silver',
+      },
+    ];
+
+    LocalScoutEngine.setMockPrestonCatalogForTest(mockCatalog);
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest((vins) async => null);
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1360, 1200);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    // 1. Verify Specific VIN or Stock # field & Find Vehicle button render on Quick Guest & Vehicle Search
+    expect(
+      find.byKey(const ValueKey('intake_specific_vin_stock_section')),
+      findsOneWidget,
+    );
+    final specificField =
+        find.byKey(const ValueKey('intake_specific_vin_stock_field'));
+    final lookupBtn =
+        find.byKey(const ValueKey('intake_lookup_vin_stock_button'));
+    expect(specificField, findsOneWidget);
+    expect(lookupBtn, findsOneWidget);
+
+    // 2. Fill out Guest Name + General Search (Ford F-150 under $55,000)
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Guest Full Name *'),
+      'Jordan Mercer',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Make'),
+      'Ford',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Model'),
+      'F-150',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('intake_max_price_field')),
+      '55000',
+    );
+    await tester.pumpAndSettle();
+
+    // 3. Search a partial 6-character VIN suffix ("A99999") matching 2 vehicles so user can choose one
+    await tester.enterText(specificField, 'A99999');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(lookupBtn);
+    await tester.tap(lookupBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('intake_vin_stock_results_list')),
+      findsOneWidget,
+    );
+    expect(find.text('2024 Lincoln Nautilus Reserve'), findsOneWidget);
+    expect(find.text('2024 Ford Explorer XLT'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('intake_associated_vehicles_bar')),
+      findsNothing,
+    );
+
+    // 4. Attempting to submit before choosing among the 2 partial matches prompts user to choose
+    final saveBtn = find.text('Save Guest & Start Twice-Daily Search');
+    await tester.ensureVisible(saveBtn);
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+    expect(await LocalScoutEngine.getAllGuests(), isEmpty);
+
+    // 5. Choose ONLY the 2024 Lincoln Nautilus Reserve (Stock #L240901) to associate with Jordan Mercer
+    final chooseNautilusBtn = find.byKey(
+      const ValueKey('intake_choose_vehicle_5LMPJ8KA0RJA99999'),
+    );
+    await tester.ensureVisible(chooseNautilusBtn);
+    await tester.tap(chooseNautilusBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('intake_associated_vehicles_bar')),
+      findsOneWidget,
+    );
+    expect(find.text('Chosen for Guest'), findsOneWidget);
+    expect(
+      find.textContaining('Associated Vehicle: Stock #L240901'),
+      findsOneWidget,
+    );
+
+    // 6. Save Guest & Start Twice-Daily Search -> saves BOTH General Search matches AND chosen specific vehicle!
+    ScaffoldMessenger.of(tester.element(saveBtn)).clearSnackBars();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(saveBtn);
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    final guests = await LocalScoutEngine.getAllGuests();
+    expect(guests.length, 1);
+    final jordan = guests.first;
+    expect(jordan.name, 'Jordan Mercer');
+    expect(jordan.effectiveTargets.length, 2);
+    expect(jordan.effectiveTargets[0].make, 'Ford');
+    expect(jordan.effectiveTargets[0].model, 'F-150');
+    expect(jordan.effectiveTargets[1].specificVinOrStock, 'L240901');
+    expect(jordan.targetVehicleLabel, contains('Stock #L240901'));
+
+    final details = await LocalScoutEngine.getGuestWithMatches(jordan.id);
+    final matchedVins = details.matches.map((m) => m.vin).toSet();
+    // Both general F-150 matches + chosen Lincoln Nautilus Reserve are present (Explorer is excluded!)
+    expect(details.matches.length, 3);
+    expect(
+      matchedVins,
+      containsAll([
+        '1FTFW1E87RFA10011',
+        '1FTFW1E87RFA10012',
+        '5LMPJ8KA0RJA99999',
+      ]),
+    );
+    expect(matchedVins, isNot(contains('1FMUK8DH8RGA99999')));
+
+    final associatedMatch = details.matches
+        .firstWhere((m) => m.vin == '5LMPJ8KA0RJA99999');
+    expect(associatedMatch.isSelectedCandidate, isTrue);
+    expect(associatedMatch.isManuallyLinked, isTrue);
+    expect(jordan.selectedCandidateCount, 1);
+
+    // 7. Narrowing the general F-150 maxPrice to $52,000 removes the $53,900 F-150
+    //    while preserving the associated Lincoln Nautilus Reserve Selected Candidate!
+    final updated = await LocalScoutEngine.updateVehicleTargetOnGuest(
+      guestId: jordan.id,
+      targetId: jordan.effectiveTargets.first.id,
+      make: 'Ford',
+      model: 'F-150',
+      maxPrice: 52000,
+      mockCandidatesOverride: mockCatalog,
+    );
+    final updatedVins = updated.matches.map((m) => m.vin).toSet();
+    expect(updated.matches.length, 2);
+    expect(
+      updatedVins,
+      containsAll(['1FTFW1E87RFA10011', '5LMPJ8KA0RJA99999']),
+    );
+    expect(updatedVins, isNot(contains('1FTFW1E87RFA10012')));
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  test(
+      'Specific VIN or Stock # standalone & incoming-unit monitoring matches only the exact VIN/Stock when it arrives on prestonmotor.com',
+      () async {
+    LocalScoutEngine.resetForTest();
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, (call) async {
+      if (call.method == 'readLocalStore') return persistedStore;
+      if (call.method == 'writeLocalStore') {
+        final args = call.arguments as Map?;
+        if (args != null && args['storeJson'] is String) {
+          persistedStore = args['storeJson'] as String;
+        }
+        return true;
+      }
+      return true;
+    });
+
+    final initialLot = <Map<String, dynamic>>[
+      {
+        'vin': '1FTFW1E87RFA10011',
+        'stockNumber': 'F260111',
+        'title': '2026 Ford F-150 XLT',
+        'year': 2026,
+        'make': 'Ford',
+        'model': 'F-150',
+        'trim': 'XLT',
+        'condition': 'New',
+        'price': 51200.0,
+        'location': 'Preston Ford of Hurlock',
+      },
+    ];
+
+    // 1. Save guest with ONLY Guest Name + incoming factory-order Stock #ORDER27X (not yet on lot)
+    final created = await LocalScoutEngine.createGuest(
+      name: 'Casey Dalton',
+      specificVinOrStock: 'Stock #ORDER27X',
+      mockCandidatesOverride: initialLot,
+    );
+    expect(created.guest.effectiveTargets.length, 1);
+    expect(created.guest.effectiveTargets.first.specificVinOrStock, 'ORDER27X');
+    expect(created.guest.targetVehicleLabel, 'Stock #ORDER27X');
+    // Must NOT match random unfiltered lot trucks!
+    expect(created.matchesFound, 0);
+
+    // 2. Incoming Stock #ORDER27X arrives on prestonmotor.com during next twice-daily scan
+    final updatedLot = <Map<String, dynamic>>[
+      ...initialLot,
+      {
+        'vin': '1FMDE5BH9RLA77777',
+        'stockNumber': 'ORDER27X',
+        'title': '2026 Ford Bronco Outer Banks',
+        'year': 2026,
+        'make': 'Ford',
+        'model': 'Bronco',
+        'trim': 'Outer Banks',
+        'condition': 'New',
+        'price': 54400.0,
+        'location': 'Preston Ford of Hurlock',
+      },
+    ];
+    LocalScoutEngine.setMockPrestonCatalogForTest(updatedLot);
+
+    final scanRes = await LocalScoutEngine.runSearchForSingleGuest(
+      created.guest.id,
+      slotLabel: '7:30 AM Daily Scan',
+      isInitialSearch: false,
+    );
+    expect(scanRes.matches.length, 1);
+    expect(scanRes.guest.matchCount, 1);
+
+    final details = await LocalScoutEngine.getGuestWithMatches(created.guest.id);
+    expect(details.matches.length, 1);
+    expect(details.matches.first.vin, '1FMDE5BH9RLA77777');
+    expect(details.matches.first.stockNumber, 'ORDER27X');
+
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
   });
 }

@@ -370,6 +370,9 @@ class LocalScoutEngine {
     final rawCreated = (raw['createdAt']?.toString() ?? '').trim();
     final rawCriteriaUpd = (raw['criteriaUpdatedAt']?.toString() ?? '').trim();
     final rawLastSearched = (raw['lastSearchedAt']?.toString() ?? '').trim();
+    final cleanSpecific = InventoryQueryHelper.cleanOptionalVinOrStock(
+      raw['specificVinOrStock']?.toString() ?? '',
+    );
 
     return <String, dynamic>{
       'id': rawId.isNotEmpty ? rawId : fallbackId,
@@ -392,6 +395,7 @@ class LocalScoutEngine {
       'exteriorColor': parsed['exteriorColor'],
       'features': parsed['features'],
       'notes': parsed['notes'],
+      if (cleanSpecific.isNotEmpty) 'specificVinOrStock': cleanSpecific,
       'createdAt': rawCreated.isNotEmpty ? rawCreated : fallbackCreatedAt,
       if (rawCriteriaUpd.isNotEmpty) 'criteriaUpdatedAt': rawCriteriaUpd,
       if (rawLastSearched.isNotEmpty) 'lastSearchedAt': rawLastSearched,
@@ -514,6 +518,7 @@ class LocalScoutEngine {
       'exteriorColor': primary['exteriorColor'],
       'features': primary['features'],
       'notes': primary['notes'],
+      'specificVinOrStock': primary['specificVinOrStock'] ?? '',
       'vehicleTargets': normalizedTargets,
       'clientNotes': normalizedNotes,
       'deletedNoteIds': deletedNoteSet.toList(),
@@ -788,6 +793,21 @@ class LocalScoutEngine {
     VehicleSearchTarget target, {
     bool strictMissingSpecs = false,
   }) {
+    final targetSpecific = target.specificVinOrStock.trim();
+    if (targetSpecific.isNotEmpty) {
+      final cleanAlnum = targetSpecific
+          .toUpperCase()
+          .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      final mVin = (matchMap['vin']?.toString() ?? '').trim();
+      final mStock = (matchMap['stockNumber']?.toString() ?? '').trim();
+      final matchedType = InventoryQueryHelper.matchTypeForVehicle(
+        vin: mVin,
+        stockNumber: mStock,
+        cleanAlnum: cleanAlnum,
+      );
+      if (matchedType == null) return false;
+    }
+
     final spec = NaturalLanguageVehicleParser.parseCriteriaMap(target.toJson());
     final v = _storedMatchToCandidateMap(matchMap);
 
@@ -1233,11 +1253,121 @@ class LocalScoutEngine {
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
+    String specificVinOrStock = '',
+    List<VehicleMatch> associatedVehicles = const [],
     @visibleForTesting List<Map<String, dynamic>>? mockCandidatesOverride,
   }) async {
     await ensureInitialized();
     final id = 'guest-${DateTime.now().microsecondsSinceEpoch}';
     final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    final hasGeneralCriteria = make.trim().isNotEmpty ||
+        model.trim().isNotEmpty ||
+        trim.trim().isNotEmpty ||
+        doors.trim().isNotEmpty ||
+        bedLength.trim().isNotEmpty ||
+        (condition.trim().isNotEmpty && condition.trim() != 'Any') ||
+        (vehicleType.trim().isNotEmpty && vehicleType.trim() != 'Any') ||
+        (transmission.trim().isNotEmpty && transmission.trim() != 'Any') ||
+        (drivetrain.trim().isNotEmpty && drivetrain.trim() != 'Any') ||
+        minYear != null ||
+        maxYear != null ||
+        minPrice != null ||
+        maxPrice != null ||
+        maxMileage != null ||
+        exteriorColor.trim().isNotEmpty ||
+        features.isNotEmpty ||
+        notes.trim().isNotEmpty;
+
+    final cleanTypedSpecific =
+        InventoryQueryHelper.cleanOptionalVinOrStock(specificVinOrStock);
+    final cleanTypedAlnum =
+        cleanTypedSpecific.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+    final specificTargetTokens = <String>[];
+    final seenAlnums = <String>{};
+
+    bool typedMatchesChosenVehicle = false;
+    for (final v in associatedVehicles) {
+      final cleanVin = v.vin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      final cleanStock = v.stockNumber.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      if (cleanTypedAlnum.isNotEmpty &&
+          InventoryQueryHelper.matchTypeForVehicle(
+                vin: v.vin,
+                stockNumber: v.stockNumber,
+                cleanAlnum: cleanTypedAlnum,
+              ) !=
+              null) {
+        typedMatchesChosenVehicle = true;
+        final exactMatchOnTyped =
+            cleanTypedAlnum == cleanVin || cleanTypedAlnum == cleanStock;
+        final resolvedToken = exactMatchOnTyped
+            ? cleanTypedSpecific
+            : (v.stockNumber.trim().isNotEmpty
+                ? InventoryQueryHelper.cleanOptionalVinOrStock(v.stockNumber)
+                : InventoryQueryHelper.cleanOptionalVinOrStock(v.vin));
+        final resolvedAlnum =
+            resolvedToken.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+        if (resolvedAlnum.isNotEmpty && seenAlnums.add(resolvedAlnum)) {
+          specificTargetTokens.add(resolvedToken);
+        }
+        continue;
+      }
+      final preferred = v.stockNumber.trim().isNotEmpty
+          ? InventoryQueryHelper.cleanOptionalVinOrStock(v.stockNumber)
+          : InventoryQueryHelper.cleanOptionalVinOrStock(v.vin);
+      final alnum = preferred.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      if (alnum.isNotEmpty && seenAlnums.add(alnum)) {
+        specificTargetTokens.add(preferred);
+      }
+    }
+
+    if (cleanTypedAlnum.isNotEmpty &&
+        !typedMatchesChosenVehicle &&
+        seenAlnums.add(cleanTypedAlnum)) {
+      specificTargetTokens.add(cleanTypedSpecific);
+    }
+
+    final initialTargets = <Map<String, dynamic>>[];
+    if (hasGeneralCriteria || specificTargetTokens.isEmpty) {
+      initialTargets.add(<String, dynamic>{
+        'id': '$id-primary',
+        'condition': condition,
+        'vehicleType': vehicleType,
+        'minYear': minYear,
+        'maxYear': maxYear,
+        'make': make,
+        'model': model,
+        'trim': trim,
+        'doors': doors,
+        'bedLength': bedLength,
+        'minPrice': minPrice,
+        'maxPrice': maxPrice,
+        'maxMileage': maxMileage,
+        'drivetrain': drivetrain,
+        'transmission': transmission,
+        'exteriorColor': exteriorColor,
+        'features': features,
+        'notes': notes,
+        'createdAt': nowIso,
+      });
+      for (var i = 0; i < specificTargetTokens.length; i++) {
+        initialTargets.add(<String, dynamic>{
+          'id': '$id-specific-${i + 1}',
+          'specificVinOrStock': specificTargetTokens[i],
+          'createdAt': nowIso,
+        });
+      }
+    } else {
+      for (var i = 0; i < specificTargetTokens.length; i++) {
+        initialTargets.add(<String, dynamic>{
+          'id': i == 0 ? '$id-primary' : '$id-specific-${i + 1}',
+          'specificVinOrStock': specificTargetTokens[i],
+          'createdAt': nowIso,
+        });
+      }
+    }
+
     final map = _normalizeGuestMap(<String, dynamic>{
       'id': id,
       'name': name,
@@ -1260,6 +1390,7 @@ class LocalScoutEngine {
       'exteriorColor': exteriorColor,
       'features': features,
       'notes': notes,
+      'vehicleTargets': initialTargets,
       'active': true,
       'lastSearchedAt': null,
       'lastSearchSummary': '',
@@ -1276,11 +1407,62 @@ class LocalScoutEngine {
       isInitialSearch: true,
       mockCandidatesOverride: mockCandidatesOverride,
     );
+
+    // Attach any chosen specific vehicles as Selected Candidates & align with their specific target
+    for (final v in associatedVehicles) {
+      await linkInventoryVehicleToGuest(
+        guestId: id,
+        vehicle: v,
+      );
+    }
+
+    // Also auto-mark any vehicle matched directly by a specificVinOrStock target during initial intake
+    if (specificTargetTokens.isNotEmpty) {
+      final hydrated = searchRes.guest;
+      final specificTargets = hydrated.effectiveTargets
+          .where((t) => t.specificVinOrStock.trim().isNotEmpty)
+          .toList();
+      bool mutatedSpecific = false;
+      for (var i = 0; i < _matches.length; i++) {
+        final m = _matches[i];
+        if (m['guestId']?.toString() != id) continue;
+        final mVin = (m['vin']?.toString() ?? '').trim();
+        final mStock = (m['stockNumber']?.toString() ?? '').trim();
+        for (final st in specificTargets) {
+          final stAlnum = st.specificVinOrStock
+              .toUpperCase()
+              .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+          if (InventoryQueryHelper.matchTypeForVehicle(
+                vin: mVin,
+                stockNumber: mStock,
+                cleanAlnum: stAlnum,
+              ) !=
+              null) {
+            _matches[i] = <String, dynamic>{
+              ...m,
+              'isSelectedCandidate': true,
+              'selectedAt': m['selectedAt'] ?? nowIso,
+              'selectedUpdatedAt': nowIso,
+              'isManuallyLinked': true,
+              'targetId': st.id,
+              'targetLabel': st.label,
+            };
+            mutatedSpecific = true;
+            break;
+          }
+        }
+      }
+      if (mutatedSpecific) {
+        await _persist();
+      }
+    }
+
+    final finalRes = await getGuestWithMatches(id);
     _recordBackupSnapshotSync(label: 'Auto-Backup • Added $name');
     await _persist();
     return (
-      guest: searchRes.guest,
-      matchesFound: searchRes.matches.length,
+      guest: finalRes.guest,
+      matchesFound: finalRes.matches.length,
       summary: searchRes.summary,
     );
   }
@@ -2483,6 +2665,7 @@ class LocalScoutEngine {
       exteriorColor: target.exteriorColor,
       features: target.features,
       notes: target.notes,
+      specificVinOrStock: target.specificVinOrStock,
       vehicleTargets: [target],
       active: parentGuest.active,
       createdAt: parentGuest.createdAt,
@@ -2513,6 +2696,7 @@ class LocalScoutEngine {
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
+    String specificVinOrStock = '',
     @visibleForTesting List<Map<String, dynamic>>? mockCandidatesOverride,
   }) async {
     await ensureInitialized();
@@ -2544,6 +2728,7 @@ class LocalScoutEngine {
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
+        'specificVinOrStock': specificVinOrStock,
         'createdAt': nowIso,
       },
       fallbackId: newTargetId,
@@ -2562,6 +2747,7 @@ class LocalScoutEngine {
         newTargetModel.minYear != null ||
         newTargetModel.maxYear != null ||
         newTargetModel.notes.isNotEmpty ||
+        newTargetModel.specificVinOrStock.isNotEmpty ||
         newTargetModel.features.isNotEmpty ||
         newTargetModel.condition != 'Any' ||
         newTargetModel.vehicleType != 'Any' ||
@@ -2569,7 +2755,7 @@ class LocalScoutEngine {
         newTargetModel.transmission != 'Any';
     if (!hasAnyCriteria) {
       throw Exception(
-        'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
+        'Please enter at least a make, model, vehicle type, specific VIN/Stock #, budget, color, or requirement for the vehicle.',
       );
     }
 
@@ -2640,6 +2826,7 @@ class LocalScoutEngine {
     String exteriorColor = '',
     List<String> features = const [],
     String notes = '',
+    String specificVinOrStock = '',
     @visibleForTesting List<Map<String, dynamic>>? mockCandidatesOverride,
   }) async {
     await ensureInitialized();
@@ -2694,6 +2881,7 @@ class LocalScoutEngine {
         'exteriorColor': exteriorColor,
         'features': features,
         'notes': notes,
+        'specificVinOrStock': specificVinOrStock,
         'createdAt': preservedCreatedAt,
         'criteriaUpdatedAt': nowIso,
       },
@@ -2713,6 +2901,7 @@ class LocalScoutEngine {
         updatedTargetModel.minYear != null ||
         updatedTargetModel.maxYear != null ||
         updatedTargetModel.notes.isNotEmpty ||
+        updatedTargetModel.specificVinOrStock.isNotEmpty ||
         updatedTargetModel.features.isNotEmpty ||
         updatedTargetModel.condition != 'Any' ||
         updatedTargetModel.vehicleType != 'Any' ||
@@ -2720,7 +2909,7 @@ class LocalScoutEngine {
         updatedTargetModel.transmission != 'Any';
     if (!hasAnyCriteria) {
       throw Exception(
-        'Please enter at least a make, model, vehicle type, budget, color, or requirement for the vehicle.',
+        'Please enter at least a make, model, vehicle type, specific VIN/Stock #, budget, color, or requirement for the vehicle.',
       );
     }
 
@@ -3996,8 +4185,13 @@ class LocalScoutEngine {
 
     final cond =
         (normalizedSpec['condition']?.toString() ?? 'Any').toLowerCase();
+    final specificRaw = guest.specificVinOrStock.trim();
 
-    if (kIsWeb) {
+    if (_mockPrestonCatalogForTest != null) {
+      return (vehicles: _mockPrestonCatalogForTest!, fetchSucceeded: true);
+    }
+
+    if (kIsWeb || (specificRaw.isNotEmpty && _cachedFullCatalog.isNotEmpty)) {
       final catalog = await fetchEntirePrestonCatalog();
       if (catalog.isEmpty) {
         return (vehicles: const <Map<String, dynamic>>[], fetchSucceeded: false);
@@ -4024,6 +4218,77 @@ class LocalScoutEngine {
         );
       }
       return (vehicles: catalog, fetchSucceeded: true);
+    }
+
+    if (specificRaw.isNotEmpty) {
+      final cleanQ = InventoryQueryHelper.cleanOptionalVinOrStock(specificRaw);
+      final cleanAlnum = cleanQ.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      final byVinSpecific = <String, Map<String, dynamic>>{};
+      bool okSpecific = false;
+      final client = http.Client();
+      try {
+        await _refreshPrestonConfig(client);
+        final pids = cond == 'new'
+            ? <int>[_newPageId]
+            : (cond == 'pre-owned' ||
+                    cond == 'used' ||
+                    cond == 'cpo' ||
+                    cond == 'certified pre-owned')
+                ? <int>[_usedPageId]
+                : <int>[_newPageId, _usedPageId];
+        final paramSets = <Map<String, String>>[
+          if (cleanAlnum.length == 17) {'Vin': cleanAlnum},
+          {'Stock': cleanQ},
+          {'q': cleanQ},
+        ];
+        for (final pid in pids) {
+          for (final pset in paramSets) {
+            final res = await _querySingleCosmosPage(
+              client,
+              pid,
+              pset,
+              1,
+              onHttpSuccess: () => okSpecific = true,
+            );
+            for (final v in res.vehicles) {
+              final vin = (v['vin']?.toString() ?? '').trim();
+              if (vin.isNotEmpty) {
+                byVinSpecific.putIfAbsent(vin, () => v);
+              }
+            }
+          }
+        }
+      } catch (_) {
+      } finally {
+        client.close();
+      }
+      if (byVinSpecific.isEmpty &&
+          cleanAlnum.length >= 6 &&
+          cleanAlnum.length < 17) {
+        try {
+          final full = await fetchEntirePrestonCatalog();
+          if (full.isNotEmpty) {
+            okSpecific = true;
+            for (final v in full) {
+              final mType = InventoryQueryHelper.matchTypeForVehicle(
+                vin: v['vin']?.toString() ?? '',
+                stockNumber: v['stockNumber']?.toString() ?? '',
+                cleanAlnum: cleanAlnum,
+              );
+              if (mType != null) {
+                final vin = (v['vin']?.toString() ?? '').trim();
+                if (vin.isNotEmpty) {
+                  byVinSpecific.putIfAbsent(vin, () => v);
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      return (
+        vehicles: byVinSpecific.values.toList(),
+        fetchSucceeded: okSpecific,
+      );
     }
 
     final byVin = <String, Map<String, dynamic>>{};
@@ -4725,7 +4990,23 @@ class LocalScoutEngine {
             .map((e) => e.toString())
             .toList();
 
+    final cleanSpecific =
+        InventoryQueryHelper.cleanOptionalVinOrStock(guest.specificVinOrStock);
+    final cleanSpecificAlnum =
+        cleanSpecific.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
     return candidates.where((v) {
+      if (cleanSpecificAlnum.isNotEmpty) {
+        final matchedSpecific = InventoryQueryHelper.matchTypeForVehicle(
+          vin: v['vin']?.toString() ?? '',
+          stockNumber: v['stockNumber']?.toString() ?? '',
+          cleanAlnum: cleanSpecificAlnum,
+        );
+        if (matchedSpecific == null) {
+          return false;
+        }
+      }
+
       if (targetVehicleType.isNotEmpty &&
           targetVehicleType != 'Any' &&
           !NaturalLanguageVehicleParser.doesVehicleMatchVehicleType(

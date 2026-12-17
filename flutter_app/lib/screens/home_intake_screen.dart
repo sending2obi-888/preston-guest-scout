@@ -44,6 +44,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
   final _exteriorColorCtrl = TextEditingController();
   final _customFeatureCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
+  final _specificVinStockCtrl = TextEditingController();
 
   String _condition = 'Any';
   String _vehicleType = 'Any';
@@ -55,6 +56,12 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
   final Set<String> _selectedFeatures = {};
   bool _isSubmitting = false;
   int _resetGeneration = 0;
+
+  // Specific VIN or Stock # Search & Guest Association state
+  bool _isLookingUpSpecificVehicle = false;
+  InventoryLookupResult? _specificLookupResult;
+  String? _specificLookupError;
+  final List<VehicleMatch> _associatedSpecificVehicles = [];
 
   // Document Upload & Gemini Closest-Equivalents state
   bool _isAnalyzingDocument = false;
@@ -165,6 +172,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     _exteriorColorCtrl.dispose();
     _customFeatureCtrl.dispose();
     _notesCtrl.dispose();
+    _specificVinStockCtrl.dispose();
     super.dispose();
   }
 
@@ -203,6 +211,7 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     _exteriorColorCtrl.clear();
     _customFeatureCtrl.clear();
     _notesCtrl.clear();
+    _specificVinStockCtrl.clear();
     setState(() {
       _condition = 'Any';
       _vehicleType = 'Any';
@@ -212,11 +221,93 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       _bedLength = '';
       _selectedColors = [];
       _selectedFeatures.clear();
+      _isLookingUpSpecificVehicle = false;
+      _specificLookupResult = null;
+      _specificLookupError = null;
+      _associatedSpecificVehicles.clear();
       _uploadedDocument = null;
       _documentSearchResult = null;
       _documentSearchError = null;
       _resetGeneration++;
     });
+  }
+
+  String _vehicleAssocKey(VehicleMatch v) {
+    final cleanVin =
+        v.vin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (cleanVin.isNotEmpty) return cleanVin;
+    final cleanStock =
+        v.stockNumber.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (cleanStock.isNotEmpty) return 'STOCK_$cleanStock';
+    return v.id;
+  }
+
+  bool _isVehicleAssociated(VehicleMatch candidate) {
+    final key = _vehicleAssocKey(candidate);
+    return _associatedSpecificVehicles
+        .any((existing) => _vehicleAssocKey(existing) == key);
+  }
+
+  void _toggleAssociateSpecificVehicle(VehicleMatch vehicle) {
+    final key = _vehicleAssocKey(vehicle);
+    setState(() {
+      final existingIdx = _associatedSpecificVehicles
+          .indexWhere((existing) => _vehicleAssocKey(existing) == key);
+      if (existingIdx >= 0) {
+        _associatedSpecificVehicles.removeAt(existingIdx);
+      } else {
+        _associatedSpecificVehicles.add(vehicle);
+      }
+      _specificLookupError = null;
+    });
+  }
+
+  Future<void> _pasteSpecificVinOrStock() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = data?.text?.trim() ?? '';
+    if (raw.isEmpty || !mounted) return;
+    setState(() {
+      _specificVinStockCtrl.text = raw;
+      _specificLookupError = null;
+    });
+    await _lookupSpecificVinOrStock();
+  }
+
+  Future<void> _lookupSpecificVinOrStock() async {
+    if (_isLookingUpSpecificVehicle || _isSubmitting) return;
+    final raw = _specificVinStockCtrl.text.trim();
+    if (raw.isEmpty) {
+      setState(() {
+        _specificLookupError =
+            'Enter a VIN (full 17-character or last 6–8 digits) or Stock # to search prestonmotor.com.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isLookingUpSpecificVehicle = true;
+      _specificLookupError = null;
+    });
+
+    try {
+      final result = await ApiService.lookupInventoryByVinOrStock(query: raw);
+      if (!mounted) return;
+      setState(() {
+        _isLookingUpSpecificVehicle = false;
+        _specificLookupResult = result;
+        if (result.vehicles.length == 1 &&
+            !_isVehicleAssociated(result.vehicles.first)) {
+          _associatedSpecificVehicles.add(result.vehicles.first);
+        }
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _isLookingUpSpecificVehicle = false;
+        _specificLookupError =
+            err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      });
+    }
   }
 
   Future<void> _uploadAndMatchDocument() async {
@@ -483,7 +574,13 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     if (!_formKey.currentState!.validate()) return;
 
     final combinedColors = _effectiveExteriorColorString();
-    final hasAnyVehicleSpec = _makeCtrl.text.trim().isNotEmpty ||
+    final rawSpecific = _specificVinStockCtrl.text.trim();
+    final cleanSpecific =
+        InventoryQueryHelper.cleanOptionalVinOrStock(rawSpecific);
+    final cleanSpecificAlnum =
+        cleanSpecific.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+    final hasAnyGeneralVehicleSpec = _makeCtrl.text.trim().isNotEmpty ||
         _modelCtrl.text.trim().isNotEmpty ||
         _trimCtrl.text.trim().isNotEmpty ||
         _doors.isNotEmpty ||
@@ -501,11 +598,25 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         combinedColors.isNotEmpty ||
         _selectedFeatures.isNotEmpty;
 
-    if (!hasAnyVehicleSpec) {
+    final hasSpecificVehicleSpec =
+        _associatedSpecificVehicles.isNotEmpty || rawSpecific.isNotEmpty;
+
+    if (!hasAnyGeneralVehicleSpec && !hasSpecificVehicleSpec) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Please enter at least a Make, Model, Vehicle Type, Transmission, Number of Doors, Min/Max Price, Color, or Requirements note for the Gemini Agent.',
+            'Please enter at least a Specific VIN/Stock #, Make, Model, Vehicle Type, Transmission, Number of Doors, Min/Max Price, Color, or Requirements note for the Gemini Agent.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (rawSpecific.isNotEmpty && cleanSpecificAlnum.length < 3) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Specific VIN or Stock # must be at least 3 alphanumeric characters.',
           ),
         ),
       );
@@ -514,6 +625,83 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
 
     setState(() => _isSubmitting = true);
     try {
+      final vehiclesToAssociate = <VehicleMatch>[
+        ..._associatedSpecificVehicles,
+      ];
+
+      final typedAlreadyChosen = cleanSpecificAlnum.isNotEmpty &&
+          vehiclesToAssociate.any(
+            (v) =>
+                InventoryQueryHelper.matchTypeForVehicle(
+                  vin: v.vin,
+                  stockNumber: v.stockNumber,
+                  cleanAlnum: cleanSpecificAlnum,
+                ) !=
+                null,
+          );
+
+      if (cleanSpecificAlnum.isNotEmpty && !typedAlreadyChosen) {
+        InventoryLookupResult? lookup;
+        if (_specificLookupResult != null &&
+            _specificLookupResult!.query
+                    .toUpperCase()
+                    .replaceAll(RegExp(r'[^A-Z0-9]'), '') ==
+                cleanSpecificAlnum) {
+          lookup = _specificLookupResult;
+        } else {
+          try {
+            lookup =
+                await ApiService.lookupInventoryByVinOrStock(query: rawSpecific);
+          } catch (_) {
+            lookup = null;
+          }
+        }
+
+        if (!mounted) return;
+
+        if (lookup != null && lookup.vehicles.isNotEmpty) {
+          if (lookup.vehicles.length == 1) {
+            final v = lookup.vehicles.first;
+            final key = _vehicleAssocKey(v);
+            if (!vehiclesToAssociate.any((e) => _vehicleAssocKey(e) == key)) {
+              vehiclesToAssociate.add(v);
+            }
+          } else {
+            final exactMatches = lookup.vehicles.where((v) {
+              final vVin =
+                  v.vin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+              final vStock = v.stockNumber
+                  .trim()
+                  .toUpperCase()
+                  .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+              return vVin == cleanSpecificAlnum || vStock == cleanSpecificAlnum;
+            }).toList();
+
+            if (exactMatches.length == 1) {
+              final v = exactMatches.first;
+              final key = _vehicleAssocKey(v);
+              if (!vehiclesToAssociate.any((e) => _vehicleAssocKey(e) == key)) {
+                vehiclesToAssociate.add(v);
+              }
+            } else {
+              setState(() {
+                _specificLookupResult = lookup;
+                _specificLookupError = null;
+                _isSubmitting = false;
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Found ${lookup.vehicles.length} vehicles matching "$rawSpecific". Choose the specific vehicle below to associate with this guest.',
+                  ),
+                ),
+              );
+              return;
+            }
+          }
+        }
+      }
+
       final result = await ApiService.createGuest(
         name: _guestNameCtrl.text.trim(),
         phone: _phoneCtrl.text.trim(),
@@ -537,6 +725,8 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
         exteriorColor: combinedColors,
         features: _selectedFeatures.toList(),
         notes: _notesCtrl.text.trim(),
+        specificVinOrStock: rawSpecific,
+        associatedVehicles: vehiclesToAssociate,
       );
 
       widget.onGuestCreated();
@@ -1040,10 +1230,14 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                               _transmission != 'Any' ||
                               _hasSelectedColors ||
                               _doors.isNotEmpty ||
-                              _bedLength.isNotEmpty) ...[
+                              _bedLength.isNotEmpty ||
+                              _associatedSpecificVehicles.isNotEmpty ||
+                              _specificVinStockCtrl.text.trim().isNotEmpty) ...[
                             const SizedBox(height: 12),
                             _buildParsedCriteriaBanner(scheme, textTheme),
                           ],
+                          const SizedBox(height: 14),
+                          _buildSpecificVinOrStockSection(scheme, textTheme),
                           const SizedBox(height: 14),
                           Container(
                             key: const ValueKey(
@@ -1901,8 +2095,518 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
     );
   }
 
+  Widget _buildSpecificVinOrStockSection(
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
+    final rawTyped = _specificVinStockCtrl.text.trim();
+    final lookup = _specificLookupResult;
+
+    final inputField = TextFormField(
+      key: const ValueKey('intake_specific_vin_stock_field'),
+      controller: _specificVinStockCtrl,
+      textCapitalization: TextCapitalization.characters,
+      onChanged: (_) => setState(() {
+        if (_specificLookupError != null) {
+          _specificLookupError = null;
+        }
+      }),
+      onFieldSubmitted: (_) => _lookupSpecificVinOrStock(),
+      decoration: InputDecoration(
+        labelText: 'Specific VIN or Stock # (Optional)',
+        hintText: 'e.g. F260104, last 6–8 of VIN, or full 17-char VIN',
+        prefixIcon: const Icon(Icons.tag_rounded),
+        suffixIcon: rawTyped.isNotEmpty
+            ? IconButton(
+                key: const ValueKey('intake_clear_vin_stock_button'),
+                tooltip: 'Clear VIN / Stock #',
+                onPressed: () {
+                  setState(() {
+                    _specificVinStockCtrl.clear();
+                    _specificLookupResult = null;
+                    _specificLookupError = null;
+                  });
+                },
+                icon: const Icon(Icons.clear_rounded, size: 18),
+              )
+            : IconButton(
+                key: const ValueKey('intake_paste_vin_stock_button'),
+                tooltip: 'Paste VIN or Stock #',
+                onPressed: (_isLookingUpSpecificVehicle || _isSubmitting)
+                    ? null
+                    : _pasteSpecificVinOrStock,
+                icon: const Icon(Icons.content_paste_rounded, size: 18),
+              ),
+      ),
+    );
+
+    final lookupButton = SizedBox(
+      height: 48,
+      child: FilledButton.tonalIcon(
+        key: const ValueKey('intake_lookup_vin_stock_button'),
+        onPressed: (_isLookingUpSpecificVehicle || _isSubmitting)
+            ? null
+            : _lookupSpecificVinOrStock,
+        icon: _isLookingUpSpecificVehicle
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.search_rounded, size: 18),
+        label: Text(
+          _isLookingUpSpecificVehicle ? 'Searching…' : 'Find Vehicle',
+        ),
+      ),
+    );
+
+    return Container(
+      key: const ValueKey('intake_specific_vin_stock_section'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: scheme.primary.withValues(alpha: 0.24),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.pin_outlined,
+                size: 20,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Specific VIN or Stock # (Optional — In Addition to General Search)',
+                      style: textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Search prestonmotor.com by VIN or Stock # to choose and associate a specific vehicle directly with this guest alongside your general search.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth >= 520) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: inputField),
+                    const SizedBox(width: 10),
+                    lookupButton,
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  inputField,
+                  const SizedBox(height: 10),
+                  lookupButton,
+                ],
+              );
+            },
+          ),
+          if (_associatedSpecificVehicles.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey('intake_associated_vehicles_bar'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE6F4EA),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: const Color(0xFF146C2E).withValues(alpha: 0.35),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.verified_rounded,
+                        size: 17,
+                        color: Color(0xFF146C2E),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Associated Specific Vehicle${_associatedSpecificVehicles.length == 1 ? '' : 's'} (${_associatedSpecificVehicles.length}) — Saved as Selected Candidate',
+                          style: textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: const Color(0xFF0F5223),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ..._associatedSpecificVehicles.map((v) {
+                    final assocKey = _vehicleAssocKey(v);
+                    return Container(
+                      key: ValueKey('intake_associated_vehicle_card_$assocKey'),
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: Wrap(
+                        spacing: 10,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                v.title,
+                                style: textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    v.price != null
+                                        ? currencyFmt.format(v.price)
+                                        : 'Call for Price',
+                                    style: textTheme.labelMedium?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  if (v.location.isNotEmpty)
+                                    Text(
+                                      v.location,
+                                      style: textTheme.bodySmall?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  if (v.vin.isNotEmpty)
+                                    CopyableIdentifierBadge.vin(
+                                      v.vin,
+                                      compact: true,
+                                    ),
+                                  if (v.stockNumber.isNotEmpty)
+                                    CopyableIdentifierBadge.stock(
+                                      v.stockNumber,
+                                      compact: true,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                          TextButton.icon(
+                            key: ValueKey(
+                              'intake_remove_associated_vehicle_$assocKey',
+                            ),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: scheme.error,
+                            ),
+                            onPressed: () => _toggleAssociateSpecificVehicle(v),
+                            icon: const Icon(
+                              Icons.remove_circle_outline_rounded,
+                              size: 16,
+                            ),
+                            label: const Text('Remove'),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ],
+          if (_specificLookupError != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: scheme.errorContainer.withValues(alpha: 0.6),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 18,
+                    color: scheme.error,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _specificLookupError!,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onErrorContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (lookup != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const ValueKey('intake_vin_stock_results_list'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: lookup.vehicles.isEmpty
+                  ? Row(
+                      key: const ValueKey(
+                        'intake_vin_stock_no_in_stock_banner',
+                      ),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.schedule_send_outlined,
+                          size: 18,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'No currently in-stock vehicle matched "${lookup.query}" on prestonmotor.com right now. Keep it in the field above and save to monitor this specific VIN/Stock # twice daily (7:30 AM & 2:00 PM) in addition to your general search.',
+                            style: textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.directions_car_filled_outlined,
+                              size: 17,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                lookup.vehicles.length == 1
+                                    ? 'Found 1 matching vehicle on prestonmotor.com:'
+                                    : 'Found ${lookup.vehicles.length} matching vehicles — choose vehicle(s) to associate with guest:',
+                                style: textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Close Lookup Results',
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => setState(() {
+                                _specificLookupResult = null;
+                              }),
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        ...lookup.vehicles.map((v) {
+                          final assocKey = _vehicleAssocKey(v);
+                          final isChosen = _isVehicleAssociated(v);
+                          return Container(
+                            key: ValueKey('intake_lookup_vehicle_row_$assocKey'),
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: isChosen
+                                  ? const Color(0xFFE6F4EA)
+                                      .withValues(alpha: 0.55)
+                                  : scheme.surfaceContainerLowest,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: isChosen
+                                    ? const Color(0xFF146C2E)
+                                    : scheme.outlineVariant,
+                                width: isChosen ? 1.4 : 1.0,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    if (v.condition.isNotEmpty)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: scheme.secondaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          v.condition,
+                                          style: textTheme.labelSmall?.copyWith(
+                                            color: scheme.onSecondaryContainer,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    Text(
+                                      v.title,
+                                      style: textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      v.price != null
+                                          ? currencyFmt.format(v.price)
+                                          : 'Call for Price',
+                                      style: textTheme.labelLarge?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    if (v.location.isNotEmpty)
+                                      Text(
+                                        v.location,
+                                        style: textTheme.bodySmall?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    if (v.mileage > 0)
+                                      Text(
+                                        '${NumberFormat.decimalPattern().format(v.mileage)} mi',
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 4,
+                                      children: [
+                                        if (v.vin.isNotEmpty)
+                                          CopyableIdentifierBadge.vin(
+                                            v.vin,
+                                            compact: true,
+                                          ),
+                                        if (v.stockNumber.isNotEmpty)
+                                          CopyableIdentifierBadge.stock(
+                                            v.stockNumber,
+                                            compact: true,
+                                          ),
+                                      ],
+                                    ),
+                                    if (isChosen)
+                                      FilledButton.icon(
+                                        key: ValueKey(
+                                          'intake_choose_vehicle_$assocKey',
+                                        ),
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor:
+                                              const Color(0xFF146C2E),
+                                          foregroundColor: Colors.white,
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        onPressed: () =>
+                                            _toggleAssociateSpecificVehicle(v),
+                                        icon: const Icon(
+                                          Icons.check_circle_rounded,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Chosen for Guest'),
+                                      )
+                                    else
+                                      FilledButton.tonalIcon(
+                                        key: ValueKey(
+                                          'intake_choose_vehicle_$assocKey',
+                                        ),
+                                        style: FilledButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        onPressed: () =>
+                                            _toggleAssociateSpecificVehicle(v),
+                                        icon: const Icon(
+                                          Icons.add_task_rounded,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Choose Vehicle'),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildParsedCriteriaBanner(ColorScheme scheme, TextTheme textTheme) {
-    final chips = NaturalLanguageVehicleParser.buildPreviewChips({
+    final baseChips = NaturalLanguageVehicleParser.buildPreviewChips({
       'condition': _condition,
       'vehicleType': _vehicleType,
       'minYear': int.tryParse(_minYearCtrl.text.trim()),
@@ -1923,6 +2627,35 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
       'features': _selectedFeatures.toList(),
       'notes': _notesCtrl.text.trim(),
     });
+
+    final chips = <String>[...baseChips];
+    for (final v in _associatedSpecificVehicles) {
+      final idLabel = v.stockNumber.trim().isNotEmpty
+          ? 'Stock #${v.stockNumber.trim().toUpperCase()}'
+          : 'VIN ${v.vin.trim().toUpperCase()}';
+      chips.add('Associated Vehicle: $idLabel (${v.title})');
+    }
+
+    final rawSpecific = _specificVinStockCtrl.text.trim();
+    final cleanSpecificAlnum = InventoryQueryHelper.cleanOptionalVinOrStock(
+      rawSpecific,
+    ).replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (cleanSpecificAlnum.isNotEmpty) {
+      final covered = _associatedSpecificVehicles.any(
+        (v) =>
+            InventoryQueryHelper.matchTypeForVehicle(
+              vin: v.vin,
+              stockNumber: v.stockNumber,
+              cleanAlnum: cleanSpecificAlnum,
+            ) !=
+            null,
+      );
+      if (!covered) {
+        chips.add(
+          'Specific Target: ${InventoryQueryHelper.formatSpecificVinOrStockLabel(rawSpecific)}',
+        );
+      }
+    }
 
     if (chips.isEmpty) return const SizedBox.shrink();
 
