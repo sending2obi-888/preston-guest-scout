@@ -1110,53 +1110,180 @@ class _MainShellScreenState extends State<MainShellScreen>
       ),
       bottomNavigationBar: wideChromebook
           ? null
-          : NavigationBar(
-              selectedIndex: _selectedPageIndex,
-              onDestinationSelected: (idx) {
-                setState(() => _selectedPageIndex = idx);
-                if (idx == 1) _queryDriveAndRefresh();
-              },
-              destinations: [
-                const NavigationDestination(
-                  icon: Icon(Icons.person_add_outlined),
-                  selectedIcon: Icon(Icons.person_add),
-                  label: 'Guest & Specs Input',
-                ),
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: _guests.isNotEmpty,
-                    label: Text('${_guests.length}'),
-                    child: const Icon(Icons.fact_check_outlined),
-                  ),
-                  selectedIcon: Badge(
-                    isLabelVisible: _guests.isNotEmpty,
-                    label: Text('${_guests.length}'),
-                    child: const Icon(Icons.fact_check),
-                  ),
-                  label: 'Monitored Guests',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.verified_user_outlined),
-                  selectedIcon: Icon(Icons.verified_user_rounded),
-                  label: 'VIN Recalls',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.receipt_long_outlined),
-                  selectedIcon: Icon(Icons.receipt_long_rounded),
-                  label: 'Window Sticker',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.manage_search_outlined),
-                  selectedIcon: Icon(Icons.manage_search_rounded),
-                  label: 'Inventory Search',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.history_edu_outlined),
-                  selectedIcon: Icon(Icons.history_edu_rounded),
-                  label: 'AutoCheck',
-                ),
-              ],
+          : _buildMobileBottomNavigationBar(context, scheme),
+    );
+  }
+
+  Widget _buildMobileBottomNavigationBar(
+    BuildContext context,
+    ColorScheme scheme,
+  ) {
+    final destinations =
+        <({
+          String key,
+          IconData icon,
+          IconData selectedIcon,
+          String label,
+          bool showGuestBadge,
+        })>[
+          (
+            key: 'mobile_nav_guest_input',
+            icon: Icons.person_add_outlined,
+            selectedIcon: Icons.person_add,
+            label: 'Guest Input',
+            showGuestBadge: false,
+          ),
+          (
+            key: 'mobile_nav_monitored_guests',
+            icon: Icons.fact_check_outlined,
+            selectedIcon: Icons.fact_check,
+            label: 'Monitored Guests',
+            showGuestBadge: true,
+          ),
+          (
+            key: 'mobile_nav_vin_recalls',
+            icon: Icons.verified_user_outlined,
+            selectedIcon: Icons.verified_user_rounded,
+            label: 'VIN Recalls',
+            showGuestBadge: false,
+          ),
+          (
+            key: 'mobile_nav_window_sticker',
+            icon: Icons.receipt_long_outlined,
+            selectedIcon: Icons.receipt_long_rounded,
+            label: 'Window Sticker',
+            showGuestBadge: false,
+          ),
+          (
+            key: 'mobile_nav_inventory_search',
+            icon: Icons.manage_search_outlined,
+            selectedIcon: Icons.manage_search_rounded,
+            label: 'Inventory Search',
+            showGuestBadge: false,
+          ),
+          (
+            key: 'mobile_nav_autocheck',
+            icon: Icons.history_edu_outlined,
+            selectedIcon: Icons.history_edu_rounded,
+            label: 'AutoCheck',
+            showGuestBadge: false,
+          ),
+        ];
+
+    final clampedScaler = MediaQuery.textScalerOf(
+      context,
+    ).clamp(maxScaleFactor: 1.15);
+
+    return Material(
+      key: const ValueKey('mobile_bottom_nav_bar'),
+      color: scheme.surfaceContainerLow,
+      surfaceTintColor: scheme.surfaceTint,
+      elevation: 2,
+      shadowColor: Colors.black26,
+      child: SafeArea(
+        top: false,
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+                width: 0.8,
+              ),
             ),
+          ),
+          padding: const EdgeInsets.fromLTRB(3, 8, 3, 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: List.generate(destinations.length, (idx) {
+              final item = destinations[idx];
+              final isSelected = _selectedPageIndex == idx;
+              Widget iconWidget = Icon(
+                isSelected ? item.selectedIcon : item.icon,
+                size: 22,
+                color: isSelected
+                    ? scheme.onSecondaryContainer
+                    : scheme.onSurfaceVariant,
+              );
+              if (item.showGuestBadge) {
+                iconWidget = Badge(
+                  isLabelVisible: _guests.isNotEmpty,
+                  label: Text('${_guests.length}'),
+                  child: iconWidget,
+                );
+              }
+
+              return Expanded(
+                child: Semantics(
+                  button: true,
+                  selected: isSelected,
+                  label: item.label,
+                  child: InkWell(
+                    key: ValueKey(item.key),
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () {
+                      setState(() => _selectedPageIndex = idx);
+                      if (idx == 1) _queryDriveAndRefresh();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 3.5,
+                        vertical: 2,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            width: 46,
+                            height: 30,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? scheme.secondaryContainer
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(15),
+                            ),
+                            child: iconWidget,
+                          ),
+                          const SizedBox(height: 4),
+                          SizedBox(
+                            height: 30,
+                            width: double.infinity,
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: Text(
+                                item.label,
+                                textAlign: TextAlign.center,
+                                textScaler: clampedScaler,
+                                maxLines: 2,
+                                softWrap: true,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.25,
+                                  height: 1.18,
+                                  letterSpacing: -0.15,
+                                  fontWeight: isSelected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: isSelected
+                                      ? scheme.onSurface
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
     );
   }
 }

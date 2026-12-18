@@ -2040,11 +2040,13 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
         children: [
           Icon(icon, size: 15, color: fg),
           const SizedBox(width: 6),
-          Text(
-            label,
-            style: textTheme.labelSmall?.copyWith(
-              color: fg,
-              fontWeight: FontWeight.w800,
+          Flexible(
+            child: Text(
+              label,
+              style: textTheme.labelSmall?.copyWith(
+                color: fg,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],

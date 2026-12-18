@@ -11328,4 +11328,162 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(docChannel, null);
   });
+
+  testWidgets(
+      'Mobile bottom navigation bar aligns all 6 tab labels with centered text, shared top baseline, and clean horizontal spacing',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [
+        {
+          'id': 'guest_nav_1',
+          'name': 'Mobile Nav Guest',
+          'phone': '302-555-0199',
+          'target': {'make': 'Ford', 'model': 'Explorer'},
+          'createdAt': '2026-12-18T12:00:00.000Z',
+        },
+      ],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    final bottomNavFinder = find.byKey(const ValueKey('mobile_bottom_nav_bar'));
+    expect(bottomNavFinder, findsOneWidget);
+
+    const navTabs = <({String key, String label})>[
+      (key: 'mobile_nav_guest_input', label: 'Guest Input'),
+      (key: 'mobile_nav_monitored_guests', label: 'Monitored Guests'),
+      (key: 'mobile_nav_vin_recalls', label: 'VIN Recalls'),
+      (key: 'mobile_nav_window_sticker', label: 'Window Sticker'),
+      (key: 'mobile_nav_inventory_search', label: 'Inventory Search'),
+      (key: 'mobile_nav_autocheck', label: 'AutoCheck'),
+    ];
+
+    void verifyBottomNavAlignment() {
+      double? expectedTopY;
+      Rect? previousLabelRect;
+
+      for (final tab in navTabs) {
+        final tabItemFinder = find.byKey(ValueKey(tab.key));
+        expect(tabItemFinder, findsOneWidget);
+
+        final labelFinder = find.descendant(
+          of: tabItemFinder,
+          matching: find.text(tab.label),
+        );
+        expect(labelFinder, findsOneWidget);
+
+        final textWidget = tester.widget<Text>(labelFinder);
+        expect(textWidget.textAlign, TextAlign.center);
+        expect(textWidget.maxLines, 2);
+
+        final tabRect = tester.getRect(tabItemFinder);
+        final labelRect = tester.getRect(labelFinder);
+
+        // 1. Label must be horizontally centered directly beneath its icon/tab cell
+        expect(
+          (labelRect.center.dx - tabRect.center.dx).abs(),
+          lessThan(0.5),
+          reason: '${tab.label} must be horizontally centered in its tab column',
+        );
+
+        // 2. All 6 labels (1-line and 2-line) must share the exact same top Y baseline
+        expectedTopY ??= labelRect.top;
+        expect(
+          (labelRect.top - expectedTopY).abs(),
+          lessThan(0.5),
+          reason: '${tab.label} top baseline must align with all other tabs',
+        );
+
+        // 3. Adjacent tab labels must maintain clear horizontal spacing without colliding
+        if (previousLabelRect != null) {
+          expect(
+            labelRect.left - previousLabelRect.right,
+            greaterThanOrEqualTo(6.5),
+            reason:
+                '${tab.label} must have >= 6.5dp horizontal spacing from its left neighbor',
+          );
+        }
+        previousLabelRect = labelRect;
+      }
+    }
+
+    // Verify alignment on standard 390x844 mobile viewport
+    verifyBottomNavAlignment();
+
+    // Verify guest count badge is preserved on Monitored Guests
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('mobile_nav_monitored_guests')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+
+    // Verify alignment also holds on narrow 360x800 Android phone viewport
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pumpAndSettle();
+    verifyBottomNavAlignment();
+
+    // Verify tapping each tab switches cleanly across all 6 pages
+    await tester.tap(find.byKey(const ValueKey('mobile_nav_monitored_guests')));
+    await tester.pumpAndSettle();
+    expect(find.byType(GuestListScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mobile_nav_vin_recalls')));
+    await tester.pumpAndSettle();
+    expect(find.byType(VinRecallScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mobile_nav_window_sticker')));
+    await tester.pumpAndSettle();
+    expect(find.byType(WindowStickerScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mobile_nav_inventory_search')));
+    await tester.pumpAndSettle();
+    expect(find.byType(InventorySearchScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mobile_nav_autocheck')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AutoCheckScreen), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mobile_nav_guest_input')));
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeIntakeScreen), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
+

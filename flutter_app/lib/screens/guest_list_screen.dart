@@ -509,16 +509,18 @@ class _GuestListScreenState extends State<GuestListScreen> {
                                                             ),
                                                             const SizedBox(
                                                                 width: 4),
-                                                            Text(
-                                                              guest.phone,
-                                                              style: textTheme
-                                                                  .bodySmall
-                                                                  ?.copyWith(
-                                                                color: scheme
-                                                                    .onSurfaceVariant,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w500,
+                                                            Flexible(
+                                                              child: Text(
+                                                                guest.phone,
+                                                                style: textTheme
+                                                                    .bodySmall
+                                                                    ?.copyWith(
+                                                                  color: scheme
+                                                                      .onSurfaceVariant,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w500,
+                                                                ),
                                                               ),
                                                             ),
                                                           ],
@@ -538,16 +540,18 @@ class _GuestListScreenState extends State<GuestListScreen> {
                                                             ),
                                                             const SizedBox(
                                                                 width: 4),
-                                                            Text(
-                                                              guest.email,
-                                                              style: textTheme
-                                                                  .bodySmall
-                                                                  ?.copyWith(
-                                                                color: scheme
-                                                                    .onSurfaceVariant,
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .w500,
+                                                            Flexible(
+                                                              child: Text(
+                                                                guest.email,
+                                                                style: textTheme
+                                                                    .bodySmall
+                                                                    ?.copyWith(
+                                                                  color: scheme
+                                                                      .onSurfaceVariant,
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .w500,
+                                                                ),
                                                               ),
                                                             ),
                                                           ],
@@ -572,15 +576,17 @@ class _GuestListScreenState extends State<GuestListScreen> {
                                                           color: scheme.primary,
                                                         ),
                                                         const SizedBox(width: 4),
-                                                        Text(
-                                                          '7:30 AM & 2:00 PM Daily',
-                                                          style: textTheme
-                                                              .labelSmall
-                                                              ?.copyWith(
-                                                            color:
-                                                                scheme.primary,
-                                                            fontWeight:
-                                                                FontWeight.w600,
+                                                        Flexible(
+                                                          child: Text(
+                                                            '7:30 AM & 2:00 PM Daily',
+                                                            style: textTheme
+                                                                .labelSmall
+                                                                ?.copyWith(
+                                                              color:
+                                                                  scheme.primary,
+                                                              fontWeight:
+                                                                  FontWeight.w600,
+                                                            ),
                                                           ),
                                                         ),
                                                       ],
