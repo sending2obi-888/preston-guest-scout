@@ -17,3 +17,29 @@ bool triggerWebPdfDownloadImpl({
 }) {
   return false;
 }
+
+Widget buildWebAutoCheckEmbedImpl({
+  required String vin,
+  String htmlContent = '',
+  String inlineServerUrl = '',
+  String reportUrl = '',
+  double height = 740,
+}) {
+  return const SizedBox.shrink();
+}
+
+bool triggerWebFileDownloadImpl({
+  required Uint8List bytes,
+  required String fileName,
+  String mimeType = 'text/html;charset=utf-8',
+}) {
+  return false;
+}
+
+bool triggerWebHtmlPrintImpl({
+  required String htmlContent,
+  required String title,
+}) {
+  return false;
+}
+

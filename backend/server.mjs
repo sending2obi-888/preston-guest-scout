@@ -62,6 +62,11 @@ import {
   updateStickerPullCredentials,
 } from './window_sticker_service.mjs';
 import {
+  pullAutoCheckByVinOrStock,
+  listRecentAutoCheckReports,
+  getCachedAutoCheckReportForKey,
+} from './autocheck_service.mjs';
+import {
   searchThirdPartyDealershipForGuest,
   lookupThirdPartyVehicleByVinOrStock,
   fetchThirdPartyDealershipInventory,
@@ -2566,6 +2571,81 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         return sendJson(res, Number(err.statusCode) || 502, {
           error: err.message || 'Unable to stream Window Sticker PDF.',
+        });
+      }
+    }
+
+    // Auto iPacket (dpapp.autoipacket.com) + Gemini AutoCheck History Report endpoints (by VIN or Stock #)
+    if (pathname === '/api/autocheck/recent' && req.method === 'GET') {
+      const creds = getStickerPullCredentials();
+      const recent = listRecentAutoCheckReports();
+      return sendJson(res, 200, {
+        ok: true,
+        portalUrl: 'https://dpapp.autoipacket.com',
+        accountEmail: creds.username,
+        recent,
+      });
+    }
+
+    if (
+      pathname === '/api/autocheck/pull' &&
+      (req.method === 'POST' || req.method === 'GET')
+    ) {
+      const body = req.method === 'POST' ? await readJsonBody(req) : {};
+      const query = String(
+        body.query ||
+          body.vin ||
+          body.stockNumber ||
+          parsedUrl.searchParams.get('query') ||
+          parsedUrl.searchParams.get('vin') ||
+          parsedUrl.searchParams.get('stock') ||
+          ''
+      ).trim();
+      try {
+        const result = await pullAutoCheckByVinOrStock(query);
+        const recent = listRecentAutoCheckReports();
+        return sendJson(res, 200, {
+          ok: true,
+          result,
+          recent,
+        });
+      } catch (err) {
+        const code = Number(err.statusCode) || 500;
+        return sendJson(res, code, {
+          error: err.message || 'Unable to retrieve AutoCheck History Report from Auto iPacket.',
+        });
+      }
+    }
+
+    const autoCheckReportRoute = pathname.match(/^\/api\/autocheck\/report\/([^/]+)$/);
+    if (autoCheckReportRoute && (req.method === 'GET' || req.method === 'HEAD')) {
+      const key = decodeURIComponent(autoCheckReportRoute[1]);
+      try {
+        let entry = getCachedAutoCheckReportForKey(key);
+        if (!entry) {
+          const pulled = await pullAutoCheckByVinOrStock(key);
+          entry = {
+            html: pulled.reportHtml,
+            fileName: pulled.fileName || `AutoCheck-${key}.html`,
+          };
+        }
+        if (!entry || !entry.html) {
+          return sendJson(res, 404, { error: 'AutoCheck History Report not found.' });
+        }
+        const buf = Buffer.from(entry.html, 'utf8');
+        const forceDownload = parsedUrl.searchParams.get('download') === '1';
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Disposition': `${forceDownload ? 'attachment' : 'inline'}; filename="${entry.fileName}"`,
+          'Content-Length': buf.length,
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'private, max-age=1800',
+        });
+        if (req.method === 'HEAD') return res.end();
+        return res.end(buf);
+      } catch (err) {
+        return sendJson(res, Number(err.statusCode) || 502, {
+          error: err.message || 'Unable to stream AutoCheck History Report.',
         });
       }
     }

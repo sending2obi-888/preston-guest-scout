@@ -1607,5 +1607,83 @@ class ApiService {
         : data;
     return InventoryLookupResult.fromJson(payload);
   }
+
+  static Future<
+      ({
+        String portalUrl,
+        String accountEmail,
+        List<RecentAutoCheckEntry> recent,
+      })> fetchRecentAutoCheckReports() async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.getRecentAutoCheckReports();
+    }
+    final res = await http.get(
+      Uri.parse('$baseUrl/api/autocheck/recent'),
+      headers: _headers(),
+    );
+    if (res.statusCode != 200) {
+      return (
+        portalUrl: 'https://dpapp.autoipacket.com',
+        accountEmail: 'oonyeador@prestonmotor.com',
+        recent: const <RecentAutoCheckEntry>[],
+      );
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final recent = (data['recent'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => RecentAutoCheckEntry.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList();
+    return (
+      portalUrl: data['portalUrl']?.toString() ?? 'https://dpapp.autoipacket.com',
+      accountEmail:
+          data['accountEmail']?.toString() ?? 'oonyeador@prestonmotor.com',
+      recent: recent,
+    );
+  }
+
+  static Future<
+      ({
+        AutoCheckReportResult result,
+        List<RecentAutoCheckEntry> recent,
+      })> pullAutoCheckReport(String query) async {
+    if (kIsWeb) await ensureWebBackendChecked();
+    if (_useLocalOnDeviceEngine) {
+      return LocalScoutEngine.pullAutoCheckReport(query);
+    }
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/autocheck/pull'),
+      headers: _headers(jsonBody: true),
+      body: jsonEncode(<String, dynamic>{'query': query.trim()}),
+    );
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (res.statusCode != 200) {
+      throw Exception(
+        data['error']?.toString() ??
+            'Unable to retrieve AutoCheck History Report from Auto iPacket (${res.statusCode})',
+      );
+    }
+    final rawResult =
+        Map<String, dynamic>.from(data['result'] as Map? ?? const {});
+    final inlineRel = rawResult['inlineServerReportUrl']?.toString() ?? '';
+    if (inlineRel.startsWith('/') && baseUrl.isNotEmpty) {
+      rawResult['inlineServerReportUrl'] = '$baseUrl$inlineRel';
+    }
+    final result = AutoCheckReportResult.fromJson(rawResult);
+    final recent = (data['recent'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => RecentAutoCheckEntry.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList();
+    return (result: result, recent: recent);
+  }
 }
+
 

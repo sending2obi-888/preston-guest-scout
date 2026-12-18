@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import '../models/models.dart';
+import 'autocheck_service.dart';
 import 'calendar_service.dart';
 import 'document_equivalent_service.dart';
 import 'document_picker_service.dart';
@@ -45,6 +46,7 @@ class LocalScoutEngine {
   static List<Map<String, dynamic>> _backups = [];
   static List<Map<String, dynamic>> _recallChecks = [];
   static List<Map<String, dynamic>> _recentWindowStickers = [];
+  static List<Map<String, dynamic>> _recentAutoCheckReports = [];
   static Map<String, String> _recallStatusOverrides = {};
   static Map<String, Map<String, dynamic>> _recallResultsByVin = {};
   static Map<String, String> _deletedGuestIds = {};
@@ -160,6 +162,12 @@ class LocalScoutEngine {
             .toList();
         _recentWindowStickers =
             (decoded['recentWindowStickers'] as List<dynamic>? ?? [])
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .take(15)
+                .toList();
+        _recentAutoCheckReports =
+            (decoded['recentAutoCheckReports'] as List<dynamic>? ?? [])
                 .whereType<Map>()
                 .map((e) => Map<String, dynamic>.from(e))
                 .take(15)
@@ -540,6 +548,7 @@ class LocalScoutEngine {
         'backups': _backups,
         'recallChecks': _recallChecks,
         'recentWindowStickers': _recentWindowStickers,
+        'recentAutoCheckReports': _recentAutoCheckReports,
         'recallStatusOverrides': _recallStatusOverrides,
         'recallResultsByVin': _recallResultsByVin,
         'deletedGuestIds': _deletedGuestIds,
@@ -7413,6 +7422,99 @@ class LocalScoutEngine {
     return (result: result, recent: recentList);
   }
 
+  static Future<
+      ({
+        String portalUrl,
+        String accountEmail,
+        List<RecentAutoCheckEntry> recent,
+      })> getRecentAutoCheckReports() async {
+    await ensureInitialized();
+    final creds = _resolveStickerPullCreds();
+    final mocked = await AutoCheckService.fetchRemoteOrMockedRecent();
+    if (mocked.isNotEmpty) {
+      return (
+        portalUrl: AutoCheckService.ipacketPortalUrl,
+        accountEmail: creds.username,
+        recent: mocked,
+      );
+    }
+    final recent = _recentAutoCheckReports
+        .map(RecentAutoCheckEntry.fromJson)
+        .take(15)
+        .toList();
+    return (
+      portalUrl: AutoCheckService.ipacketPortalUrl,
+      accountEmail: creds.username,
+      recent: recent,
+    );
+  }
+
+  static Future<
+      ({
+        AutoCheckReportResult result,
+        List<RecentAutoCheckEntry> recent,
+      })> pullAutoCheckReport(String rawQuery) async {
+    await ensureInitialized();
+    final creds = _resolveStickerPullCreds();
+    final apiKey = (_settings['geminiApiKey']?.toString() ?? '').trim();
+    final model =
+        (_settings['geminiModel']?.toString() ?? 'gemini-2.5-flash').trim();
+
+    final result = await AutoCheckService.pullAutoCheckReport(
+      rawQuery: rawQuery,
+      username: creds.username,
+      password: creds.password,
+      geminiApiKey: apiKey,
+      geminiModel: model.isNotEmpty ? model : 'gemini-2.5-flash',
+      stockToVinResolver: (q) async {
+        final lookup = await lookupInventoryByVinOrStock(query: q);
+        if (lookup.vehicles.isEmpty) return null;
+        final v = lookup.vehicles.first;
+        return (vin: v.vin, stockNumber: v.stockNumber);
+      },
+    );
+
+    final newEntry = RecentAutoCheckEntry(
+      vin: result.vin,
+      stockNumber: result.stockNumber,
+      queryUsed: result.queryUsed,
+      year: result.year,
+      make: result.make,
+      model: result.model,
+      trim: result.trim,
+      vehicleTitle: result.displayTitle,
+      storeName: result.storeName,
+      autoCheckScore: result.autoCheckScore,
+      ownerCount: result.ownerCount,
+      accidentStatus: result.accidentDamageStatus,
+      pulledAt: result.pulledAt,
+      reportUrl: result.reportUrl,
+    );
+
+    _recentAutoCheckReports.removeWhere((e) {
+      final eVin = (e['vin']?.toString() ?? '').trim().toUpperCase();
+      final eStock = (e['stockNumber']?.toString() ?? '').trim().toUpperCase();
+      if (result.vin.isNotEmpty && eVin == result.vin.toUpperCase()) {
+        return true;
+      }
+      if (result.stockNumber.isNotEmpty &&
+          eStock == result.stockNumber.toUpperCase()) {
+        return true;
+      }
+      return false;
+    });
+    _recentAutoCheckReports.insert(0, newEntry.toJson());
+    if (_recentAutoCheckReports.length > 15) {
+      _recentAutoCheckReports = _recentAutoCheckReports.take(15).toList();
+    }
+    await _persist();
+
+    final recentList = _recentAutoCheckReports
+        .map(RecentAutoCheckEntry.fromJson)
+        .toList();
+    return (result: result, recent: recentList);
+  }
+
   static Future<({String portalUrl, String username})>
       saveStickerPullCredentials({
     required String username,
@@ -7986,6 +8088,7 @@ class LocalScoutEngine {
     _backups = [];
     _recallChecks = [];
     _recentWindowStickers = [];
+    _recentAutoCheckReports = [];
     _recallStatusOverrides = {};
     _recallResultsByVin = {};
     _deletedGuestIds = {};
@@ -7997,6 +8100,7 @@ class LocalScoutEngine {
     _settings['calendarPermissionGranted'] = false;
     _settings['calendarPromptDismissed'] = false;
     WindowStickerService.resetMocksAndCacheForTest();
+    AutoCheckService.resetMocksAndCacheForTest();
     ThirdPartyDealerService.resetMocksForTest();
     NhtsaRecallService.resetMocksForTest();
     ReadOnlyShareService.resetForTest();

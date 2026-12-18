@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'models/models.dart';
+import 'screens/autocheck_screen.dart';
 import 'screens/guest_list_screen.dart';
 import 'screens/guest_matches_screen.dart';
 import 'screens/home_intake_screen.dart';
@@ -781,6 +782,10 @@ class _MainShellScreenState extends State<MainShellScreen>
         onDataChanged: _refreshAll,
         onOpenGuestMatches: _openGuestMatches,
       ),
+      AutoCheckScreen(
+        status: _status,
+        onOpenSettings: _openSettingsDialog,
+      ),
     ];
 
     final mainContent = wideChromebook
@@ -829,6 +834,11 @@ class _MainShellScreenState extends State<MainShellScreen>
                     icon: Icon(Icons.manage_search_outlined),
                     selectedIcon: Icon(Icons.manage_search_rounded),
                     label: Text('Inventory Search'),
+                  ),
+                  const NavigationRailDestination(
+                    icon: Icon(Icons.history_edu_outlined),
+                    selectedIcon: Icon(Icons.history_edu_rounded),
+                    label: Text('AutoCheck Report'),
                   ),
                 ],
               ),
@@ -1139,6 +1149,11 @@ class _MainShellScreenState extends State<MainShellScreen>
                   icon: Icon(Icons.manage_search_outlined),
                   selectedIcon: Icon(Icons.manage_search_rounded),
                   label: 'Inventory Search',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.history_edu_outlined),
+                  selectedIcon: Icon(Icons.history_edu_rounded),
+                  label: 'AutoCheck',
                 ),
               ],
             ),

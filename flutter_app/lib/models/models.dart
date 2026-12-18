@@ -3273,7 +3273,7 @@ class InventoryLookupResult {
     );
   }
 
-  Map<String, dynamic> toJson() => {
+      Map<String, dynamic> toJson() => {
         'query': query,
         'queryType': queryType,
         'naturalLanguageQuery': naturalLanguageQuery,
@@ -3287,6 +3287,419 @@ class InventoryLookupResult {
         'summary': summary,
       };
 }
+
+class AutoCheckGlanceItem {
+  final String category;
+  final String status;
+  final String detail;
+  final bool passed;
+
+  const AutoCheckGlanceItem({
+    required this.category,
+    required this.status,
+    this.detail = '',
+    this.passed = true,
+  });
+
+  factory AutoCheckGlanceItem.fromJson(Map<String, dynamic> json) {
+    return AutoCheckGlanceItem(
+      category: json['category']?.toString() ?? '',
+      status: json['status']?.toString() ?? '',
+      detail: json['detail']?.toString() ?? '',
+      passed: json['passed'] != false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'category': category,
+        'status': status,
+        'detail': detail,
+        'passed': passed,
+      };
+}
+
+class AutoCheckHistoryEvent {
+  final String eventDate;
+  final String location;
+  final String odometer;
+  final String dataSource;
+  final String details;
+
+  const AutoCheckHistoryEvent({
+    this.eventDate = '',
+    this.location = '',
+    this.odometer = '',
+    this.dataSource = '',
+    this.details = '',
+  });
+
+  factory AutoCheckHistoryEvent.fromJson(Map<String, dynamic> json) {
+    return AutoCheckHistoryEvent(
+      eventDate: json['eventDate']?.toString() ?? '',
+      location: json['location']?.toString() ?? '',
+      odometer: json['odometer']?.toString() ?? '',
+      dataSource: json['dataSource']?.toString() ?? '',
+      details: json['details']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'eventDate': eventDate,
+        'location': location,
+        'odometer': odometer,
+        'dataSource': dataSource,
+        'details': details,
+      };
+}
+
+class RecentAutoCheckEntry {
+  final String vin;
+  final String stockNumber;
+  final String queryUsed;
+  final int? year;
+  final String make;
+  final String model;
+  final String trim;
+  final String vehicleTitle;
+  final String storeName;
+  final int? autoCheckScore;
+  final int? ownerCount;
+  final String accidentStatus;
+  final String pulledAt;
+  final String reportUrl;
+
+  const RecentAutoCheckEntry({
+    required this.vin,
+    this.stockNumber = '',
+    this.queryUsed = '',
+    this.year,
+    this.make = '',
+    this.model = '',
+    this.trim = '',
+    this.vehicleTitle = '',
+    this.storeName = '',
+    this.autoCheckScore,
+    this.ownerCount,
+    this.accidentStatus = '',
+    this.pulledAt = '',
+    this.reportUrl = '',
+  });
+
+  String get displayTitle {
+    if (vehicleTitle.trim().isNotEmpty) return vehicleTitle.trim();
+    final parts = [
+      if (year != null) '$year',
+      if (make.trim().isNotEmpty) make.trim(),
+      if (model.trim().isNotEmpty) model.trim(),
+      if (trim.trim().isNotEmpty) trim.trim(),
+    ];
+    if (parts.isNotEmpty) return parts.join(' ');
+    return stockNumber.trim().isNotEmpty ? 'Stock #$stockNumber' : 'VIN $vin';
+  }
+
+  factory RecentAutoCheckEntry.fromJson(Map<String, dynamic> json) {
+    return RecentAutoCheckEntry(
+      vin: (json['vin']?.toString() ?? '').toUpperCase().trim(),
+      stockNumber: (json['stockNumber']?.toString() ?? '').trim(),
+      queryUsed: (json['queryUsed']?.toString() ?? '').trim(),
+      year: (json['year'] as num?)?.toInt(),
+      make: json['make']?.toString() ?? '',
+      model: json['model']?.toString() ?? '',
+      trim: json['trim']?.toString() ?? '',
+      vehicleTitle: json['vehicleTitle']?.toString() ?? '',
+      storeName: json['storeName']?.toString() ?? '',
+      autoCheckScore: (json['autoCheckScore'] as num?)?.toInt(),
+      ownerCount: (json['ownerCount'] as num?)?.toInt(),
+      accidentStatus: json['accidentStatus']?.toString() ?? '',
+      pulledAt: json['pulledAt']?.toString() ?? '',
+      reportUrl: json['reportUrl']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'vin': vin,
+        'stockNumber': stockNumber,
+        'queryUsed': queryUsed,
+        'year': year,
+        'make': make,
+        'model': model,
+        'trim': trim,
+        'vehicleTitle': vehicleTitle,
+        'storeName': storeName,
+        'autoCheckScore': autoCheckScore,
+        'ownerCount': ownerCount,
+        'accidentStatus': accidentStatus,
+        'pulledAt': pulledAt,
+        'reportUrl': reportUrl,
+      };
+}
+
+class AutoCheckReportResult {
+  final String vin;
+  final String stockNumber;
+  final String queryUsed;
+  final String queryType;
+  final int? vehicleId;
+  final String portalUrl;
+  final String accountEmail;
+  final String pulledAt;
+  final String reportRunAt;
+  final int? year;
+  final String make;
+  final String model;
+  final String trim;
+  final String vehicleTitle;
+  final String storeName;
+  final String condition;
+  final double? price;
+  final int? mileage;
+  final String exteriorColor;
+  final String interiorColor;
+  final String engine;
+  final String transmission;
+  final String drivetrain;
+  final String vehicleClass;
+  final String countryOfAssembly;
+  final String estimatedInService;
+  final String lastReportedOdometer;
+  final String vehicleUsage;
+  final int? autoCheckScore;
+  final int? similarScoreMin;
+  final int? similarScoreMax;
+  final int? fiveYearOutlookPercent;
+  final bool buybackProtectionEligible;
+  final int? ownerCount;
+  final String titleBrandStatus;
+  final String accidentDamageStatus;
+  final String openRecallStatus;
+  final String odometerStatus;
+  final String serviceRecordsSummary;
+  final List<AutoCheckGlanceItem> atAGlanceChecks;
+  final List<AutoCheckHistoryEvent> historyEvents;
+  final String salesSummary;
+  final String reportUrl;
+  final String msrpPdfUrl;
+  final String inlineServerReportUrl;
+  final String fileName;
+  final String reportHtml;
+  final String pdfBase64;
+  final int reportSizeBytes;
+  final bool geminiAnalyzed;
+  final bool geminiToolInvoked;
+
+  const AutoCheckReportResult({
+    required this.vin,
+    this.stockNumber = '',
+    this.queryUsed = '',
+    this.queryType = 'vin',
+    this.vehicleId,
+    this.portalUrl = 'https://dpapp.autoipacket.com',
+    this.accountEmail = 'oonyeador@prestonmotor.com',
+    this.pulledAt = '',
+    this.reportRunAt = '',
+    this.year,
+    this.make = '',
+    this.model = '',
+    this.trim = '',
+    this.vehicleTitle = '',
+    this.storeName = '',
+    this.condition = '',
+    this.price,
+    this.mileage,
+    this.exteriorColor = '',
+    this.interiorColor = '',
+    this.engine = '',
+    this.transmission = '',
+    this.drivetrain = '',
+    this.vehicleClass = '',
+    this.countryOfAssembly = '',
+    this.estimatedInService = '',
+    this.lastReportedOdometer = '',
+    this.vehicleUsage = '',
+    this.autoCheckScore,
+    this.similarScoreMin,
+    this.similarScoreMax,
+    this.fiveYearOutlookPercent,
+    this.buybackProtectionEligible = false,
+    this.ownerCount,
+    this.titleBrandStatus = 'Clean',
+    this.accidentDamageStatus = 'No Accidents or Damage Reported',
+    this.openRecallStatus = 'No Open Recalls',
+    this.odometerStatus = 'No Issue',
+    this.serviceRecordsSummary = '',
+    this.atAGlanceChecks = const [],
+    this.historyEvents = const [],
+    this.salesSummary = '',
+    this.reportUrl = '',
+    this.msrpPdfUrl = '',
+    this.inlineServerReportUrl = '',
+    this.fileName = '',
+    this.reportHtml = '',
+    this.pdfBase64 = '',
+    this.reportSizeBytes = 0,
+    this.geminiAnalyzed = false,
+    this.geminiToolInvoked = false,
+  });
+
+  String get displayTitle {
+    if (vehicleTitle.trim().isNotEmpty) return vehicleTitle.trim();
+    final parts = [
+      if (year != null) '$year',
+      if (make.trim().isNotEmpty) make.trim(),
+      if (model.trim().isNotEmpty) model.trim(),
+      if (trim.trim().isNotEmpty) trim.trim(),
+    ];
+    if (parts.isNotEmpty) return parts.join(' ');
+    return stockNumber.trim().isNotEmpty ? 'Stock #$stockNumber' : 'VIN $vin';
+  }
+
+  bool get hasCleanAccidentHistory {
+    final lower = accidentDamageStatus.toLowerCase();
+    return lower.contains('no accident') ||
+        lower.contains('no issue') ||
+        lower.contains('no damage') ||
+        lower.contains('clean');
+  }
+
+  bool get hasCleanTitle {
+    final lower = titleBrandStatus.toLowerCase();
+    return lower.contains('clean') ||
+        lower.contains('no issue') ||
+        lower.contains('no problem') ||
+        lower.contains('no brand');
+  }
+
+  factory AutoCheckReportResult.fromJson(Map<String, dynamic> json) {
+    return AutoCheckReportResult(
+      vin: (json['vin']?.toString() ?? '').toUpperCase().trim(),
+      stockNumber: (json['stockNumber']?.toString() ?? '').trim(),
+      queryUsed: (json['queryUsed']?.toString() ?? '').trim(),
+      queryType: json['queryType']?.toString() ?? 'vin',
+      vehicleId: (json['vehicleId'] as num?)?.toInt(),
+      portalUrl:
+          json['portalUrl']?.toString() ?? 'https://dpapp.autoipacket.com',
+      accountEmail:
+          json['accountEmail']?.toString() ?? 'oonyeador@prestonmotor.com',
+      pulledAt: json['pulledAt']?.toString() ?? '',
+      reportRunAt: json['reportRunAt']?.toString() ?? '',
+      year: (json['year'] as num?)?.toInt(),
+      make: json['make']?.toString() ?? '',
+      model: json['model']?.toString() ?? '',
+      trim: json['trim']?.toString() ?? '',
+      vehicleTitle: json['vehicleTitle']?.toString() ?? '',
+      storeName: json['storeName']?.toString() ?? '',
+      condition: json['condition']?.toString() ?? '',
+      price: (json['price'] as num?)?.toDouble(),
+      mileage: (json['mileage'] as num?)?.toInt(),
+      exteriorColor: json['exteriorColor']?.toString() ?? '',
+      interiorColor: json['interiorColor']?.toString() ?? '',
+      engine: json['engine']?.toString() ?? '',
+      transmission: json['transmission']?.toString() ?? '',
+      drivetrain: json['drivetrain']?.toString() ?? '',
+      vehicleClass: json['vehicleClass']?.toString() ?? '',
+      countryOfAssembly: json['countryOfAssembly']?.toString() ?? '',
+      estimatedInService: json['estimatedInService']?.toString() ?? '',
+      lastReportedOdometer: json['lastReportedOdometer']?.toString() ?? '',
+      vehicleUsage: json['vehicleUsage']?.toString() ?? '',
+      autoCheckScore: (json['autoCheckScore'] as num?)?.toInt(),
+      similarScoreMin: (json['similarScoreMin'] as num?)?.toInt(),
+      similarScoreMax: (json['similarScoreMax'] as num?)?.toInt(),
+      fiveYearOutlookPercent:
+          (json['fiveYearOutlookPercent'] as num?)?.toInt(),
+      buybackProtectionEligible: json['buybackProtectionEligible'] == true,
+      ownerCount: (json['ownerCount'] as num?)?.toInt(),
+      titleBrandStatus: json['titleBrandStatus']?.toString() ?? 'Clean',
+      accidentDamageStatus: json['accidentDamageStatus']?.toString() ??
+          'No Accidents or Damage Reported',
+      openRecallStatus:
+          json['openRecallStatus']?.toString() ?? 'No Open Recalls',
+      odometerStatus: json['odometerStatus']?.toString() ?? 'No Issue',
+      serviceRecordsSummary: json['serviceRecordsSummary']?.toString() ?? '',
+      atAGlanceChecks:
+          (json['atAGlanceChecks'] as List<dynamic>? ?? const [])
+              .whereType<Map>()
+              .map(
+                (e) => AutoCheckGlanceItem.fromJson(
+                  Map<String, dynamic>.from(e),
+                ),
+              )
+              .toList(),
+      historyEvents: (json['historyEvents'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => AutoCheckHistoryEvent.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(),
+      salesSummary: json['salesSummary']?.toString() ?? '',
+      reportUrl: json['reportUrl']?.toString() ?? '',
+      msrpPdfUrl: json['msrpPdfUrl']?.toString() ?? '',
+      inlineServerReportUrl: json['inlineServerReportUrl']?.toString() ?? '',
+      fileName: json['fileName']?.toString() ?? '',
+      reportHtml: json['reportHtml']?.toString() ?? '',
+      pdfBase64: json['pdfBase64']?.toString() ?? '',
+      reportSizeBytes: (json['reportSizeBytes'] as num?)?.toInt() ?? 0,
+      geminiAnalyzed: json['geminiAnalyzed'] == true,
+      geminiToolInvoked: json['geminiToolInvoked'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'vin': vin,
+        'stockNumber': stockNumber,
+        'queryUsed': queryUsed,
+        'queryType': queryType,
+        'vehicleId': vehicleId,
+        'portalUrl': portalUrl,
+        'accountEmail': accountEmail,
+        'pulledAt': pulledAt,
+        'reportRunAt': reportRunAt,
+        'year': year,
+        'make': make,
+        'model': model,
+        'trim': trim,
+        'vehicleTitle': vehicleTitle,
+        'storeName': storeName,
+        'condition': condition,
+        'price': price,
+        'mileage': mileage,
+        'exteriorColor': exteriorColor,
+        'interiorColor': interiorColor,
+        'engine': engine,
+        'transmission': transmission,
+        'drivetrain': drivetrain,
+        'vehicleClass': vehicleClass,
+        'countryOfAssembly': countryOfAssembly,
+        'estimatedInService': estimatedInService,
+        'lastReportedOdometer': lastReportedOdometer,
+        'vehicleUsage': vehicleUsage,
+        'autoCheckScore': autoCheckScore,
+        'similarScoreMin': similarScoreMin,
+        'similarScoreMax': similarScoreMax,
+        'fiveYearOutlookPercent': fiveYearOutlookPercent,
+        'buybackProtectionEligible': buybackProtectionEligible,
+        'ownerCount': ownerCount,
+        'titleBrandStatus': titleBrandStatus,
+        'accidentDamageStatus': accidentDamageStatus,
+        'openRecallStatus': openRecallStatus,
+        'odometerStatus': odometerStatus,
+        'serviceRecordsSummary': serviceRecordsSummary,
+        'atAGlanceChecks': atAGlanceChecks.map((e) => e.toJson()).toList(),
+        'historyEvents': historyEvents.map((e) => e.toJson()).toList(),
+        'salesSummary': salesSummary,
+        'reportUrl': reportUrl,
+        'msrpPdfUrl': msrpPdfUrl,
+        'inlineServerReportUrl': inlineServerReportUrl,
+        'fileName': fileName,
+        'reportHtml': reportHtml,
+        'pdfBase64': pdfBase64,
+        'reportSizeBytes': reportSizeBytes,
+        'geminiAnalyzed': geminiAnalyzed,
+        'geminiToolInvoked': geminiToolInvoked,
+      };
+}
+
 
 
 

@@ -10,6 +10,7 @@ import '../services/api_service.dart';
 import '../services/window_sticker_service.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/window_sticker_web_embed.dart';
+import 'autocheck_screen.dart';
 import 'vin_recall_screen.dart';
 
 class _UppercaseStickerVinFormatter extends TextInputFormatter {
@@ -244,6 +245,22 @@ class _WindowStickerScreenState extends State<WindowStickerScreen> {
             onOpenSettings: widget.onOpenSettings,
             initialVin: vin,
             autoCheckOnInit: true,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openAutoCheckReport(String vin) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: Text('AutoCheck Report • $vin')),
+          body: AutoCheckScreen(
+            status: widget.status,
+            onOpenSettings: widget.onOpenSettings,
+            initialQuery: vin,
+            autoPullOnInit: true,
           ),
         ),
       ),
@@ -953,6 +970,12 @@ class _WindowStickerScreenState extends State<WindowStickerScreen> {
                     icon: const Icon(Icons.web_asset_outlined, size: 18),
                     label: const Text('Interactive Sticker Viewer'),
                   ),
+                OutlinedButton.icon(
+                  key: const ValueKey('sticker_autocheck_report_button'),
+                  onPressed: () => _openAutoCheckReport(res.vin),
+                  icon: const Icon(Icons.history_edu_outlined, size: 18),
+                  label: const Text('AutoCheck Report'),
+                ),
                 OutlinedButton.icon(
                   key: const ValueKey('sticker_check_recalls_button'),
                   onPressed: () => _openNhtsaRecallCheck(res.vin),

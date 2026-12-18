@@ -1124,6 +1124,227 @@ class MainActivity : FlutterActivity() {
                         }
                     }.start()
                 }
+                "convertHtmlToPdf" -> {
+                    val html = call.argument<String>("html") ?: ""
+                    if (html.isBlank()) {
+                        result.success(ByteArray(0))
+                        return@setMethodCallHandler
+                    }
+                    runOnUiThread {
+                        var completed = false
+                        var activeWebView: android.webkit.WebView? = null
+                        fun finishOnce(bytes: ByteArray) {
+                            if (completed) return
+                            completed = true
+                            try {
+                                activeWebView?.stopLoading()
+                                activeWebView?.destroy()
+                            } catch (_: Exception) {}
+                            activeWebView = null
+                            result.success(bytes)
+                        }
+                        try {
+                            try {
+                                android.webkit.WebView.enableSlowWholeDocumentDraw()
+                            } catch (_: Exception) {}
+                            val webView = android.webkit.WebView(this@MainActivity)
+                            activeWebView = webView
+                            webView.settings.javaScriptEnabled = false
+                            webView.settings.loadsImagesAutomatically = true
+                            webView.settings.domStorageEnabled = false
+                            webView.settings.useWideViewPort = true
+                            webView.settings.loadWithOverviewMode = true
+
+                            val pageWidth = 1080
+                            val pageHeight = 1480
+                            webView.measure(
+                                android.view.View.MeasureSpec.makeMeasureSpec(
+                                    pageWidth,
+                                    android.view.View.MeasureSpec.EXACTLY
+                                ),
+                                android.view.View.MeasureSpec.makeMeasureSpec(
+                                    pageHeight,
+                                    android.view.View.MeasureSpec.EXACTLY
+                                )
+                            )
+                            webView.layout(0, 0, pageWidth, pageHeight)
+
+                            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                            val timeoutRunnable = Runnable {
+                                finishOnce(ByteArray(0))
+                            }
+                            handler.postDelayed(timeoutRunnable, 12000L)
+
+                            webView.webViewClient = object : android.webkit.WebViewClient() {
+                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                    handler.postDelayed({
+                                        if (completed) return@postDelayed
+                                        handler.removeCallbacks(timeoutRunnable)
+                                        try {
+                                            val scale = if (webView.scale > 0f) webView.scale else resources.displayMetrics.density
+                                            val rawHeight = (webView.contentHeight * scale).toInt()
+                                            val maxDocHeight = pageHeight * 12
+                                            val totalHeight = rawHeight.coerceIn(pageHeight, maxDocHeight)
+                                            webView.measure(
+                                                android.view.View.MeasureSpec.makeMeasureSpec(
+                                                    pageWidth,
+                                                    android.view.View.MeasureSpec.EXACTLY
+                                                ),
+                                                android.view.View.MeasureSpec.makeMeasureSpec(
+                                                    totalHeight,
+                                                    android.view.View.MeasureSpec.EXACTLY
+                                                )
+                                            )
+                                            webView.layout(0, 0, pageWidth, totalHeight)
+
+                                            val pageCount = ((totalHeight + pageHeight - 1) / pageHeight).coerceIn(1, 12)
+                                            val pdfDoc = android.graphics.pdf.PdfDocument()
+                                            try {
+                                                for (idx in 0 until pageCount) {
+                                                    val info = android.graphics.pdf.PdfDocument.PageInfo.Builder(
+                                                        pageWidth,
+                                                        pageHeight,
+                                                        idx + 1
+                                                    ).create()
+                                                    val page = pdfDoc.startPage(info)
+                                                    page.canvas.drawColor(android.graphics.Color.WHITE)
+                                                    page.canvas.save()
+                                                    page.canvas.translate(0f, -(idx * pageHeight).toFloat())
+                                                    webView.draw(page.canvas)
+                                                    page.canvas.restore()
+                                                    pdfDoc.finishPage(page)
+                                                }
+                                                val out = ByteArrayOutputStream()
+                                                pdfDoc.writeTo(out)
+                                                finishOnce(out.toByteArray())
+                                            } finally {
+                                                try { pdfDoc.close() } catch (_: Exception) {}
+                                            }
+                                        } catch (_: Exception) {
+                                            finishOnce(ByteArray(0))
+                                        }
+                                    }, 380L)
+                                }
+                            }
+                            webView.loadDataWithBaseURL(
+                                "https://www.autocheck.com/",
+                                html,
+                                "text/html",
+                                "UTF-8",
+                                null
+                            )
+                        } catch (_: Exception) {
+                            finishOnce(ByteArray(0))
+                        }
+                    }
+                }
+                "saveFileToDownloads" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val rawName = (call.argument<String>("fileName") ?: "AutoCheck-Report.pdf").trim()
+                    val mimeType = (call.argument<String>("mimeType") ?: "application/pdf").trim()
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.success(mapOf("ok" to false, "displayPath" to "", "uri" to ""))
+                        return@setMethodCallHandler
+                    }
+                    val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "AutoCheck-Report.pdf" }
+                    Thread {
+                        try {
+                            var savedUriStr = ""
+                            val displayPath = "Downloads/$safeName"
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val values = ContentValues().apply {
+                                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                                    put(
+                                        android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                                        android.os.Environment.DIRECTORY_DOWNLOADS
+                                    )
+                                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                                }
+                                val itemUri = contentResolver.insert(
+                                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                                    values
+                                )
+                                if (itemUri != null) {
+                                    contentResolver.openOutputStream(itemUri)?.use { os ->
+                                        os.write(bytes)
+                                        os.flush()
+                                    }
+                                    val doneValues = ContentValues().apply {
+                                        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                                    }
+                                    contentResolver.update(itemUri, doneValues, null, null)
+                                    savedUriStr = itemUri.toString()
+                                }
+                            } else {
+                                val dir = android.os.Environment.getExternalStoragePublicDirectory(
+                                    android.os.Environment.DIRECTORY_DOWNLOADS
+                                )
+                                if (!dir.exists()) dir.mkdirs()
+                                val outFile = File(dir, safeName)
+                                outFile.writeBytes(bytes)
+                                savedUriStr = Uri.fromFile(outFile).toString()
+                            }
+                            val ok = savedUriStr.isNotEmpty()
+                            runOnUiThread {
+                                result.success(
+                                    mapOf(
+                                        "ok" to ok,
+                                        "displayPath" to if (ok) displayPath else "",
+                                        "uri" to savedUriStr
+                                    )
+                                )
+                            }
+                        } catch (_: Exception) {
+                            runOnUiThread {
+                                result.success(mapOf("ok" to false, "displayPath" to "", "uri" to ""))
+                            }
+                        }
+                    }.start()
+                }
+                "printHtmlReport" -> {
+                    val html = call.argument<String>("html") ?: ""
+                    val jobName = (call.argument<String>("jobName") ?: "AutoCheck History Report").trim()
+                    if (html.isBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    runOnUiThread {
+                        try {
+                            val webView = android.webkit.WebView(this@MainActivity)
+                            webView.settings.javaScriptEnabled = false
+                            webView.settings.loadsImagesAutomatically = true
+                            webView.webViewClient = object : android.webkit.WebViewClient() {
+                                var printed = false
+                                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                    if (printed) return
+                                    printed = true
+                                    try {
+                                        val pm = getSystemService(Context.PRINT_SERVICE) as? android.print.PrintManager
+                                        if (pm != null) {
+                                            val adapter = webView.createPrintDocumentAdapter(jobName)
+                                            pm.print(
+                                                jobName,
+                                                adapter,
+                                                android.print.PrintAttributes.Builder().build()
+                                            )
+                                        }
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                            webView.loadDataWithBaseURL(
+                                "https://www.autocheck.com/",
+                                html,
+                                "text/html",
+                                "UTF-8",
+                                null
+                            )
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

@@ -115,10 +115,87 @@ bool triggerWebPdfDownloadImpl({
   required Uint8List pdfBytes,
   required String fileName,
 }) {
-  if (pdfBytes.isEmpty) return false;
+  return triggerWebFileDownloadImpl(
+    bytes: pdfBytes,
+    fileName: fileName,
+    mimeType: 'application/pdf',
+  );
+}
+
+@JS('window.open')
+external JSObject? _windowOpen(String url, String target);
+
+final Map<String, String> _htmlBlobUrlCache = <String, String>{};
+
+Widget buildWebAutoCheckEmbedImpl({
+  required String vin,
+  String htmlContent = '',
+  String inlineServerUrl = '',
+  String reportUrl = '',
+  double height = 740,
+}) {
+  String srcUrl = '';
+  if (htmlContent.trim().isNotEmpty) {
+    final cacheKey = '$vin:${htmlContent.length}:${htmlContent.hashCode}';
+    final cached = _htmlBlobUrlCache[cacheKey];
+    if (cached != null) {
+      srcUrl = cached;
+    } else {
+      final parts = <JSAny>[htmlContent.toJS].toJS;
+      final blob = _JsBlob(
+        parts,
+        _JsBlobOptions(type: 'text/html;charset=utf-8'),
+      );
+      final url = _createObjectUrl(blob);
+      _htmlBlobUrlCache[cacheKey] = url;
+      srcUrl = url;
+    }
+  } else if (inlineServerUrl.trim().isNotEmpty) {
+    srcUrl = inlineServerUrl.trim();
+  } else if (reportUrl.trim().isNotEmpty) {
+    srcUrl = reportUrl.trim();
+  }
+
+  if (srcUrl.isEmpty) {
+    return const SizedBox.shrink();
+  }
+
+  final viewType = 'autocheck-report-iframe-$vin-${srcUrl.hashCode.abs()}';
+  if (!_registeredViewTypes.contains(viewType)) {
+    _registeredViewTypes.add(viewType);
+    ui_web.platformViewRegistry.registerViewFactory(viewType, (int viewId) {
+      final iframe = _JsIframeElement._(_createElement('iframe'));
+      iframe.src = srcUrl;
+      iframe.title = 'AutoCheck History Report $vin';
+      iframe.allowFullscreen = true;
+      iframe.style.border = 'none';
+      iframe.style.width = '100%';
+      iframe.style.height = '100%';
+      iframe.style.borderRadius = '12px';
+      iframe.style.backgroundColor = '#ffffff';
+      return iframe;
+    });
+  }
+
+  return SizedBox(
+    height: height,
+    width: double.infinity,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: HtmlElementView(viewType: viewType),
+    ),
+  );
+}
+
+bool triggerWebFileDownloadImpl({
+  required Uint8List bytes,
+  required String fileName,
+  String mimeType = 'text/html;charset=utf-8',
+}) {
+  if (bytes.isEmpty) return false;
   try {
-    final parts = <JSAny>[pdfBytes.toJS].toJS;
-    final blob = _JsBlob(parts, _JsBlobOptions(type: 'application/pdf'));
+    final parts = <JSAny>[bytes.toJS].toJS;
+    final blob = _JsBlob(parts, _JsBlobOptions(type: mimeType));
     final url = _createObjectUrl(blob);
     final anchor = _JsAnchorElement._(_createElement('a'));
     anchor.href = url;
@@ -130,3 +207,33 @@ bool triggerWebPdfDownloadImpl({
     return false;
   }
 }
+
+bool triggerWebHtmlPrintImpl({
+  required String htmlContent,
+  required String title,
+}) {
+  if (htmlContent.trim().isEmpty) return false;
+  try {
+    const printScript =
+        '<script>window.addEventListener("load",function(){setTimeout(function(){try{window.focus();window.print();}catch(e){}},450);});</script>';
+    final printable = htmlContent.contains('</body>')
+        ? htmlContent.replaceFirst('</body>', '$printScript</body>')
+        : '$htmlContent$printScript';
+    final parts = <JSAny>[printable.toJS].toJS;
+    final blob = _JsBlob(
+      parts,
+      _JsBlobOptions(type: 'text/html;charset=utf-8'),
+    );
+    final url = _createObjectUrl(blob);
+    final opened = _windowOpen(url, '_blank');
+    if (opened != null) return true;
+    final anchor = _JsAnchorElement._(_createElement('a'));
+    anchor.href = url;
+    anchor.target = '_blank';
+    anchor.click();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+

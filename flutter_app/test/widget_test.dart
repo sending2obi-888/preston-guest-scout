@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:preston_guest_scout/config/oauth_defaults.dart';
 import 'package:preston_guest_scout/main.dart';
 import 'package:preston_guest_scout/models/models.dart';
+import 'package:preston_guest_scout/screens/autocheck_screen.dart';
 import 'package:preston_guest_scout/screens/guest_list_screen.dart';
 import 'package:preston_guest_scout/screens/guest_matches_screen.dart';
 import 'package:preston_guest_scout/screens/home_intake_screen.dart';
@@ -15,6 +16,7 @@ import 'package:preston_guest_scout/screens/read_only_shared_list_screen.dart';
 import 'package:preston_guest_scout/screens/vin_recall_screen.dart';
 import 'package:preston_guest_scout/screens/window_sticker_screen.dart';
 import 'package:preston_guest_scout/services/api_service.dart';
+import 'package:preston_guest_scout/services/autocheck_service.dart';
 import 'package:preston_guest_scout/services/biometric_auth_service.dart';
 import 'package:preston_guest_scout/services/calendar_service.dart';
 import 'package:preston_guest_scout/services/document_equivalent_service.dart';
@@ -11006,5 +11008,324 @@ void main() {
     LocalScoutEngine.resetForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
+  });
+
+  test(
+      'AutoCheckService validates VINs and Dealership Stock Numbers, sanitizes standalone HTML, and parses Experian AutoCheck scores, owners, checks, and history events',
+      () {
+    // 1. 17-character VIN validation & embedded VIN extraction
+    final vinCheck =
+        AutoCheckService.validateAndNormalizeInput('1FTER4LR0SLE06844');
+    expect(vinCheck.valid, isTrue);
+    expect(vinCheck.cleanQuery, '1FTER4LR0SLE06844');
+    expect(vinCheck.queryType, 'vin');
+
+    final embeddedCheck = AutoCheckService.validateAndNormalizeInput(
+      'https://www.prestonmotor.com/used-Lewes-2025-Ford-Ranger-1FTER4LR0SLE06844',
+    );
+    expect(embeddedCheck.valid, isTrue);
+    expect(embeddedCheck.cleanQuery, '1FTER4LR0SLE06844');
+    expect(embeddedCheck.queryType, 'vin');
+
+    // Rejects invalid 17-character VINs containing I, O, or Q
+    final invalidVin =
+        AutoCheckService.validateAndNormalizeInput('1FTER4LR0SLE0684I');
+    expect(invalidVin.valid, isFalse);
+    expect(invalidVin.error, contains('I, O, or Q'));
+
+    // 2. Dealership Stock Number validation (including Stock # / # prefixes and stock codes containing O/I/Q)
+    final stockCheck =
+        AutoCheckService.validateAndNormalizeInput('Stock #LZ681B');
+    expect(stockCheck.valid, isTrue);
+    expect(stockCheck.cleanQuery, 'LZ681B');
+    expect(stockCheck.cleanAlnum, 'LZ681B');
+    expect(stockCheck.queryType, 'stock');
+
+    final stockWithQ = AutoCheckService.validateAndNormalizeInput('#F2601Q4');
+    expect(stockWithQ.valid, isTrue);
+    expect(stockWithQ.cleanQuery, 'F2601Q4');
+    expect(stockWithQ.queryType, 'stock');
+
+    // 3. Standalone downloadable HTML injection & Experian AutoCheck HTML parsing
+    const sampleIpacketAutoCheckHtml = '''
+<!DOCTYPE html>
+<html lang="en">
+<head><script src="/ip-anti-bot-relative-script" async></script></head>
+<body>
+  <div>Welcome to AutoCheck - Full Report</div>
+  <div>Experian AutoCheck Report Report run: 12/17/2026 23:54:27 EST</div>
+  <div>2025 Ford Ranger Raptor Crew Cab 4D (3.0L V6 DI Gasoline) VIN: 1FTER4LR0SLE06844</div>
+  <div>Class: Pickup - Midsize Country of Assembly: United States Vehicle Age: 1 year(s) Estimated In Service: 05/15/2025 Last Reported Odometer: 19,760 (09/03/2026)</div>
+  <div>Vehicle Usage Personal AutoCheck Score 94 91 96 AutoCheck Score Similar vehicles usually range between 91 and 96</div>
+  <div>This vehicle has a 94% likelihood that it will be on the road in 5 years.</div>
+  <div>Vehicle History at a Glance
+    State Title Brand Clean
+    Auction Brand / Issues No Issue
+    Accident / Damage No Accidents or Damage Reported No Issue
+    Open Recall Check No Open Recalls
+    Insurance Loss / Transfer No Issue
+    Odometer Check Last reported odometer: 19,760 (09/03/2026) No Issue
+    Certified Pre-Owned No CPO Info Available
+    Service / Repair 13 Service Record(s) Reported VIEW SERVICE HISTORY --> No Issue
+    Additional History No Issues Reported -->
+    This vehicle is eligible for Buyback Protection
+  </div>
+  <div>2025 Owner 1 Location: MD Owned From: 05/2025 Usage: Personal Event Date Location Odometer Data Source Details</div>
+  <table>
+    <tr><td>05/15/2025</td><td>STATESVILLE, NC</td><td>3,355</td><td>Motor Vehicle Dept.</td><td>Title Registration Event/Renewal</td></tr>
+    <tr><td>09/04/2025</td><td>PITTSVILLE, MD</td><td>7,640</td><td>Pittsville Ford</td><td>Lube, Oil And/Or Filter Changed</td></tr>
+  </table>
+</body>
+</html>
+''';
+
+    final standalone = AutoCheckService.prepareStandaloneAutoCheckHtml(
+      sampleIpacketAutoCheckHtml,
+      vehicleTitle: '2025 Ford Ranger Raptor',
+      vin: '1FTER4LR0SLE06844',
+    );
+    expect(standalone, contains('<base href="https://www.autocheck.com/">'));
+    expect(standalone, isNot(contains('/ip-anti-bot-relative-script')));
+    expect(
+      standalone,
+      contains('AutoCheck History Report - 2025 Ford Ranger Raptor'),
+    );
+
+    final parsed =
+        AutoCheckService.parseAutoCheckReportHtml(sampleIpacketAutoCheckHtml);
+    expect(parsed.extractedVin, '1FTER4LR0SLE06844');
+    expect(parsed.reportRunAt, '12/17/2026 23:54:27 EST');
+    expect(parsed.vehicleClass, 'Pickup - Midsize');
+    expect(parsed.countryOfAssembly, 'United States');
+    expect(parsed.estimatedInService, '05/15/2025');
+    expect(parsed.lastReportedOdometer, '19,760 (09/03/2026)');
+    expect(parsed.vehicleUsage, 'Personal');
+    expect(parsed.autoCheckScore, 94);
+    expect(parsed.similarScoreMin, 91);
+    expect(parsed.similarScoreMax, 96);
+    expect(parsed.fiveYearOutlookPercent, 94);
+    expect(parsed.buybackProtectionEligible, isTrue);
+    expect(parsed.ownerCount, 1);
+    expect(parsed.titleBrandStatus, 'Clean');
+    expect(parsed.accidentDamageStatus, 'No Accidents or Damage Reported');
+    expect(parsed.openRecallStatus, 'No Open Recalls');
+    expect(parsed.serviceRecordsSummary, '13 Service Record(s) Reported');
+    expect(parsed.atAGlanceChecks.length, greaterThanOrEqualTo(7));
+    expect(parsed.historyEvents.length, 2);
+    expect(parsed.historyEvents.first.eventDate, '05/15/2025');
+    expect(parsed.historyEvents.first.odometer, '3,355');
+  });
+
+  testWidgets(
+      'MainShellScreen exposes Page 6 (AutoCheck Report) and AutoCheckScreen pulls report via Auto iPacket by Stock # or VIN and downloads it',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const docChannel = MethodChannel('com.prestonmotor.scout/window_sticker');
+
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    final savedDownloads = <Map<String, dynamic>>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      docChannel,
+      (call) async {
+        if (call.method == 'convertHtmlToPdf') {
+          // Simulate native Android WebView -> PdfDocument multi-page PDF bytes
+          return Uint8List.fromList(utf8.encode('%PDF-1.4-mock-autocheck-pdf'));
+        }
+        if (call.method == 'renderPdfPages') {
+          return <Uint8List>[];
+        }
+        if (call.method == 'saveFileToDownloads') {
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          final fileName = args['fileName']?.toString() ?? 'AutoCheck.pdf';
+          savedDownloads.add(args);
+          return <String, dynamic>{
+            'ok': true,
+            'displayPath': 'Downloads/$fileName',
+            'uri': 'content://media/external/downloads/901',
+          };
+        }
+        return null;
+      },
+    );
+
+    final pulledQueries = <String>[];
+    AutoCheckService.mockPullHandler = (query) async {
+      pulledQueries.add(query);
+      return const AutoCheckReportResult(
+        vin: '1FTER4LR0SLE06844',
+        stockNumber: 'LZ681B',
+        queryUsed: 'LZ681B',
+        queryType: 'stock',
+        vehicleId: 2168494108,
+        year: 2025,
+        make: 'Ford',
+        model: 'Ranger',
+        trim: 'Raptor',
+        vehicleTitle: '2025 Ford Ranger Raptor',
+        storeName: 'Boulevard Ford Lincoln',
+        condition: 'Pre-Owned',
+        price: 56990.0,
+        mileage: 19760,
+        lastReportedOdometer: '19,760 (09/03/2026)',
+        vehicleUsage: 'Personal',
+        autoCheckScore: 94,
+        similarScoreMin: 91,
+        similarScoreMax: 96,
+        fiveYearOutlookPercent: 94,
+        buybackProtectionEligible: true,
+        ownerCount: 1,
+        titleBrandStatus: 'Clean',
+        accidentDamageStatus: 'No Accidents or Damage Reported',
+        openRecallStatus: 'No Open Recalls',
+        serviceRecordsSummary: '13 Service Record(s) Reported',
+        atAGlanceChecks: [
+          AutoCheckGlanceItem(
+            category: 'State Title Brand',
+            status: 'Clean',
+            passed: true,
+          ),
+          AutoCheckGlanceItem(
+            category: 'Accident / Damage',
+            status: 'No Accidents or Damage Reported',
+            passed: true,
+          ),
+        ],
+        historyEvents: [
+          AutoCheckHistoryEvent(
+            eventDate: '09/04/2025',
+            location: 'PITTSVILLE, MD',
+            odometer: '7,640',
+            dataSource: 'Pittsville Ford',
+            details: 'Multiple Point Vehicle Inspection',
+          ),
+        ],
+        salesSummary:
+            '1-Owner 2025 Ford Ranger Raptor with a 94/100 AutoCheck Score, Clean Title, zero accidents, and Buyback Protection eligibility.',
+        reportUrl: 'https://djapi.autoipacket.com/v3/fetch_autocheck/mock-jwt',
+        fileName: 'AutoCheck-1FTER4LR0SLE06844.html',
+        reportHtml:
+            '<!DOCTYPE html><html><head><title>AutoCheck</title></head><body><h1>2025 Ford Ranger Raptor</h1></body></html>',
+        reportSizeBytes: 120,
+      );
+    };
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1360, 1100);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    // 1. Verify Page 6 ("AutoCheck Report") appears in NavigationRail and opens AutoCheckScreen
+    final navAutoCheck = find.text('AutoCheck Report');
+    expect(navAutoCheck, findsOneWidget);
+    await tester.tap(navAutoCheck);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AutoCheckScreen), findsOneWidget);
+    expect(find.text('AutoCheck Vehicle History Report'), findsOneWidget);
+    final inputField = find.byKey(const ValueKey('autocheck_vin_stock_input'));
+    final pullBtn =
+        find.byKey(const ValueKey('pull_autocheck_report_button'));
+    expect(inputField, findsOneWidget);
+    expect(pullBtn, findsOneWidget);
+
+    // 2. Enter Dealership Stock Number ("Stock #LZ681B") and pull AutoCheck History Report via Auto iPacket
+    await tester.enterText(inputField, 'Stock #LZ681B');
+    await tester.tap(pullBtn);
+    await tester.pumpAndSettle();
+
+    expect(pulledQueries, ['LZ681B']);
+    expect(
+      find.byKey(const ValueKey('autocheck_result_header_card')),
+      findsOneWidget,
+    );
+    expect(find.text('2025 Ford Ranger Raptor'), findsOneWidget);
+    expect(find.text('94 / 100'), findsOneWidget);
+    expect(find.text('Similar Vehicles: 91–96'), findsOneWidget);
+    expect(find.text('1 Owner'), findsOneWidget);
+    expect(
+      find.text('AutoCheck Buyback Protection Eligible'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Multiple Point Vehicle Inspection'),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('recent_autocheck_chip_1FTER4LR0SLE06844')),
+      findsOneWidget,
+    );
+
+    // 3. Tap "Download AutoCheck Report" -> converts & saves PDF to device Downloads folder
+    final downloadBtn =
+        find.byKey(const ValueKey('download_autocheck_report_button'));
+    expect(downloadBtn, findsOneWidget);
+    await tester.ensureVisible(downloadBtn);
+    await tester.tap(downloadBtn);
+    await tester.pumpAndSettle();
+
+    expect(savedDownloads.length, 1);
+    expect(
+      savedDownloads.first['fileName'],
+      'AutoCheck-1FTER4LR0SLE06844.pdf',
+    );
+    expect(savedDownloads.first['mimeType'], 'application/pdf');
+    expect(
+      find.text(
+        'Saved AutoCheck-1FTER4LR0SLE06844.pdf to Downloads/AutoCheck-1FTER4LR0SLE06844.pdf',
+      ),
+      findsOneWidget,
+    );
+
+    // 4. Also verify pulling by 17-character VIN works and compact mobile NavigationBar renders 6 tabs cleanly
+    ScaffoldMessenger.of(tester.element(downloadBtn)).clearSnackBars();
+    await tester.ensureVisible(find.text('AutoCheck Vehicle History Report'));
+    await tester.pumpAndSettle();
+    await tester.enterText(inputField, '1FTER4LR0SLE06844');
+    await tester.pumpAndSettle();
+    await tester.tap(pullBtn);
+    await tester.pumpAndSettle();
+    expect(pulledQueries, ['LZ681B', '1FTER4LR0SLE06844']);
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.text('AutoCheck'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 1));
+    AutoCheckService.resetMocksAndCacheForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(docChannel, null);
   });
 }

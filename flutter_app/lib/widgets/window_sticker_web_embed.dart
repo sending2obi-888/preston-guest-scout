@@ -26,3 +26,39 @@ bool triggerWebPdfDownload({
       pdfBytes: pdfBytes,
       fileName: fileName,
     );
+
+Widget buildWebAutoCheckEmbed({
+  required String vin,
+  String htmlContent = '',
+  String inlineServerUrl = '',
+  String reportUrl = '',
+  double height = 740,
+}) =>
+    impl.buildWebAutoCheckEmbedImpl(
+      vin: vin,
+      htmlContent: htmlContent,
+      inlineServerUrl: inlineServerUrl,
+      reportUrl: reportUrl,
+      height: height,
+    );
+
+bool triggerWebFileDownload({
+  required Uint8List bytes,
+  required String fileName,
+  String mimeType = 'text/html;charset=utf-8',
+}) =>
+    impl.triggerWebFileDownloadImpl(
+      bytes: bytes,
+      fileName: fileName,
+      mimeType: mimeType,
+    );
+
+bool triggerWebHtmlPrint({
+  required String htmlContent,
+  required String title,
+}) =>
+    impl.triggerWebHtmlPrintImpl(
+      htmlContent: htmlContent,
+      title: title,
+    );
+
