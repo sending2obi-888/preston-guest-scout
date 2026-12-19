@@ -78,6 +78,222 @@ class MainActivity : FlutterActivity() {
             }
             return true
         }
+
+        fun dispatchForegroundRecallWatchCheck(slotLabel: String): Boolean {
+            val inst = activeForegroundInstance ?: return false
+            val ch = inst.methodChannel ?: return false
+            inst.runOnUiThread {
+                ch.invokeMethod("runScheduledRecallWatchCheck", slotLabel)
+            }
+            return true
+        }
+
+        fun hasCalendarPermissions(context: Context): Boolean {
+            return context.checkSelfPermission(Manifest.permission.READ_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED &&
+                context.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+        private fun findWritablePrimaryCalendarId(context: Context): Long? {
+            if (!hasCalendarPermissions(context)) return null
+            val projection = arrayOf(
+                CalendarContract.Calendars._ID,
+                CalendarContract.Calendars.IS_PRIMARY,
+                CalendarContract.Calendars.VISIBLE,
+                CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL
+            )
+            val selection =
+                "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND ${CalendarContract.Calendars.VISIBLE} = 1"
+            val selectionArgs = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
+            val sortOrder =
+                "${CalendarContract.Calendars.IS_PRIMARY} DESC, ${CalendarContract.Calendars._ID} ASC"
+
+            try {
+                context.contentResolver.query(
+                    CalendarContract.Calendars.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        return cursor.getLong(0)
+                    }
+                }
+                context.contentResolver.query(
+                    CalendarContract.Calendars.CONTENT_URI,
+                    projection,
+                    "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
+                    selectionArgs,
+                    sortOrder
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        return cursor.getLong(0)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            return null
+        }
+
+        private fun adjustSameDaySlotForConflicts(
+            context: Context,
+            calendarId: Long,
+            desiredStartMs: Long,
+            desiredEndMs: Long,
+            timeZoneId: String
+        ): Pair<Long, Long> {
+            val durationMs = (desiredEndMs - desiredStartMs).coerceAtLeast(10 * 60_000L)
+            val tz = try {
+                TimeZone.getTimeZone(timeZoneId)
+            } catch (_: Exception) {
+                TimeZone.getDefault()
+            }
+            val dayStartCal = Calendar.getInstance(tz).apply {
+                timeInMillis = desiredStartMs
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val dayEndCal = Calendar.getInstance(tz).apply {
+                timeInMillis = desiredStartMs
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 58)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val maxEndMs = dayEndCal.timeInMillis
+
+            val busy = mutableListOf<Pair<Long, Long>>()
+            try {
+                val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                ContentUris.appendId(builder, dayStartCal.timeInMillis)
+                ContentUris.appendId(builder, maxEndMs)
+                context.contentResolver.query(
+                    builder.build(),
+                    arrayOf(
+                        CalendarContract.Instances.BEGIN,
+                        CalendarContract.Instances.END,
+                        CalendarContract.Instances.CALENDAR_ID
+                    ),
+                    "${CalendarContract.Instances.CALENDAR_ID} = ?",
+                    arrayOf(calendarId.toString()),
+                    "${CalendarContract.Instances.BEGIN} ASC"
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val b = cursor.getLong(0)
+                        val e = cursor.getLong(1)
+                        if (e > b) busy.add(Pair(b, e))
+                    }
+                }
+            } catch (_: Exception) {
+                return Pair(desiredStartMs, desiredEndMs.coerceAtMost(maxEndMs))
+            }
+
+            if (busy.isEmpty()) {
+                return Pair(desiredStartMs, desiredEndMs.coerceAtMost(maxEndMs))
+            }
+
+            var candidateStart = desiredStartMs
+            val stepMs = 15 * 60_000L
+            while (candidateStart + durationMs <= maxEndMs) {
+                val candidateEnd = candidateStart + durationMs
+                val overlaps = busy.any { (b, e) -> candidateStart < e && candidateEnd > b }
+                if (!overlaps) {
+                    return Pair(candidateStart, candidateEnd)
+                }
+                candidateStart += stepMs
+            }
+
+            return Pair(desiredStartMs, desiredEndMs.coerceAtMost(maxEndMs))
+        }
+
+        fun insertCalendarEventWithContext(
+            context: Context,
+            title: String,
+            description: String,
+            location: String,
+            startEpochMs: Long,
+            endEpochMs: Long,
+            timeZoneId: String
+        ): HashMap<String, Any?> {
+            if (!hasCalendarPermissions(context)) {
+                return hashMapOf(
+                    "created" to false,
+                    "reason" to "CALENDAR_PERMISSION_DENIED"
+                )
+            }
+            val calId = findWritablePrimaryCalendarId(context)
+                ?: return hashMapOf(
+                    "created" to false,
+                    "reason" to "NO_WRITABLE_CALENDAR"
+                )
+
+            val resolvedTz = if (timeZoneId.isNotBlank()) timeZoneId else TimeZone.getDefault().id
+            val (adjStartMs, adjEndMs) = adjustSameDaySlotForConflicts(
+                context = context,
+                calendarId = calId,
+                desiredStartMs = startEpochMs,
+                desiredEndMs = endEpochMs,
+                timeZoneId = resolvedTz
+            )
+
+            return try {
+                val values = ContentValues().apply {
+                    put(CalendarContract.Events.CALENDAR_ID, calId)
+                    put(CalendarContract.Events.TITLE, title)
+                    put(CalendarContract.Events.DESCRIPTION, description)
+                    put(CalendarContract.Events.EVENT_LOCATION, location)
+                    put(CalendarContract.Events.DTSTART, adjStartMs)
+                    put(CalendarContract.Events.DTEND, adjEndMs)
+                    put(CalendarContract.Events.EVENT_TIMEZONE, resolvedTz)
+                    put(CalendarContract.Events.HAS_ALARM, 1)
+                    put(
+                        CalendarContract.Events.AVAILABILITY,
+                        CalendarContract.Events.AVAILABILITY_BUSY
+                    )
+                }
+                val eventUri =
+                    context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
+                val eventId = eventUri?.lastPathSegment?.toLongOrNull()
+                if (eventId != null) {
+                    try {
+                        val reminderValues = ContentValues().apply {
+                            put(CalendarContract.Reminders.EVENT_ID, eventId)
+                            put(CalendarContract.Reminders.MINUTES, 15)
+                            put(
+                                CalendarContract.Reminders.METHOD,
+                                CalendarContract.Reminders.METHOD_ALERT
+                            )
+                        }
+                        context.contentResolver.insert(
+                            CalendarContract.Reminders.CONTENT_URI,
+                            reminderValues
+                        )
+                    } catch (_: Exception) {
+                    }
+                    hashMapOf(
+                        "created" to true,
+                        "eventId" to eventId.toString(),
+                        "startEpochMs" to adjStartMs,
+                        "endEpochMs" to adjEndMs,
+                        "provider" to "android_calendar_provider"
+                    )
+                } else {
+                    hashMapOf(
+                        "created" to false,
+                        "reason" to "INSERT_RETURNED_NULL"
+                    )
+                }
+            } catch (e: Exception) {
+                hashMapOf(
+                    "created" to false,
+                    "reason" to (e.localizedMessage ?: "INSERT_EXCEPTION")
+                )
+            }
+        }
     }
 
     private var methodChannel: MethodChannel? = null
@@ -159,8 +375,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun hasCalendarPermissions(): Boolean {
-        return checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
-            checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        return Companion.hasCalendarPermissions(this)
     }
 
     private fun requestCalendarPermissionsInteractive(callbackResult: MethodChannel.Result) {
@@ -203,119 +418,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun findWritablePrimaryCalendarId(): Long? {
-        if (!hasCalendarPermissions()) return null
-        val projection = arrayOf(
-            CalendarContract.Calendars._ID,
-            CalendarContract.Calendars.IS_PRIMARY,
-            CalendarContract.Calendars.VISIBLE,
-            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL
-        )
-        val selection =
-            "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ? AND ${CalendarContract.Calendars.VISIBLE} = 1"
-        val selectionArgs = arrayOf(CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
-        val sortOrder = "${CalendarContract.Calendars.IS_PRIMARY} DESC, ${CalendarContract.Calendars._ID} ASC"
-
-        try {
-            contentResolver.query(
-                CalendarContract.Calendars.CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                sortOrder
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    return cursor.getLong(0)
-                }
-            }
-            contentResolver.query(
-                CalendarContract.Calendars.CONTENT_URI,
-                projection,
-                "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?",
-                selectionArgs,
-                sortOrder
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    return cursor.getLong(0)
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return null
-    }
-
-    private fun adjustSameDaySlotForConflicts(
-        calendarId: Long,
-        desiredStartMs: Long,
-        desiredEndMs: Long,
-        timeZoneId: String
-    ): Pair<Long, Long> {
-        val durationMs = (desiredEndMs - desiredStartMs).coerceAtLeast(10 * 60_000L)
-        val tz = try {
-            TimeZone.getTimeZone(timeZoneId)
-        } catch (_: Exception) {
-            TimeZone.getDefault()
-        }
-        val dayStartCal = Calendar.getInstance(tz).apply {
-            timeInMillis = desiredStartMs
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val dayEndCal = Calendar.getInstance(tz).apply {
-            timeInMillis = desiredStartMs
-            set(Calendar.HOUR_OF_DAY, 23)
-            set(Calendar.MINUTE, 58)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val maxEndMs = dayEndCal.timeInMillis
-
-        val busy = mutableListOf<Pair<Long, Long>>()
-        try {
-            val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-            ContentUris.appendId(builder, dayStartCal.timeInMillis)
-            ContentUris.appendId(builder, maxEndMs)
-            contentResolver.query(
-                builder.build(),
-                arrayOf(
-                    CalendarContract.Instances.BEGIN,
-                    CalendarContract.Instances.END,
-                    CalendarContract.Instances.CALENDAR_ID
-                ),
-                "${CalendarContract.Instances.CALENDAR_ID} = ?",
-                arrayOf(calendarId.toString()),
-                "${CalendarContract.Instances.BEGIN} ASC"
-            )?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val b = cursor.getLong(0)
-                    val e = cursor.getLong(1)
-                    if (e > b) busy.add(Pair(b, e))
-                }
-            }
-        } catch (_: Exception) {
-            return Pair(desiredStartMs, desiredEndMs.coerceAtMost(maxEndMs))
-        }
-
-        if (busy.isEmpty()) {
-            return Pair(desiredStartMs, desiredEndMs.coerceAtMost(maxEndMs))
-        }
-
-        var candidateStart = desiredStartMs
-        val stepMs = 15 * 60_000L
-        while (candidateStart + durationMs <= maxEndMs) {
-            val candidateEnd = candidateStart + durationMs
-            val overlaps = busy.any { (b, e) -> candidateStart < e && candidateEnd > b }
-            if (!overlaps) {
-                return Pair(candidateStart, candidateEnd)
-            }
-            candidateStart += stepMs
-        }
-
-        return Pair(desiredStartMs, desiredEndMs.coerceAtMost(maxEndMs))
-    }
-
     private fun insertSameDayCallEvent(
         title: String,
         description: String,
@@ -324,75 +426,15 @@ class MainActivity : FlutterActivity() {
         endEpochMs: Long,
         timeZoneId: String
     ): HashMap<String, Any?> {
-        if (!hasCalendarPermissions()) {
-            return hashMapOf(
-                "created" to false,
-                "reason" to "CALENDAR_PERMISSION_DENIED"
-            )
-        }
-        val calId = findWritablePrimaryCalendarId()
-            ?: return hashMapOf(
-                "created" to false,
-                "reason" to "NO_WRITABLE_CALENDAR"
-            )
-
-        val resolvedTz = if (timeZoneId.isNotBlank()) timeZoneId else TimeZone.getDefault().id
-        val (adjStartMs, adjEndMs) = adjustSameDaySlotForConflicts(
-            calendarId = calId,
-            desiredStartMs = startEpochMs,
-            desiredEndMs = endEpochMs,
-            timeZoneId = resolvedTz
+        return insertCalendarEventWithContext(
+            context = this,
+            title = title,
+            description = description,
+            location = location,
+            startEpochMs = startEpochMs,
+            endEpochMs = endEpochMs,
+            timeZoneId = timeZoneId
         )
-
-        return try {
-            val values = ContentValues().apply {
-                put(CalendarContract.Events.CALENDAR_ID, calId)
-                put(CalendarContract.Events.TITLE, title)
-                put(CalendarContract.Events.DESCRIPTION, description)
-                put(CalendarContract.Events.EVENT_LOCATION, location)
-                put(CalendarContract.Events.DTSTART, adjStartMs)
-                put(CalendarContract.Events.DTEND, adjEndMs)
-                put(CalendarContract.Events.EVENT_TIMEZONE, resolvedTz)
-                put(CalendarContract.Events.HAS_ALARM, 1)
-                put(
-                    CalendarContract.Events.AVAILABILITY,
-                    CalendarContract.Events.AVAILABILITY_BUSY
-                )
-            }
-            val eventUri = contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
-            val eventId = eventUri?.lastPathSegment?.toLongOrNull()
-            if (eventId != null) {
-                try {
-                    val reminderValues = ContentValues().apply {
-                        put(CalendarContract.Reminders.EVENT_ID, eventId)
-                        put(CalendarContract.Reminders.MINUTES, 15)
-                        put(
-                            CalendarContract.Reminders.METHOD,
-                            CalendarContract.Reminders.METHOD_ALERT
-                        )
-                    }
-                    contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues)
-                } catch (_: Exception) {
-                }
-                hashMapOf(
-                    "created" to true,
-                    "eventId" to eventId.toString(),
-                    "startEpochMs" to adjStartMs,
-                    "endEpochMs" to adjEndMs,
-                    "provider" to "android_calendar_provider"
-                )
-            } else {
-                hashMapOf(
-                    "created" to false,
-                    "reason" to "INSERT_RETURNED_NULL"
-                )
-            }
-        } catch (e: Exception) {
-            hashMapOf(
-                "created" to false,
-                "reason" to (e.localizedMessage ?: "INSERT_EXCEPTION")
-            )
-        }
     }
 
     override fun onNewIntent(intent: Intent) {

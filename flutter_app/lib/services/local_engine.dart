@@ -677,43 +677,166 @@ class LocalScoutEngine {
     );
   }
 
+  static bool _isMorning730SearchSlot(String slotLabel) {
+    final lower = slotLabel.toLowerCase();
+    return lower.contains('7:30') || lower.contains('07:30');
+  }
+
+  static String get lastRecallWatchCheckSlot =>
+      (_settings['lastRecallWatchCheckSlot']?.toString() ?? '').trim();
+
+  static List<String> get completedRecallWatchSlots => List<String>.from(
+        (_settings['completedRecallWatchSlots'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString()),
+      );
+
   static void _startOnDeviceScheduler() {
     _scheduleTimer?.cancel();
     _scheduleTimer = Timer.periodic(const Duration(seconds: 25), (_) async {
-      final now = DateTime.now();
-      final dateKey =
-          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-      final mins = now.hour * 60 + now.minute;
-      final completed = List<String>.from(
-          (_settings['completedSlots'] as List<dynamic>? ?? [])
-              .map((e) => e.toString()));
-
-      // 7:30 AM slot (with wake-up catch-up window through 9:00 AM)
-      if (mins >= 7 * 60 + 30 && mins <= 9 * 60) {
-        final key = '${dateKey}_07:30';
-        if (!completed.contains(key)) {
-          completed.add(key);
-          _settings['completedSlots'] = completed.length > 30
-              ? completed.sublist(completed.length - 30)
-              : completed;
-          await _persist();
-          await runSearchForAllGuests(slotLabel: '7:30 AM Daily Search');
-        }
-      }
-
-      // 2:00 PM slot (with wake-up catch-up window through 3:30 PM)
-      if (mins >= 14 * 60 && mins <= 15 * 60 + 30) {
-        final key = '${dateKey}_14:00';
-        if (!completed.contains(key)) {
-          completed.add(key);
-          _settings['completedSlots'] = completed.length > 30
-              ? completed.sublist(completed.length - 30)
-              : completed;
-          await _persist();
-          await runSearchForAllGuests(slotLabel: '2:00 PM Daily Search');
-        }
-      }
+      await runScheduledClockTick();
     });
+  }
+
+  /// Evaluates scheduled daily slots against [nowOverride] (or current local time):
+  /// - Guest Inventory Searches: 7:30 AM (07:30–09:00) and 2:00 PM (14:00–15:30).
+  /// - Recall Watch Checks (vehicles on Recall Watch): 8:30 AM (08:30–10:00) and 2:00 PM (14:00–15:30).
+  static Future<({bool guestSearchRan, bool recallWatchRan, int recallFixesTriggered})>
+      runScheduledClockTick({DateTime? nowOverride}) async {
+    await ensureInitialized();
+    final now = nowOverride ?? DateTime.now();
+    final dateKey =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final mins = now.hour * 60 + now.minute;
+
+    bool guestSearchRan = false;
+    bool recallWatchRan = false;
+    int recallFixesTriggered = 0;
+
+    final completed = List<String>.from(
+      (_settings['completedSlots'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString()),
+    );
+
+    // 1a. 7:30 AM guest inventory search slot (with wake-up catch-up window through 9:00 AM)
+    if (mins >= 7 * 60 + 30 && mins <= 9 * 60) {
+      final key = '${dateKey}_07:30';
+      if (!completed.contains(key)) {
+        completed.add(key);
+        _settings['completedSlots'] = completed.length > 30
+            ? completed.sublist(completed.length - 30)
+            : completed;
+        await _persist();
+        guestSearchRan = true;
+        await runSearchForAllGuests(
+          slotLabel: '7:30 AM Daily Search',
+          skipRecallWatchInBatch: true,
+        );
+      }
+    }
+
+    // 1b. 2:00 PM guest inventory search slot (with wake-up catch-up window through 3:30 PM)
+    if (mins >= 14 * 60 && mins <= 15 * 60 + 30) {
+      final key = '${dateKey}_14:00';
+      if (!completed.contains(key)) {
+        completed.add(key);
+        _settings['completedSlots'] = completed.length > 30
+            ? completed.sublist(completed.length - 30)
+            : completed;
+        await _persist();
+        guestSearchRan = true;
+        await runSearchForAllGuests(
+          slotLabel: '2:00 PM Daily Search',
+          skipRecallWatchInBatch: true,
+        );
+      }
+    }
+
+    final completedRecallSlots = List<String>.from(
+      (_settings['completedRecallWatchSlots'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString()),
+    );
+
+    // 2a. 8:30 AM Recall Watch check slot (with wake-up catch-up window through 10:00 AM)
+    if (mins >= 8 * 60 + 30 && mins <= 10 * 60) {
+      final rwKey = '${dateKey}_08:30';
+      if (!completedRecallSlots.contains(rwKey)) {
+        completedRecallSlots.add(rwKey);
+        _settings['completedRecallWatchSlots'] =
+            completedRecallSlots.length > 40
+                ? completedRecallSlots.sublist(completedRecallSlots.length - 40)
+                : completedRecallSlots;
+        await _persist();
+        recallWatchRan = true;
+        recallFixesTriggered += await runScheduledRecallWatchCheck(
+          slotLabel: '8:30 AM Recall Watch Check',
+          nowOverride: now,
+        );
+      }
+    }
+
+    // 2b. 2:00 PM Recall Watch check slot (with wake-up catch-up window through 3:30 PM)
+    if (mins >= 14 * 60 && mins <= 15 * 60 + 30) {
+      final rwKey = '${dateKey}_14:00';
+      if (!completedRecallSlots.contains(rwKey)) {
+        completedRecallSlots.add(rwKey);
+        _settings['completedRecallWatchSlots'] =
+            completedRecallSlots.length > 40
+                ? completedRecallSlots.sublist(completedRecallSlots.length - 40)
+                : completedRecallSlots;
+        await _persist();
+        recallWatchRan = true;
+        recallFixesTriggered += await runScheduledRecallWatchCheck(
+          slotLabel: '2:00 PM Recall Watch Check',
+          nowOverride: now,
+        );
+      }
+    }
+
+    return (
+      guestSearchRan: guestSearchRan,
+      recallWatchRan: recallWatchRan,
+      recallFixesTriggered: recallFixesTriggered,
+    );
+  }
+
+  /// Executes a scheduled twice-daily (8:30 AM or 2:00 PM) Recall Watch check
+  /// across all vehicles currently in `"on recall watch"` status.
+  static Future<int> runScheduledRecallWatchCheck({
+    String slotLabel = '8:30 AM Recall Watch Check',
+    DateTime? nowOverride,
+  }) async {
+    await ensureInitialized();
+    final now = nowOverride ?? DateTime.now();
+    final dateKey =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final lowerSlot = slotLabel.toLowerCase();
+    final slotCode = (lowerSlot.contains('8:30') || lowerSlot.contains('08:30'))
+        ? '08:30'
+        : ((lowerSlot.contains('2:00') || lowerSlot.contains('14:00'))
+            ? '14:00'
+            : '');
+
+    if (slotCode.isNotEmpty) {
+      final completedRecallSlots = List<String>.from(
+        (_settings['completedRecallWatchSlots'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString()),
+      );
+      final rwKey = '${dateKey}_$slotCode';
+      if (!completedRecallSlots.contains(rwKey)) {
+        completedRecallSlots.add(rwKey);
+        _settings['completedRecallWatchSlots'] =
+            completedRecallSlots.length > 40
+                ? completedRecallSlots.sublist(completedRecallSlots.length - 40)
+                : completedRecallSlots;
+      }
+    }
+
+    _settings['lastRecallWatchCheckSlot'] = slotLabel;
+    _settings['lastRecallWatchCheckedAt'] = now.toUtc().toIso8601String();
+    await _persist();
+
+    final fixes = await evaluateActiveRecallWatches(force: true);
+    return fixes;
   }
 
   static Map<String, dynamic> _storedMatchToCandidateMap(
@@ -1829,7 +1952,7 @@ class LocalScoutEngine {
           'recallWatchUpdatedAt': nowIso,
           'recallWatchStatus': 'watching_waiting_for_fix',
           'recallWatchSummary':
-              'Active Recall ($badge) — Waiting for Manufacturer Fix',
+              'Active Recall ($badge) — Waiting for Manufacturer Fix • Checked Daily at 8:30 AM & 2:00 PM',
           'recallWatchCampaigns': trackedIds,
           'recallWatchLastCheckedAt': nowIso,
           'recallWatchFixNotifiedAt': null,
@@ -1902,7 +2025,7 @@ class LocalScoutEngine {
         'recallWatchUpdatedAt': nowIso,
         'recallWatchStatus': 'no_active_recall',
         'recallWatchSummary':
-            'No Active Recalls Currently Open — Monitoring NHTSA Recalls',
+            'No Active Recalls Currently Open — Checked Daily at 8:30 AM & 2:00 PM',
         'recallWatchCampaigns': const <String>[],
         'recallWatchLastCheckedAt': nowIso,
         'recallWatchFixNotifiedAt': null,
@@ -2620,9 +2743,14 @@ class LocalScoutEngine {
     String slotLabel = 'Scheduled Search',
     bool isInitialSearch = false,
     bool isSeedSearch = false,
+    bool skipRecallWatchInBatch = false,
   }) async {
     if (_isRunningBatch) return;
     _isRunningBatch = true;
+    final skipRw = skipRecallWatchInBatch ||
+        isSeedSearch ||
+        isInitialSearch ||
+        _isMorning730SearchSlot(slotLabel);
     try {
       for (final g in [..._guests]) {
         if (g['active'] == false) continue;
@@ -2634,12 +2762,28 @@ class LocalScoutEngine {
             slotLabel: slotLabel,
             isInitialSearch: isInitialSearch,
             isSeedSearch: isSeedSearch,
+            skipRecallWatchCheck: true,
           );
         } catch (_) {}
       }
       try {
-        await verifyStoredMatchesOnWebsite(force: true);
+        await verifyStoredMatchesOnWebsite(
+          force: true,
+          skipRecallWatchCheck: true,
+        );
       } catch (_) {}
+      if (!skipRw) {
+        try {
+          final lowerSlot = slotLabel.toLowerCase();
+          if (lowerSlot.contains('2:00') || lowerSlot.contains('14:00')) {
+            await runScheduledRecallWatchCheck(
+              slotLabel: '2:00 PM Recall Watch Check',
+            );
+          } else {
+            await evaluateActiveRecallWatches(force: true);
+          }
+        } catch (_) {}
+      }
     } finally {
       _isRunningBatch = false;
       onDataMutatedForCloudSave?.call();
@@ -3398,6 +3542,7 @@ class LocalScoutEngine {
     String? guestId,
     bool force = false,
     bool suppressCloudAutoSave = false,
+    bool skipRecallWatchCheck = false,
     @visibleForTesting Set<String>? mockLiveWebsiteVins,
   }) async {
     await ensureInitialized();
@@ -3576,8 +3721,9 @@ class LocalScoutEngine {
       }
     }
 
-    if (mockLiveWebsiteVins == null ||
-        NhtsaRecallService.hasMockCheckHandler) {
+    if (!skipRecallWatchCheck &&
+        (mockLiveWebsiteVins == null ||
+            NhtsaRecallService.hasMockCheckHandler)) {
       await evaluateActiveRecallWatches(guestId: guestId, force: force);
     }
 
@@ -3599,6 +3745,7 @@ class LocalScoutEngine {
     String? onlyTargetId,
     bool isInitialSearch = false,
     bool isSeedSearch = false,
+    bool skipRecallWatchCheck = false,
     Map<String, Map<String, dynamic>>? preservedMatchesByVin,
     List<Map<String, dynamic>>? offlineFallbackTargetMatches,
     bool offlineStrictMissingSpecs = false,
@@ -4048,7 +4195,9 @@ class LocalScoutEngine {
       await MatchNotificationService.instance
           .dispatchNewNotifications(createdAlerts);
     }
-    if (!isSeedSearch) {
+    if (!isSeedSearch &&
+        !skipRecallWatchCheck &&
+        !_isMorning730SearchSlot(slotLabel)) {
       await evaluateActiveRecallWatches(guestId: guestId, force: true);
     }
     if (!_isRunningBatch) {
@@ -8099,6 +8248,10 @@ class LocalScoutEngine {
     _settings.remove('biometricAuth');
     _settings['calendarPermissionGranted'] = false;
     _settings['calendarPromptDismissed'] = false;
+    _settings['completedSlots'] = <String>[];
+    _settings['completedRecallWatchSlots'] = <String>[];
+    _settings.remove('lastRecallWatchCheckSlot');
+    _settings.remove('lastRecallWatchCheckedAt');
     WindowStickerService.resetMocksAndCacheForTest();
     AutoCheckService.resetMocksAndCacheForTest();
     ThirdPartyDealerService.resetMocksForTest();

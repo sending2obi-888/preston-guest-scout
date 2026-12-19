@@ -699,7 +699,7 @@ class _SettingsAndChromebookDialogState
                             Text(
                               '• Android Subsystem (ARCVM): Includes native BootCompletedReceiver (RECEIVE_BOOT_COMPLETED) to auto-start on boot + PrestonGuestWidgetProvider AppWidget showing the last 10 guests.\n'
                               '• ChromeOS Browser / PWA: Load chromeos_extension/ at chrome://extensions to auto-launch at Chromebook login (chrome.runtime.onStartup) and pin the Last-10-Guests Launcher Widget to the shelf/toolbar.\n'
-                              '• Twice-Daily Schedule: Runs automatically at 7:30 AM and 2:00 PM daily with wake-up catch-up if the Googlebook lid was closed.',
+                              '• Twice-Daily Schedule: Runs inventory searches automatically at 7:30 AM and 2:00 PM daily, and checks Recall Watch vehicles twice daily at 8:30 AM and 2:00 PM for recall fixes (with wake-up catch-up if the Googlebook lid was closed).',
                               style: textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                                 height: 1.45,

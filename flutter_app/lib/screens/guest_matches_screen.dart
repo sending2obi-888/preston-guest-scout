@@ -626,13 +626,13 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
             'Recall fix is available for ${updatedMatch.title}! Sent notification & added an appointment to call ${g.name} to your calendar.';
       } else if (updatedMatch.recallWatchStatus == 'watching_waiting_for_fix') {
         snackText =
-            'Placed ${updatedMatch.title} on Recall Watch — active recall awaits a fix. You will get a notification & calendar appointment to call ${g.name} once a fix is available.';
+            'Placed ${updatedMatch.title} on Recall Watch — active recall awaits a fix. Checked twice daily at 8:30 AM & 2:00 PM; you will get a notification & calendar appointment to call ${g.name} once a fix is available.';
       } else if (updatedMatch.recallWatchStatus == 'no_active_recall') {
         snackText =
-            'Placed ${updatedMatch.title} on Recall Watch — 0 active recalls currently open on VIN ${updatedMatch.vin}. Monitoring NHTSA recalls.';
+            'Placed ${updatedMatch.title} on Recall Watch — 0 active recalls currently open on VIN ${updatedMatch.vin}. Checked twice daily at 8:30 AM & 2:00 PM.';
       } else {
         snackText =
-            'Placed ${updatedMatch.title} on Recall Watch — monitoring NHTSA recall status for ${g.name}.';
+            'Placed ${updatedMatch.title} on Recall Watch — checking NHTSA recall status twice daily at 8:30 AM & 2:00 PM for ${g.name}.';
       }
 
       ScaffoldMessenger.of(context).showSnackBar(

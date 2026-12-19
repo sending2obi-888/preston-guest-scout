@@ -164,10 +164,10 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
             'Recall fix is available for ${_match.title}! Sent notification & added an appointment to call ${_guest.name} to your calendar.';
       } else if (_match.recallWatchStatus == 'watching_waiting_for_fix') {
         snackText =
-            'Placed ${_match.title} on Recall Watch — active recall awaits a fix. You will get a notification & calendar appointment to call ${_guest.name} once a fix is available.';
+            'Placed ${_match.title} on Recall Watch — active recall awaits a fix. Checked twice daily at 8:30 AM & 2:00 PM; you will get a notification & calendar appointment to call ${_guest.name} once a fix is available.';
       } else {
         snackText =
-            'Placed ${_match.title} on Recall Watch — monitoring NHTSA recalls for ${_guest.name}.';
+            'Placed ${_match.title} on Recall Watch — checking NHTSA recalls twice daily at 8:30 AM & 2:00 PM for ${_guest.name}.';
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(duration: const Duration(seconds: 4), content: Text(snackText)),

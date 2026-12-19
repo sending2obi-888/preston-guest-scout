@@ -11,24 +11,36 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Native Kotlin background inventory scanner so Android 10–15 devices can check
- * prestonmotor.com at 7:30 AM & 2:00 PM (or periodically in the background) without
- * requiring a foreground Activity, and immediately post full Android notifications
- * ("<Guest Name> - Match Found - <Vehicle Model>") whenever a new vehicle is found
- * AFTER a guest's first initial search.
+ * Native Kotlin background inventory & Recall Watch scanner so Android 10–15 devices can check:
+ * - prestonmotor.com inventory at 7:30 AM & 2:00 PM (or periodically in the background)
+ * - NHTSA & live VIN open recalls for vehicles on Recall Watch twice daily at 8:30 AM & 2:00 PM
+ * without requiring a foreground Activity, posting heads-up Android notifications and adding
+ * same-day guest call appointments to the calendar when a recall fix becomes available.
  */
 object NativeBackgroundMatchScanner {
     private const val PRESTON_BASE = "https://www.prestonmotor.com"
+    private const val VPIC_BASE = "https://vpic.nhtsa.dot.gov/api/vehicles"
+    private const val NHTSA_API_BASE = "https://api.nhtsa.gov"
+    private const val PRESTON_AUTOCHECK_URL = "https://www.prestonmotor.com/autocheck.aspx"
+    private const val PRESTON_AUTOCHECK_ACCOUNT = "NQAyADAAOAA2ADYAOAA%3d"
     private val isScanning = AtomicBoolean(false)
+    private val isScanningRecallWatch = AtomicBoolean(false)
+    private val storeLock = Any()
 
-    fun runBackgroundScan(context: Context, slotLabel: String = "Scheduled Background Search"): Int {
+    fun runBackgroundScan(
+        context: Context,
+        slotLabel: String = "Scheduled Background Search",
+        scanMode: String = DailySearchAlarmReceiver.SCAN_MODE_INVENTORY_ONLY
+    ): Int {
         if (!isScanning.compareAndSet(false, true)) return 0
+        var postedTotal = 0
         try {
             val storeFile = File(context.filesDir, MainActivity.STORE_FILENAME)
             if (!storeFile.exists()) return 0
@@ -325,16 +337,25 @@ object NativeBackgroundMatchScanner {
                 root.put("matches", finalMatchesArr)
                 root.put("delistedWebsiteVins", delistedObj)
                 root.put("notifications", mergedNotifs)
-                storeFile.writeText(root.toString())
+                synchronized(storeLock) {
+                    storeFile.writeText(root.toString())
+                }
                 refreshWidgetCounts(context, guestsArr, finalMatchesArr)
             }
 
-            return notificationsPosted
+            postedTotal += notificationsPosted
         } catch (_: Exception) {
-            return 0
+            return postedTotal
         } finally {
             isScanning.set(false)
         }
+
+        if (scanMode == DailySearchAlarmReceiver.SCAN_MODE_INVENTORY_AND_RECALL_WATCH) {
+            postedTotal += runRecallWatchScan(context, "2:00 PM Recall Watch Check")
+        } else if (slotLabel == "Periodic Android Background Scan") {
+            postedTotal += maybeRunCatchUpRecallWatchScan(context)
+        }
+        return postedTotal
     }
 
     fun extractVehicleModelLabel(make: String, model: String, title: String): String {
@@ -1191,6 +1212,733 @@ object NativeBackgroundMatchScanner {
             appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_guest_list)
             PrestonGuestWidgetProvider.updateAllWidgets(context)
         } catch (_: Exception) {
+        }
+    }
+
+    private fun maybeRunCatchUpRecallWatchScan(context: Context): Int {
+        return try {
+            val cal = Calendar.getInstance()
+            val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            val dateKey = String.format(
+                Locale.US,
+                "%04d-%02d-%02d",
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH)
+            )
+            val slotInfo: Pair<String, String> = when {
+                mins in (8 * 60 + 30)..(10 * 60) -> Pair("${dateKey}_08:30", "8:30 AM Recall Watch Check")
+                mins in (14 * 60)..(15 * 60 + 30) -> Pair("${dateKey}_14:00", "2:00 PM Recall Watch Check")
+                else -> return 0
+            }
+
+            val storeFile = File(context.filesDir, MainActivity.STORE_FILENAME)
+            if (!storeFile.exists()) return 0
+            val raw = synchronized(storeLock) { storeFile.readText() }
+            if (raw.isBlank()) return 0
+            val root = JSONObject(raw)
+            val settingsObj = root.optJSONObject("settings") ?: JSONObject()
+            val completedArr = settingsObj.optJSONArray("completedRecallWatchSlots") ?: JSONArray()
+            for (i in 0 until completedArr.length()) {
+                if (completedArr.optString(i, "") == slotInfo.first) {
+                    return 0
+                }
+            }
+            runRecallWatchScan(context, slotInfo.second)
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private data class NativeRecallCampaign(
+        val campaignNumber: String,
+        val oemRecallNumber: String,
+        val applicability: String,
+        val completionStatus: String,
+        val remedyAvailable: Boolean
+    ) {
+        val isIncomplete: Boolean
+            get() = completionStatus != "complete" &&
+                completionStatus != "not_applicable" &&
+                !Regex("other\\s+(?:engine|powertrain)", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(applicability)
+
+        val isRemedyUnavailable: Boolean
+            get() = completionStatus == "incomplete_no_remedy" || !remedyAvailable
+    }
+
+    fun runRecallWatchScan(
+        context: Context,
+        slotLabel: String = "8:30 AM Recall Watch Check"
+    ): Int {
+        if (!isScanningRecallWatch.compareAndSet(false, true)) return 0
+        try {
+            val storeFile = File(context.filesDir, MainActivity.STORE_FILENAME)
+            if (!storeFile.exists()) return 0
+            val rawText = synchronized(storeLock) { storeFile.readText() }
+            if (rawText.isBlank()) return 0
+
+            val root = JSONObject(rawText)
+            val guestsArr = root.optJSONArray("guests") ?: JSONArray()
+            val matchesArr = root.optJSONArray("matches") ?: JSONArray()
+            val notifsArr = root.optJSONArray("notifications") ?: JSONArray()
+            val calendarEventsArr = root.optJSONArray("calendarEvents") ?: JSONArray()
+            val settingsObj = root.optJSONObject("settings") ?: JSONObject()
+            val overridesObj = root.optJSONObject("recallStatusOverrides") ?: JSONObject()
+
+            val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val nowDate = Date()
+            val nowIso = isoFmt.format(nowDate)
+
+            val cal = Calendar.getInstance()
+            val dateKey = String.format(
+                Locale.US,
+                "%04d-%02d-%02d",
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH) + 1,
+                cal.get(Calendar.DAY_OF_MONTH)
+            )
+            val lowerSlot = slotLabel.lowercase(Locale.US)
+            val slotCode = when {
+                lowerSlot.contains("8:30") || lowerSlot.contains("08:30") -> "08:30"
+                lowerSlot.contains("2:00") || lowerSlot.contains("14:00") -> "14:00"
+                else -> ""
+            }
+
+            var settingsMutated = false
+            if (slotCode.isNotEmpty()) {
+                val rwKey = "${dateKey}_$slotCode"
+                val existingCompleted = mutableListOf<String>()
+                val rawCompleted = settingsObj.optJSONArray("completedRecallWatchSlots")
+                if (rawCompleted != null) {
+                    for (i in 0 until rawCompleted.length()) {
+                        val s = rawCompleted.optString(i, "").trim()
+                        if (s.isNotEmpty()) existingCompleted.add(s)
+                    }
+                }
+                if (!existingCompleted.contains(rwKey)) {
+                    existingCompleted.add(rwKey)
+                    val trimmed = if (existingCompleted.size > 40) {
+                        existingCompleted.subList(existingCompleted.size - 40, existingCompleted.size)
+                    } else {
+                        existingCompleted
+                    }
+                    val nextCompletedArr = JSONArray()
+                    trimmed.forEach { nextCompletedArr.put(it) }
+                    settingsObj.put("completedRecallWatchSlots", nextCompletedArr)
+                }
+            }
+            settingsObj.put("lastRecallWatchCheckSlot", slotLabel)
+            settingsObj.put("lastRecallWatchCheckedAt", nowIso)
+            root.put("settings", settingsObj)
+            settingsMutated = true
+
+            val guestsById = HashMap<String, JSONObject>()
+            for (i in 0 until guestsArr.length()) {
+                val g = guestsArr.optJSONObject(i) ?: continue
+                val gid = g.optString("id", "").trim()
+                if (gid.isNotEmpty()) guestsById[gid] = g
+            }
+
+            val candidates = mutableListOf<JSONObject>()
+            for (i in 0 until matchesArr.length()) {
+                val m = matchesArr.optJSONObject(i) ?: continue
+                val onWatch = m.optBoolean("isOnRecallWatch", false) || m.optInt("isOnRecallWatch", 0) == 1
+                if (!onWatch) continue
+                if (m.optString("recallWatchFixNotifiedAt", "").trim().isNotEmpty()) continue
+                val vin = m.optString("vin", "").trim().uppercase(Locale.US)
+                if (!Regex("^[A-HJ-NPR-Z0-9]{17}$").matches(vin)) continue
+                candidates.add(m)
+            }
+
+            if (candidates.isEmpty()) {
+                if (settingsMutated) {
+                    synchronized(storeLock) {
+                        storeFile.writeText(root.toString())
+                    }
+                }
+                return 0
+            }
+
+            val campaignsByVin = HashMap<String, List<NativeRecallCampaign>>()
+            val newNotifsToPrepend = mutableListOf<JSONObject>()
+            val newCalEventsToPrepend = mutableListOf<JSONObject>()
+            var fixesPosted = 0
+            val tzId = settingsObj.optString("timezone", "").trim().ifEmpty { TimeZone.getDefault().id }
+
+            for (matchObj in candidates) {
+                val vin = matchObj.optString("vin", "").trim().uppercase(Locale.US)
+                val gid = matchObj.optString("guestId", "").trim()
+                val guestObj = guestsById[gid] ?: continue
+
+                val campaigns = campaignsByVin[vin] ?: fetchNativeVinRecalls(vin, overridesObj)?.also {
+                    campaignsByVin[vin] = it
+                } ?: continue
+
+                val prevStatus = matchObj.optString("recallWatchStatus", "").trim()
+                val isInitialPlacement = prevStatus.isEmpty() || prevStatus == "pending_check"
+                val addedAt = matchObj.optString("recallWatchAddedAt", "").trim().ifEmpty { nowIso }
+                val prevCampaigns = mutableListOf<String>()
+                val prevArr = matchObj.optJSONArray("recallWatchCampaigns")
+                if (prevArr != null) {
+                    for (ci in 0 until prevArr.length()) {
+                        val cid = prevArr.optString(ci, "").trim()
+                        if (cid.isNotEmpty()) prevCampaigns.add(cid)
+                    }
+                }
+
+                val incompleteNow = campaigns.filter { it.isIncomplete }
+                val noRemedyNow = incompleteNow.filter { it.isRemedyUnavailable }
+
+                var triggerFixAlert = false
+                var badge = ""
+
+                if (noRemedyNow.isNotEmpty()) {
+                    badge = formatNativeRecallBadges(noRemedyNow)
+                    val trackedArr = JSONArray()
+                    incompleteNow.map { it.campaignNumber.trim() }.filter { it.isNotEmpty() }
+                        .forEach { trackedArr.put(it) }
+                    matchObj.put("isOnRecallWatch", true)
+                    matchObj.put("recallWatchAddedAt", addedAt)
+                    matchObj.put("recallWatchUpdatedAt", nowIso)
+                    matchObj.put("recallWatchStatus", "watching_waiting_for_fix")
+                    matchObj.put(
+                        "recallWatchSummary",
+                        "Active Recall ($badge) — Waiting for Manufacturer Fix • Checked Daily at 8:30 AM & 2:00 PM"
+                    )
+                    matchObj.put("recallWatchCampaigns", trackedArr)
+                    matchObj.put("recallWatchLastCheckedAt", nowIso)
+                } else if (incompleteNow.isNotEmpty()) {
+                    badge = formatNativeRecallBadges(incompleteNow)
+                    val trackedArr = JSONArray()
+                    incompleteNow.map { it.campaignNumber.trim() }.filter { it.isNotEmpty() }
+                        .forEach { trackedArr.put(it) }
+                    matchObj.put("isOnRecallWatch", true)
+                    matchObj.put("recallWatchAddedAt", addedAt)
+                    matchObj.put("recallWatchUpdatedAt", nowIso)
+                    matchObj.put("recallWatchStatus", "fix_available")
+                    matchObj.put(
+                        "recallWatchSummary",
+                        "Recall Fix Available ($badge) — Call Appointment Added to Calendar"
+                    )
+                    matchObj.put("recallWatchCampaigns", trackedArr)
+                    matchObj.put("recallWatchLastCheckedAt", nowIso)
+                    matchObj.put("recallWatchFixNotifiedAt", nowIso)
+                    triggerFixAlert = true
+                } else if (!isInitialPlacement && prevStatus == "watching_waiting_for_fix") {
+                    val matchedComplete = campaigns.filter { prevCampaigns.contains(it.campaignNumber.trim()) }
+                    badge = if (matchedComplete.isNotEmpty()) {
+                        formatNativeRecallBadges(matchedComplete)
+                    } else if (prevCampaigns.isNotEmpty()) {
+                        prevCampaigns.joinToString(", ")
+                    } else {
+                        "Recall"
+                    }
+                    val trackedArr = JSONArray()
+                    prevCampaigns.forEach { trackedArr.put(it) }
+                    matchObj.put("isOnRecallWatch", true)
+                    matchObj.put("recallWatchAddedAt", addedAt)
+                    matchObj.put("recallWatchUpdatedAt", nowIso)
+                    matchObj.put("recallWatchStatus", "fix_available")
+                    matchObj.put(
+                        "recallWatchSummary",
+                        "Recall Fix Completed ($badge) — Call Appointment Added to Calendar"
+                    )
+                    matchObj.put("recallWatchCampaigns", trackedArr)
+                    matchObj.put("recallWatchLastCheckedAt", nowIso)
+                    matchObj.put("recallWatchFixNotifiedAt", nowIso)
+                    triggerFixAlert = true
+                } else {
+                    matchObj.put("isOnRecallWatch", true)
+                    matchObj.put("recallWatchAddedAt", addedAt)
+                    matchObj.put("recallWatchUpdatedAt", nowIso)
+                    matchObj.put("recallWatchStatus", "no_active_recall")
+                    matchObj.put(
+                        "recallWatchSummary",
+                        "No Active Recalls Currently Open — Checked Daily at 8:30 AM & 2:00 PM"
+                    )
+                    matchObj.put("recallWatchCampaigns", JSONArray())
+                    matchObj.put("recallWatchLastCheckedAt", nowIso)
+                }
+
+                if (triggerFixAlert) {
+                    guestObj.put("updatedAt", nowIso)
+                    val guestName = guestObj.optString("name", "Client").trim().ifEmpty { "Client" }
+                    val guestPhone = guestObj.optString("phone", "").trim()
+                    val makeStr = matchObj.optString("make", "").trim()
+                    val modelStr = matchObj.optString("model", "").trim()
+                    val titleStr = matchObj.optString("title", "").trim()
+                    val locationStr = matchObj.optString("location", "").trim()
+                        .ifEmpty { "Preston Automotive Group" }
+                    val priceVal = if (matchObj.has("price")) matchObj.optDouble("price") else null
+                    val modelLabel = extractVehicleModelLabel(makeStr, modelStr, titleStr)
+                    val notifTitle = "$guestName - Recall Fix Available - $modelLabel"
+                    val vehDisplay = titleStr.ifEmpty { modelLabel }
+                    val badgeSuffix = if (badge.isNotEmpty()) " ($badge)" else ""
+                    val subtitle = "Recall fix available for $vehDisplay$badgeSuffix • Call $guestName"
+                    val notifId = "notif-recall-fix-$gid-$vin-${System.currentTimeMillis()}"
+
+                    val notifObj = JSONObject().apply {
+                        put("id", notifId)
+                        put("guestId", gid)
+                        put("guestName", guestName)
+                        put("guestPhone", guestPhone)
+                        put("vin", vin)
+                        put("vehicleModel", modelLabel)
+                        put("vehicleTitle", titleStr)
+                        put("message", notifTitle)
+                        put("alertType", "recall_fix_available")
+                        put("subtitle", subtitle)
+                        put("location", locationStr)
+                        if (priceVal != null && priceVal > 0.0) put("price", priceVal)
+                        put("createdAt", nowIso)
+                        put("read", false)
+                    }
+                    newNotifsToPrepend.add(notifObj)
+
+                    val calEventObj = createNativeRecallFixCalendarAppointment(
+                        context = context,
+                        guestId = gid,
+                        guestName = guestName,
+                        guestPhone = guestPhone,
+                        vin = vin,
+                        modelLabel = modelLabel,
+                        vehicleTitle = titleStr,
+                        location = locationStr,
+                        recallSummary = matchObj.optString("recallWatchSummary", ""),
+                        timeZoneId = tzId,
+                        nowIso = nowIso
+                    )
+                    newCalEventsToPrepend.add(calEventObj)
+
+                    val posted = MatchNotificationHelper.postMatchNotification(
+                        context = context,
+                        notifId = notifId.hashCode() and 0x7fffffff,
+                        guestId = gid,
+                        guestName = guestName,
+                        guestPhone = guestPhone,
+                        vehicleModel = modelLabel,
+                        vehicleTitle = titleStr,
+                        price = priceVal,
+                        location = locationStr,
+                        alertType = "recall_fix_available",
+                        fallbackTitle = notifTitle,
+                        fallbackBody = subtitle
+                    )
+                    if (posted) fixesPosted++
+                }
+            }
+
+            if (newNotifsToPrepend.isNotEmpty()) {
+                val mergedNotifs = JSONArray()
+                newNotifsToPrepend.forEach { mergedNotifs.put(it) }
+                for (i in 0 until notifsArr.length()) {
+                    notifsArr.optJSONObject(i)?.let { mergedNotifs.put(it) }
+                }
+                root.put("notifications", mergedNotifs)
+            }
+            if (newCalEventsToPrepend.isNotEmpty()) {
+                val dedupeIds = newCalEventsToPrepend.map { it.optString("id", "") }.toHashSet()
+                val mergedCal = JSONArray()
+                newCalEventsToPrepend.forEach { mergedCal.put(it) }
+                for (i in 0 until calendarEventsArr.length()) {
+                    val ev = calendarEventsArr.optJSONObject(i) ?: continue
+                    if (!dedupeIds.contains(ev.optString("id", ""))) {
+                        mergedCal.put(ev)
+                    }
+                }
+                root.put("calendarEvents", mergedCal)
+            }
+
+            synchronized(storeLock) {
+                storeFile.writeText(root.toString())
+            }
+            return fixesPosted
+        } catch (_: Exception) {
+            return 0
+        } finally {
+            isScanningRecallWatch.set(false)
+        }
+    }
+
+    private fun formatNativeRecallBadges(list: List<NativeRecallCampaign>): String {
+        return list.take(3).joinToString(", ") { c ->
+            when {
+                c.campaignNumber.isNotEmpty() && c.oemRecallNumber.isNotEmpty() ->
+                    "${c.campaignNumber} / OEM #${c.oemRecallNumber}"
+                c.campaignNumber.isNotEmpty() -> c.campaignNumber
+                c.oemRecallNumber.isNotEmpty() -> "OEM #${c.oemRecallNumber}"
+                else -> "Open Recall"
+            }
+        }
+    }
+
+    private fun isNativeRemedyUnavailableText(vararg texts: String): Boolean {
+        val combined = texts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+        return Regex(
+            "remedy\\s+(?:is\\s+)?not\\s+(?:yet\\s+)?available|remedy\\s+(?:is\\s+)?currently\\s+under\\s+development|remedy\\s+under\\s+development|parts\\s+are\\s+not\\s+(?:yet\\s+)?available",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(combined)
+    }
+
+    private fun normalizeNhtsaPrefix(rawCampaign: String): String {
+        val cleaned = rawCampaign.uppercase(Locale.US).replace(Regex("[\\s\\-]+"), "").trim()
+        if (cleaned.isEmpty() || cleaned == "NA" || cleaned == "N/A") return ""
+        return if (Regex("^\\d{2}[A-Z]\\d{3}000$").matches(cleaned)) cleaned.substring(0, 6) else cleaned
+    }
+
+    private fun extractOemRecallCode(vararg texts: String): String {
+        val combined = texts.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+        if (combined.isEmpty()) return ""
+        val patterns = listOf(
+            Regex(
+                "(?:number\\s+for\\s+this\\s+recall\\s+is|recall\\s+number\\s+(?:for\\s+this\\s+recall\\s+)?is|campaign\\s+number\\s+is)\\s+([A-Z0-9][A-Z0-9\\-]{1,14})",
+                RegexOption.IGNORE_CASE
+            ),
+            Regex(
+                "manufacturer(?:'s)?\\s+recall\\s+(?:number|code|id)\\s*[:#]?\\s*([A-Z0-9][A-Z0-9\\-]{1,14})",
+                RegexOption.IGNORE_CASE
+            )
+        )
+        for (re in patterns) {
+            val m = re.find(combined)
+            val cand = m?.groupValues?.getOrNull(1)
+                ?.replace(Regex("[.,;:]+$"), "")
+                ?.uppercase(Locale.US)
+                ?.trim()
+                ?: continue
+            if (cand.length >= 2 && cand.any { it.isDigit() }) return cand
+        }
+        return ""
+    }
+
+    private fun encodeVinUtf16LeBase64(vin: String): String {
+        val upper = vin.trim().uppercase(Locale.US)
+        val bytes = ByteArray(upper.length * 2)
+        for (i in upper.indices) {
+            val code = upper[i].code
+            bytes[i * 2] = (code and 0xff).toByte()
+            bytes[i * 2 + 1] = ((code shr 8) and 0xff).toByte()
+        }
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+
+    private data class NativeVinOpenRecall(
+        val nhtsaPrefix: String,
+        val oemRecallNumber: String,
+        val description: String,
+        val statusText: String
+    )
+
+    private fun fetchNativeVinOpenRecalls(vin: String): Pair<Boolean, List<NativeVinOpenRecall>> {
+        return try {
+            val sv = URLEncoder.encode(encodeVinUtf16LeBase64(vin), "UTF-8")
+            val html = httpGetText("$PRESTON_AUTOCHECK_URL?sv=$sv&ac=$PRESTON_AUTOCHECK_ACCOUNT", 10_000)
+            if (html.isBlank() ||
+                (!Regex("Open\\s+Recall\\s+Check", RegexOption.IGNORE_CASE).containsMatchIn(html) &&
+                    !html.contains("id=\"recallSection\""))
+            ) {
+                return Pair(false, emptyList())
+            }
+            val noOpen = Regex("\\bNo\\s+Open\\s+Recalls\\b", RegexOption.IGNORE_CASE).containsMatchIn(html) ||
+                Regex("AutoCheck\\s+found\\s+no\\s+open\\s+recalls", RegexOption.IGNORE_CASE).containsMatchIn(html)
+            val openItems = mutableListOf<NativeVinOpenRecall>()
+            val secIdx = html.indexOf("id=\"recallSection\"")
+            if (secIdx >= 0) {
+                val afterSec = html.substring(secIdx)
+                val bodyStart = afterSec.indexOf("<div class=\"rTableBody\">")
+                val mobileMarker = afterSec.indexOf("<!-- Mobile -->")
+                val serviceMarker = afterSec.indexOf("id=\"serviceHistorySummary\"")
+                val endBound = when {
+                    mobileMarker > bodyStart -> mobileMarker
+                    serviceMarker > bodyStart -> serviceMarker
+                    else -> afterSec.length.coerceAtMost(16_000)
+                }
+                if (bodyStart >= 0 && endBound > bodyStart) {
+                    val tableHtml = afterSec.substring(bodyStart, endBound)
+                    val rows = tableHtml.split(Regex("<div\\s+class=\"rTableRow\">", RegexOption.IGNORE_CASE))
+                    for (rIdx in 1 until rows.size) {
+                        val cells = Regex(
+                            "<div\\s+class=\"rTableCell[^\"]*\">([\\s\\S]*?)</div>",
+                            RegexOption.IGNORE_CASE
+                        ).findAll(rows[rIdx]).map { m ->
+                            m.groupValues[1]
+                                .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), " | ")
+                                .replace(Regex("<[^>]+>"), " ")
+                                .replace("&nbsp;", " ")
+                                .replace("&amp;", "&")
+                                .replace(Regex("\\s+"), " ")
+                                .trim()
+                        }.toList()
+                        if (cells.size < 3) continue
+                        val idsParts = cells[2].replace("|", " ").split("/").map { it.trim() }
+                        val nhtsaPref = normalizeNhtsaPrefix(idsParts.getOrElse(0) { "" })
+                        val rawOem = idsParts.getOrElse(1) { "" }.uppercase(Locale.US).replace(Regex("\\s+"), "")
+                        val oemNum = if (rawOem != "NA" && rawOem != "N/A") rawOem else ""
+                        val descRaw = cells.getOrElse(3) { "" }
+                        var statusTxt = ""
+                        val descSegs = mutableListOf<String>()
+                        for (seg in descRaw.split("|").map { it.trim() }.filter { it.isNotEmpty() }) {
+                            val st = Regex("^Status:\\s*(.+)$", RegexOption.IGNORE_CASE).find(seg)
+                            if (st != null) {
+                                statusTxt = st.groupValues[1].trim()
+                            } else {
+                                descSegs.add(seg)
+                            }
+                        }
+                        openItems.add(
+                            NativeVinOpenRecall(
+                                nhtsaPrefix = nhtsaPref,
+                                oemRecallNumber = oemNum,
+                                description = descSegs.joinToString(" — ").ifEmpty { descRaw },
+                                statusText = statusTxt
+                            )
+                        )
+                    }
+                }
+            }
+            val verified = noOpen || openItems.isNotEmpty() ||
+                Regex("AutoCheck\\s+found\\s*<span[^>]*>\\s*\\d+\\s*</span>\\s*open\\s+recall", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(html)
+            Pair(verified, openItems)
+        } catch (_: Exception) {
+            Pair(false, emptyList())
+        }
+    }
+
+    private fun fetchNativeVinRecalls(
+        vin: String,
+        overridesObj: JSONObject
+    ): List<NativeRecallCampaign>? {
+        return try {
+            val decodeJsonStr = httpGetText("$VPIC_BASE/DecodeVinValuesExtended/$vin?format=json", 12_000)
+            if (decodeJsonStr.isBlank()) return null
+            val decodeRoot = JSONObject(decodeJsonStr)
+            val row = decodeRoot.optJSONArray("Results")?.optJSONObject(0) ?: return null
+            val make = row.optString("Make", "").trim()
+            val model = row.optString("Model", "").trim()
+            val year = row.optString("ModelYear", "").trim()
+            if (make.isEmpty() || model.isEmpty() || year.isEmpty()) return null
+
+            val openPair = fetchNativeVinOpenRecalls(vin)
+            val vinOpenVerified = openPair.first
+            val openList = openPair.second
+
+            val nhtsaUrl = "$NHTSA_API_BASE/recalls/recallsByVehicle?make=${URLEncoder.encode(make, "UTF-8")}" +
+                "&model=${URLEncoder.encode(model, "UTF-8")}&modelYear=${URLEncoder.encode(year, "UTF-8")}"
+            val recallsStr = httpGetText(nhtsaUrl, 12_000)
+            val rawArr = if (recallsStr.isNotBlank()) {
+                JSONObject(recallsStr).optJSONArray("results") ?: JSONArray()
+            } else {
+                JSONArray()
+            }
+
+            val matchedOpenIndices = HashSet<Int>()
+            val out = mutableListOf<NativeRecallCampaign>()
+
+            for (i in 0 until rawArr.length()) {
+                val r = rawArr.optJSONObject(i) ?: continue
+                val campaignNum = r.optString("NHTSACampaignNumber", "").trim()
+                val summary = r.optString("Summary", "").trim()
+                val remedy = r.optString("Remedy", "").trim()
+                val notes = r.optString("Notes", "").trim()
+                val recPrefix = normalizeNhtsaPrefix(campaignNum)
+                val recOem = extractOemRecallCode(remedy, summary, notes)
+
+                var matchedOpen: NativeVinOpenRecall? = null
+                for (oi in openList.indices) {
+                    val item = openList[oi]
+                    val prefMatch = recPrefix.isNotEmpty() && item.nhtsaPrefix.isNotEmpty() && recPrefix == item.nhtsaPrefix
+                    val oemMatch = recOem.isNotEmpty() && item.oemRecallNumber.isNotEmpty() && recOem == item.oemRecallNumber
+                    if (prefMatch || oemMatch) {
+                        matchedOpen = item
+                        matchedOpenIndices.add(oi)
+                        break
+                    }
+                }
+
+                val finalOem = recOem.ifEmpty { matchedOpen?.oemRecallNumber ?: "" }
+                val manualStatus = overridesObj.optString("$vin::$campaignNum", "").trim().lowercase(Locale.US)
+                val noRemedy = isNativeRemedyUnavailableText(remedy, matchedOpen?.statusText ?: "")
+
+                when {
+                    manualStatus == "complete" -> {
+                        out.add(NativeRecallCampaign(campaignNum, finalOem, "", "complete", !noRemedy))
+                    }
+                    manualStatus == "incomplete" -> {
+                        out.add(
+                            NativeRecallCampaign(
+                                campaignNum,
+                                finalOem,
+                                "",
+                                if (noRemedy) "incomplete_no_remedy" else "incomplete",
+                                !noRemedy
+                            )
+                        )
+                    }
+                    matchedOpen != null -> {
+                        val openNoRemedy = isNativeRemedyUnavailableText(remedy, matchedOpen.statusText)
+                        out.add(
+                            NativeRecallCampaign(
+                                campaignNum,
+                                finalOem,
+                                "Confirmed Open on This VIN",
+                                if (openNoRemedy) "incomplete_no_remedy" else "incomplete",
+                                !openNoRemedy
+                            )
+                        )
+                    }
+                    vinOpenVerified -> {
+                        out.add(NativeRecallCampaign(campaignNum, finalOem, "", "complete", true))
+                    }
+                    else -> {
+                        out.add(NativeRecallCampaign(campaignNum, finalOem, "", "unverified", !noRemedy))
+                    }
+                }
+            }
+
+            for (oi in openList.indices) {
+                if (matchedOpenIndices.contains(oi)) continue
+                val openItem = openList[oi]
+                val campaignNum = when {
+                    openItem.nhtsaPrefix.isNotEmpty() -> "${openItem.nhtsaPrefix}000"
+                    openItem.oemRecallNumber.isNotEmpty() -> "OEM-${openItem.oemRecallNumber}"
+                    else -> "OPEN-${oi + 1}"
+                }
+                val manualStatus = overridesObj.optString("$vin::$campaignNum", "").trim().lowercase(Locale.US)
+                val openNoRemedy = isNativeRemedyUnavailableText(openItem.statusText, openItem.description)
+                val compStatus = when (manualStatus) {
+                    "complete" -> "complete"
+                    else -> if (openNoRemedy) "incomplete_no_remedy" else "incomplete"
+                }
+                out.add(
+                    NativeRecallCampaign(
+                        campaignNum,
+                        openItem.oemRecallNumber,
+                        "Confirmed Open on This VIN",
+                        compStatus,
+                        !openNoRemedy
+                    )
+                )
+            }
+
+            out
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun createNativeRecallFixCalendarAppointment(
+        context: Context,
+        guestId: String,
+        guestName: String,
+        guestPhone: String,
+        vin: String,
+        modelLabel: String,
+        vehicleTitle: String,
+        location: String,
+        recallSummary: String,
+        timeZoneId: String,
+        nowIso: String
+    ): JSONObject {
+        val localCal = Calendar.getInstance()
+        val nowMin = localCal.get(Calendar.HOUR_OF_DAY) * 60 + localCal.get(Calendar.MINUTE)
+        var durationMin = 30
+        val startMin = when {
+            nowMin < 9 * 60 + 30 -> 10 * 60
+            nowMin <= 17 * 60 -> ((nowMin + 30 + 14) / 15) * 15
+            nowMin <= 23 * 60 + 15 -> ((nowMin + 15 + 4) / 5) * 5
+            else -> {
+                val s = (nowMin + 1).coerceAtMost(23 * 60 + 45)
+                val rem = (23 * 60 + 58) - s
+                durationMin = if (rem >= 10) rem else 10
+                s
+            }
+        }
+        val startCal = (localCal.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, startMin / 60)
+            set(Calendar.MINUTE, startMin % 60)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val maxEndCal = (localCal.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 58)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val rawEndMs = startCal.timeInMillis + durationMin * 60_000L
+        val endMs = rawEndMs.coerceAtMost(maxEndCal.timeInMillis)
+
+        val title = "Call $guestName — Recall Fix Available: $modelLabel"
+        val descLines = mutableListOf(
+            "Recall Watch Fix Alert for $guestName",
+            if (guestPhone.isNotEmpty()) "Phone: $guestPhone" else "",
+            "Vehicle: ${vehicleTitle.ifEmpty { modelLabel }}",
+            "VIN: $vin",
+            if (recallSummary.isNotEmpty()) "Status: $recallSummary" else ""
+        ).filter { it.isNotEmpty() }
+        val description = descLines.joinToString("\n")
+
+        val insertRes = MainActivity.insertCalendarEventWithContext(
+            context = context,
+            title = title,
+            description = description,
+            location = location,
+            startEpochMs = startCal.timeInMillis,
+            endEpochMs = endMs,
+            timeZoneId = timeZoneId
+        )
+
+        val finalStartMs = (insertRes["startEpochMs"] as? Long) ?: startCal.timeInMillis
+        val finalEndMs = (insertRes["endEpochMs"] as? Long) ?: endMs
+        val createdNative = insertRes["created"] == true
+        val externalId = (insertRes["eventId"] as? String) ?: ""
+        val provider = if (createdNative) "android_calendar_provider" else "in_app_calendar"
+
+        val localIsoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US)
+        val dateOnlyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+        return JSONObject().apply {
+            put("id", "cal-recall-fix-$guestId-$vin")
+            put("guestId", guestId)
+            put("guestName", guestName)
+            put("guestPhone", guestPhone)
+            put("eventDate", dateOnlyFmt.format(Date(finalStartMs)))
+            put("startAt", localIsoFmt.format(Date(finalStartMs)))
+            put("endAt", localIsoFmt.format(Date(finalEndMs)))
+            put("title", title)
+            put("description", description)
+            put("location", location)
+            put("vehicleSummary", "$modelLabel • Recall Fix Available")
+            put("externalEventId", externalId)
+            put("calendarLink", "")
+            put("provider", provider)
+            put("createdAt", nowIso)
+        }
+    }
+
+    private fun httpGetText(urlStr: String, timeoutMs: Int = 10_000): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+            )
+            setRequestProperty("Accept", "application/json,text/html,*/*")
+        }
+        return try {
+            if (conn.responseCode in 200..299) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                ""
+            }
+        } finally {
+            conn.disconnect()
         }
     }
 }

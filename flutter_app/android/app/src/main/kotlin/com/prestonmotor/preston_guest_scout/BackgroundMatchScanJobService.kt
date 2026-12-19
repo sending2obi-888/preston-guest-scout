@@ -21,6 +21,26 @@ class BackgroundMatchScanJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         cancelled.set(false)
         val slotLabel = params?.extras?.getString(KEY_SLOT_LABEL) ?: "Background Inventory Scan"
+        val scanMode = params?.extras?.getString(KEY_SCAN_MODE)
+            ?: DailySearchAlarmReceiver.SCAN_MODE_INVENTORY_ONLY
+
+        if (scanMode == DailySearchAlarmReceiver.SCAN_MODE_RECALL_WATCH_ONLY) {
+            if (MainActivity.dispatchForegroundRecallWatchCheck(slotLabel)) {
+                jobFinished(params, false)
+                return false
+            }
+            val appCtx = applicationContext
+            workerThread = Thread {
+                try {
+                    if (!cancelled.get()) {
+                        NativeBackgroundMatchScanner.runRecallWatchScan(appCtx, slotLabel)
+                    }
+                } finally {
+                    jobFinished(params, false)
+                }
+            }.also { it.start() }
+            return true
+        }
 
         // If MainActivity is currently open in the foreground, let the live Flutter engine run the scan
         if (MainActivity.dispatchForegroundScheduledSearch(slotLabel)) {
@@ -32,7 +52,7 @@ class BackgroundMatchScanJobService : JobService() {
         workerThread = Thread {
             try {
                 if (!cancelled.get()) {
-                    NativeBackgroundMatchScanner.runBackgroundScan(appCtx, slotLabel)
+                    NativeBackgroundMatchScanner.runBackgroundScan(appCtx, slotLabel, scanMode)
                 }
             } finally {
                 jobFinished(params, false)
@@ -50,8 +70,10 @@ class BackgroundMatchScanJobService : JobService() {
 
     companion object {
         private const val JOB_ID_PERIODIC_SCAN = 40730
+        private const val JOB_ID_IMMEDIATE_RECALL_WATCH_SCAN = 40830
         private const val JOB_ID_IMMEDIATE_ALARM_SCAN = 41400
         private const val KEY_SLOT_LABEL = "slot_label"
+        private const val KEY_SCAN_MODE = "scan_mode"
 
         fun schedulePeriodicBackgroundScan(context: Context) {
             val scheduler =
@@ -62,6 +84,7 @@ class BackgroundMatchScanJobService : JobService() {
             val component = ComponentName(context, BackgroundMatchScanJobService::class.java)
             val extras = PersistableBundle().apply {
                 putString(KEY_SLOT_LABEL, "Periodic Android Background Scan")
+                putString(KEY_SCAN_MODE, DailySearchAlarmReceiver.SCAN_MODE_INVENTORY_ONLY)
             }
             // Check inventory periodically in background with network connectivity & persist across reboot
             val jobInfo = JobInfo.Builder(JOB_ID_PERIODIC_SCAN, component)
@@ -77,14 +100,39 @@ class BackgroundMatchScanJobService : JobService() {
             }
         }
 
-        fun enqueueImmediateAlarmScan(context: Context, slotLabel: String) {
+        fun enqueueImmediateAlarmScan(
+            context: Context,
+            slotLabel: String,
+            scanMode: String = DailySearchAlarmReceiver.SCAN_MODE_INVENTORY_ONLY
+        ) {
             val scheduler =
                 context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             val component = ComponentName(context, BackgroundMatchScanJobService::class.java)
             val extras = PersistableBundle().apply {
                 putString(KEY_SLOT_LABEL, slotLabel)
+                putString(KEY_SCAN_MODE, scanMode)
             }
             val jobInfo = JobInfo.Builder(JOB_ID_IMMEDIATE_ALARM_SCAN, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setOverrideDeadline(60_000L)
+                .setExtras(extras)
+                .build()
+
+            try {
+                scheduler.schedule(jobInfo)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun enqueueImmediateRecallWatchScan(context: Context, slotLabel: String) {
+            val scheduler =
+                context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+            val component = ComponentName(context, BackgroundMatchScanJobService::class.java)
+            val extras = PersistableBundle().apply {
+                putString(KEY_SLOT_LABEL, slotLabel)
+                putString(KEY_SCAN_MODE, DailySearchAlarmReceiver.SCAN_MODE_RECALL_WATCH_ONLY)
+            }
+            val jobInfo = JobInfo.Builder(JOB_ID_IMMEDIATE_RECALL_WATCH_SCAN, component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setOverrideDeadline(60_000L)
                 .setExtras(extras)

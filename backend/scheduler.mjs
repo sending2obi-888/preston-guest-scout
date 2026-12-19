@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   db,
   getSetting,
+  setSetting,
   mapGuestRow,
   mapMatchRow,
   formatVehicleTargetLabel,
@@ -940,13 +941,31 @@ export async function runSearchForAllActiveGuests(
   }
 }
 
-export function startTwiceDailyScheduler() {
+export function startTwiceDailyScheduler({ onScheduledRecallWatchCheck } = {}) {
+  const readCompletedRecallWatchSlots = () => {
+    try {
+      const parsed = JSON.parse(getSetting('completed_recall_watch_slots') || '[]');
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const markRecallWatchSlotCompleted = (rwKey) => {
+    const existing = readCompletedRecallWatchSlots();
+    if (!existing.includes(rwKey)) {
+      existing.push(rwKey);
+      const trimmed = existing.length > 40 ? existing.slice(-40) : existing;
+      setSetting('completed_recall_watch_slots', JSON.stringify(trimmed));
+    }
+  };
+
   const checkSchedule = async () => {
     try {
       const timeZone = getSetting('timezone') || 'America/New_York';
       const zoned = getZonedParts(new Date(), timeZone);
 
-      // Slot 1: 7:30 AM (catch-up window 07:30 -> 09:00 if Chromebook wakes up slightly later)
+      // Slot 1a: 7:30 AM guest inventory search (catch-up window 07:30 -> 09:00)
       if (zoned.minutesOfDay >= 7 * 60 + 30 && zoned.minutesOfDay <= 9 * 60) {
         const slotKey = `${zoned.dateStr}_07:30`;
         const exists = db
@@ -958,7 +977,21 @@ export function startTwiceDailyScheduler() {
         }
       }
 
-      // Slot 2: 2:00 PM (14:00, catch-up window 14:00 -> 15:30)
+      // Slot 1b: 8:30 AM Recall Watch check (catch-up window 08:30 -> 10:00)
+      if (
+        typeof onScheduledRecallWatchCheck === 'function' &&
+        zoned.minutesOfDay >= 8 * 60 + 30 &&
+        zoned.minutesOfDay <= 10 * 60
+      ) {
+        const rwKey = `${zoned.dateStr}_08:30`;
+        if (!readCompletedRecallWatchSlots().includes(rwKey)) {
+          markRecallWatchSlotCompleted(rwKey);
+          console.log(`[Scheduler] Triggering 8:30 AM Recall Watch check (${rwKey})`);
+          await onScheduledRecallWatchCheck('8:30 AM Recall Watch Check');
+        }
+      }
+
+      // Slot 2a: 2:00 PM guest inventory search (14:00, catch-up window 14:00 -> 15:30)
       if (zoned.minutesOfDay >= 14 * 60 && zoned.minutesOfDay <= 15 * 60 + 30) {
         const slotKey = `${zoned.dateStr}_14:00`;
         const exists = db
@@ -967,6 +1000,20 @@ export function startTwiceDailyScheduler() {
         if (!exists) {
           console.log(`[Scheduler] Triggering 2:00 PM daily search (${slotKey})`);
           await runSearchForAllActiveGuests('2:00 PM Daily Search', slotKey);
+        }
+      }
+
+      // Slot 2b: 2:00 PM Recall Watch check (14:00, catch-up window 14:00 -> 15:30)
+      if (
+        typeof onScheduledRecallWatchCheck === 'function' &&
+        zoned.minutesOfDay >= 14 * 60 &&
+        zoned.minutesOfDay <= 15 * 60 + 30
+      ) {
+        const rwKey = `${zoned.dateStr}_14:00`;
+        if (!readCompletedRecallWatchSlots().includes(rwKey)) {
+          markRecallWatchSlotCompleted(rwKey);
+          console.log(`[Scheduler] Triggering 2:00 PM Recall Watch check (${rwKey})`);
+          await onScheduledRecallWatchCheck('2:00 PM Recall Watch Check');
         }
       }
     } catch (err) {

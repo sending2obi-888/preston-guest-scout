@@ -11485,5 +11485,261 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  test(
+      'Vehicles on Recall Watch are checked twice daily at 8:30 AM and 2:00 PM (and skipped during 7:30 AM search) to detect recall fixes',
+      () async {
+    LocalScoutEngine.resetForTest();
+    NhtsaRecallService.resetMocksForTest();
+
+    const morningFixVin = '5LMMP9JK1TGL77101';
+    const afternoonFixVin = '1FM5K8DF3TGA77202';
+
+    final unitMorning = <String, dynamic>{
+      'vin': morningFixVin,
+      'stockNumber': 'L77101',
+      'title': '2026 Lincoln Nautilus Reserve II AWD',
+      'year': 2026,
+      'make': 'Lincoln',
+      'model': 'Nautilus',
+      'trim': 'Reserve II',
+      'condition': 'New',
+      'price': 64200.0,
+      'location': 'Boulevard Ford Lincoln of Lewes',
+      'drivetrain': 'AWD',
+    };
+
+    final unitAfternoon = <String, dynamic>{
+      'vin': afternoonFixVin,
+      'stockNumber': 'F77202',
+      'title': '2026 Ford Explorer Platinum 4WD',
+      'year': 2026,
+      'make': 'Ford',
+      'model': 'Explorer',
+      'trim': 'Platinum',
+      'condition': 'New',
+      'price': 57900.0,
+      'location': 'Preston Ford of Denton',
+      'drivetrain': '4WD',
+    };
+
+    final guest1 = await LocalScoutEngine.createGuest(
+      name: 'Claire Bennett',
+      phone: '(302) 555-0171',
+      make: 'Lincoln',
+      model: 'Nautilus',
+      mockCandidatesOverride: [unitMorning],
+    );
+    final guest2 = await LocalScoutEngine.createGuest(
+      name: 'Marcus Vance',
+      phone: '(410) 555-0182',
+      make: 'Ford',
+      model: 'Explorer',
+      mockCandidatesOverride: [unitAfternoon],
+    );
+    // Keep both guests active with offline mock Preston catalog so 7:30 AM & 2:00 PM full batch scans run deterministically
+    LocalScoutEngine.setMockPrestonCatalogForTest([
+      unitMorning,
+      unitAfternoon,
+    ]);
+    LocalScoutEngine.setMockWebsiteVinsVerifierForTest(
+      (vins) async => <String, Map<String, dynamic>>{
+        morningFixVin: unitMorning,
+        afternoonFixVin: unitAfternoon,
+      },
+    );
+    await LocalScoutEngine.clearCalendarEvents();
+
+    bool morningVinHasFix = false;
+    bool afternoonVinHasFix = false;
+    final checkedVinsLog = <String>[];
+
+    NhtsaRecallService.mockCheckHandler = (String queriedVin) async {
+      checkedVinsLog.add(queriedVin);
+      final isMorning = queriedVin == morningFixVin;
+      final fixReady = isMorning ? morningVinHasFix : afternoonVinHasFix;
+      final campaign = isMorning ? '26V688000' : '26V712000';
+      final oem = isMorning ? '26S75' : '26S91';
+
+      return VinRecallCheckResult(
+        id: 'chk-$queriedVin',
+        vin: queriedVin,
+        nhtsaUrl: 'https://www.nhtsa.gov/recalls?vin=$queriedVin',
+        checkedAt: DateTime.now().toUtc().toIso8601String(),
+        vehicleTitle: isMorning
+            ? '2026 Lincoln Nautilus Reserve II'
+            : '2026 Ford Explorer Platinum',
+        vehicle: DecodedVinVehicle(
+          vin: queriedVin,
+          year: 2026,
+          make: isMorning ? 'Lincoln' : 'Ford',
+          model: isMorning ? 'Nautilus' : 'Explorer',
+        ),
+        hasRecalls: true,
+        recallCount: 1,
+        incompleteCount: 1,
+        completeCount: 0,
+        verdictHeadline: fixReady
+            ? '1 Open Recall (Remedy Available)'
+            : '1 Open Recall (Remedy Not Yet Available)',
+        geminiSummary: fixReady
+            ? 'Manufacturer recall fix is now available.'
+            : 'Remedy is currently under development.',
+        recommendedAction:
+            fixReady ? 'Schedule repair and call guest.' : 'Hold on Recall Watch.',
+        recalls: [
+          NhtsaRecallCampaign(
+            campaignNumber: campaign,
+            oemRecallNumber: oem,
+            manufacturer: 'Ford Motor Company',
+            component: 'POWERTRAIN CONTROL MODULE',
+            remedy: fixReady
+                ? 'Dealers will update the PCM software free of charge.'
+                : 'Remedy is not yet available.',
+            completionStatus: fixReady ? 'incomplete' : 'incomplete_no_remedy',
+            remedyAvailable: fixReady,
+          ),
+        ],
+      );
+    };
+
+    // Place both vehicles on Recall Watch while neither recall has a fix yet
+    final place1 = await LocalScoutEngine.setMatchRecallWatch(
+      guestId: guest1.guest.id,
+      vin: morningFixVin,
+      watch: true,
+    );
+    final place2 = await LocalScoutEngine.setMatchRecallWatch(
+      guestId: guest2.guest.id,
+      vin: afternoonFixVin,
+      watch: true,
+    );
+    expect(place1.match.recallWatchStatus, 'watching_waiting_for_fix');
+    expect(
+      place1.match.recallWatchSummary,
+      contains('Checked Daily at 8:30 AM & 2:00 PM'),
+    );
+    expect(place2.match.recallWatchStatus, 'watching_waiting_for_fix');
+    checkedVinsLog.clear();
+
+    // Publish fix for Vehicle #1 overnight before 7:30 AM
+    morningVinHasFix = true;
+
+    // 1. At 7:30 AM: general inventory search slot runs, Recall Watch MUST NOT run yet (waits for 8:30 AM!)
+    final tick730 = await LocalScoutEngine.runScheduledClockTick(
+      nowOverride: DateTime(2026, 12, 19, 7, 30),
+    );
+    expect(tick730.guestSearchRan, isTrue);
+    expect(tick730.recallWatchRan, isFalse);
+    expect(tick730.recallFixesTriggered, 0);
+    expect(checkedVinsLog, isEmpty);
+
+    // 2. At 8:29 AM: 1 minute before 8:30 AM slot -> Recall Watch still has NOT fired
+    final tick829 = await LocalScoutEngine.runScheduledClockTick(
+      nowOverride: DateTime(2026, 12, 19, 8, 29),
+    );
+    expect(tick829.recallWatchRan, isFalse);
+    expect(checkedVinsLog, isEmpty);
+
+    // 3. At 8:30 AM: First daily Recall Watch check fires! Checks both watched VINs and triggers fix alert + calendar call for Vehicle #1
+    final tick830 = await LocalScoutEngine.runScheduledClockTick(
+      nowOverride: DateTime(2026, 12, 19, 8, 30),
+    );
+    expect(tick830.recallWatchRan, isTrue);
+    expect(tick830.recallFixesTriggered, 1);
+    expect(
+      LocalScoutEngine.lastRecallWatchCheckSlot,
+      '8:30 AM Recall Watch Check',
+    );
+    expect(
+      checkedVinsLog,
+      containsAll(<String>[morningFixVin, afternoonFixVin]),
+    );
+    expect(
+      MatchNotificationService.instance.notifications.any(
+        (n) =>
+            n.isRecallFixAlert &&
+            n.vin == morningFixVin &&
+            n.message ==
+                'Claire Bennett - Recall Fix Available - Lincoln Nautilus',
+      ),
+      isTrue,
+    );
+    expect(
+      CalendarService.instance.events.any(
+        (e) =>
+            e.guestId == guest1.guest.id &&
+            e.title ==
+                'Call Claire Bennett — Recall Fix Available: Lincoln Nautilus',
+      ),
+      isTrue,
+    );
+
+    // 4. At 8:45 AM: duplicate tick within same 8:30 AM window is idempotent and does not re-query NHTSA
+    checkedVinsLog.clear();
+    final tick845 = await LocalScoutEngine.runScheduledClockTick(
+      nowOverride: DateTime(2026, 12, 19, 8, 45),
+    );
+    expect(tick845.recallWatchRan, isFalse);
+    expect(checkedVinsLog, isEmpty);
+
+    // Publish fix for Vehicle #2 at midday before 2:00 PM
+    afternoonVinHasFix = true;
+
+    // 5. At 1:59 PM: 1 minute before 2:00 PM slot -> afternoon Recall Watch check has NOT fired yet
+    final tick1359 = await LocalScoutEngine.runScheduledClockTick(
+      nowOverride: DateTime(2026, 12, 19, 13, 59),
+    );
+    expect(tick1359.recallWatchRan, isFalse);
+    expect(checkedVinsLog, isEmpty);
+
+    // 6. At 2:00 PM: Second daily Recall Watch check fires! Checks remaining watched Vehicle #2 and triggers fix alert + calendar call
+    final tick1400 = await LocalScoutEngine.runScheduledClockTick(
+      nowOverride: DateTime(2026, 12, 19, 14, 0),
+    );
+    expect(tick1400.recallWatchRan, isTrue);
+    expect(tick1400.recallFixesTriggered, 1);
+    expect(
+      LocalScoutEngine.lastRecallWatchCheckSlot,
+      '2:00 PM Recall Watch Check',
+    );
+    // Vehicle #1 was already fix-notified at 8:30 AM, so 2:00 PM only checks Vehicle #2!
+    expect(checkedVinsLog, [afternoonFixVin]);
+    expect(
+      MatchNotificationService.instance.notifications.any(
+        (n) =>
+            n.isRecallFixAlert &&
+            n.vin == afternoonFixVin &&
+            n.message == 'Marcus Vance - Recall Fix Available - Ford Explorer',
+      ),
+      isTrue,
+    );
+    expect(
+      CalendarService.instance.events.any(
+        (e) =>
+            e.guestId == guest2.guest.id &&
+            e.title ==
+                'Call Marcus Vance — Recall Fix Available: Ford Explorer',
+      ),
+      isTrue,
+    );
+
+    // 7. At 2:20 PM: duplicate tick within same 2:00 PM window is idempotent
+    checkedVinsLog.clear();
+    final tick1420 = await LocalScoutEngine.runScheduledClockTick(
+      nowOverride: DateTime(2026, 12, 19, 14, 20),
+    );
+    expect(tick1420.recallWatchRan, isFalse);
+    expect(checkedVinsLog, isEmpty);
+    expect(
+      LocalScoutEngine.completedRecallWatchSlots,
+      containsAll(<String>['2026-12-19_08:30', '2026-12-19_14:00']),
+    );
+
+    NhtsaRecallService.resetMocksForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+  });
 }
+
 

@@ -198,7 +198,8 @@ async function evaluateBackendMatchRecallWatch({
       .join(', ');
 
   let nextStatus = 'no_active_recall';
-  let nextSummary = 'No Active Recalls Currently Open — Monitoring NHTSA Recalls';
+  let nextSummary =
+    'No Active Recalls Currently Open — Checked Daily at 8:30 AM & 2:00 PM';
   let nextCampaigns = [];
   let triggerFix = false;
   let relevantCampaigns = [];
@@ -207,7 +208,7 @@ async function evaluateBackendMatchRecallWatch({
   if (noRemedyNow.length > 0) {
     badge = fmtCampaigns(noRemedyNow);
     nextStatus = 'watching_waiting_for_fix';
-    nextSummary = `Active Recall (${badge}) — Waiting for Manufacturer Fix`;
+    nextSummary = `Active Recall (${badge}) — Waiting for Manufacturer Fix • Checked Daily at 8:30 AM & 2:00 PM`;
     nextCampaigns = incompleteNow.map((r) => r.campaignNumber).filter(Boolean);
   } else if (incompleteNow.length > 0) {
     badge = fmtCampaigns(incompleteNow);
@@ -290,6 +291,51 @@ async function evaluateBackendMatchRecallWatch({
   }
 
   return { match: mappedMatch, fixTriggered: triggerFix };
+}
+
+async function evaluateAllActiveBackendRecallWatches({
+  scopedGuestId = '',
+  force = false,
+  bearerToken = '',
+} = {}) {
+  const rows = scopedGuestId
+    ? db
+        .prepare(
+          `SELECT * FROM matches
+            WHERE guest_id = ? AND COALESCE(is_on_recall_watch, 0) = 1
+              AND COALESCE(recall_watch_fix_notified_at, '') = ''`
+        )
+        .all(scopedGuestId)
+    : db
+        .prepare(
+          `SELECT * FROM matches
+            WHERE COALESCE(is_on_recall_watch, 0) = 1
+              AND COALESCE(recall_watch_fix_notified_at, '') = ''`
+        )
+        .all();
+
+  let fixesTriggered = 0;
+  const nowMs = Date.now();
+  for (const row of rows) {
+    if (!force && row.recall_watch_last_checked_at) {
+      const lastMs = Date.parse(row.recall_watch_last_checked_at);
+      if (Number.isFinite(lastMs) && nowMs - lastMs < 10 * 60_000) continue;
+    }
+    const guestRow = db.prepare('SELECT * FROM guests WHERE id = ?').get(row.guest_id);
+    if (!guestRow) continue;
+    const evalRes = await evaluateBackendMatchRecallWatch({
+      guestRow,
+      matchRow: row,
+      isInitialPlacement:
+        !row.recall_watch_status || row.recall_watch_status === 'pending_check',
+      bearerToken,
+    });
+    if (evalRes.fixTriggered) fixesTriggered++;
+  }
+  if (fixesTriggered > 0) {
+    scheduleAutoSaveToGoogleDrive(bearerToken);
+  }
+  return fixesTriggered;
 }
 
 function buildNormalizedVehicleTarget(rawSpec, fallbackId, createdAtIso) {
@@ -2740,7 +2786,10 @@ queryAndSyncWithGoogleDrive({
   pushAfterMerge: true,
   deviceLabel: 'Preston Guest Scout Server Startup',
 }).catch((err) => console.error('[DriveSync] Startup sync warning:', err.message));
-startTwiceDailyScheduler();
+startTwiceDailyScheduler({
+  onScheduledRecallWatchCheck: () =>
+    evaluateAllActiveBackendRecallWatches({ force: true }),
+});
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Preston Guest Scout server listening on http://localhost:${PORT}`);

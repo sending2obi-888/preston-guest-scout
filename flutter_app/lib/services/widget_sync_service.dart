@@ -28,6 +28,10 @@ class WidgetSyncService {
       } else if (call.method == 'runScheduledDailySearch') {
         final slot = call.arguments?.toString() ?? 'Scheduled Daily Search';
         await LocalScoutEngine.runSearchForAllGuests(slotLabel: slot);
+      } else if (call.method == 'runScheduledRecallWatchCheck') {
+        final slot =
+            call.arguments?.toString() ?? '8:30 AM Recall Watch Check';
+        await LocalScoutEngine.runScheduledRecallWatchCheck(slotLabel: slot);
       }
     });
 
