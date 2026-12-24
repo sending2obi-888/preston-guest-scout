@@ -273,6 +273,7 @@ const defaultSettings = {
   gemini_model: 'gemini-2.5-flash',
   gemini_api_key: process.env.GEMINI_API_KEY || '',
   calendar_permission_granted: '0',
+  calendar_permission_permanent: '0',
   calendar_prompt_dismissed: '0',
 };
 

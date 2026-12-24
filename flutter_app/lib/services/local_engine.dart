@@ -30,6 +30,7 @@ class LocalScoutEngine {
       'https://sending2obi-888.github.io/preston-guest-scout/data';
 
   static bool _initialized = false;
+  static Future<void>? _initFuture;
   static bool _isRunningBatch = false;
   static Timer? _scheduleTimer;
 
@@ -71,6 +72,7 @@ class LocalScoutEngine {
     'googleOAuthClientSecret': '',
     'driveSyncFileId': '',
     'calendarPermissionGranted': false,
+    'keepCalendarPermissionPermanently': false,
     'calendarPromptDismissed': false,
     'completedSlots': <String>[],
   };
@@ -108,14 +110,17 @@ class LocalScoutEngine {
     _delistedWebsiteVins = Map<String, String>.fromEntries(sorted.take(2000));
   }
 
-  static Future<void> ensureInitialized() async {
-    if (_initialized) return;
-    _initialized = true;
+  static Future<void> ensureInitialized() {
+    if (_initialized) return Future<void>.value();
+    return _initFuture ??= _doEnsureInitialized();
+  }
 
+  static Future<void> _doEnsureInitialized() async {
     try {
       final raw = kIsWeb
           ? readBrowserLocalStore(_webStoreKey)
           : await _channel.invokeMethod<String>('readLocalStore');
+      _initialized = true;
       if (raw != null && raw.trim().isNotEmpty) {
         final decoded = jsonDecode(raw) as Map<String, dynamic>;
         final hadSchedKey = (decoded['guests'] as List<dynamic>? ?? []).any(
@@ -214,15 +219,30 @@ class LocalScoutEngine {
         MatchNotificationService.instance.hydratePersistedNotifications(
           _notifications.map(MatchAlertNotification.fromJson).toList(),
         );
+        final rawAuthSession = _settings['googleAuthSession'];
+        final hasPermanentGoogleLogin = rawAuthSession is Map &&
+            (rawAuthSession['signedIn'] == true ||
+                rawAuthSession['keepSignedInPermanently'] == true);
+        final calPerm = _settings['calendarPermissionGranted'] == true ||
+            _settings['keepCalendarPermissionPermanently'] == true ||
+            hasPermanentGoogleLogin;
+        if (calPerm) {
+          _settings['calendarPermissionGranted'] = true;
+          _settings['keepCalendarPermissionPermanently'] = true;
+          _settings['calendarPromptDismissed'] = true;
+        }
         CalendarService.instance.hydratePersistedState(
           events: _calendarEvents.map(CalendarCallEvent.fromJson).toList(),
-          permissionGranted: _settings['calendarPermissionGranted'] == true,
-          promptDismissed: _settings['calendarPromptDismissed'] == true,
+          permissionGranted: calPerm,
+          promptDismissed:
+              _settings['calendarPromptDismissed'] == true || calPerm,
+          keepActivePermanently: calPerm,
         );
       } else {
         await _seedInitialGuests();
       }
     } catch (_) {
+      _initialized = true;
       if (_guests.isEmpty) {
         await _seedInitialGuests();
       }
@@ -354,13 +374,34 @@ class LocalScoutEngine {
         );
         _capDelistedWebsiteVinsSync();
       }
+      if (decoded['settings'] is Map) {
+        final diskSettings = Map<String, dynamic>.from(decoded['settings'] as Map);
+        final stickyGranted = _settings['calendarPermissionGranted'] == true ||
+            _settings['keepCalendarPermissionPermanently'] == true ||
+            diskSettings['calendarPermissionGranted'] == true ||
+            diskSettings['keepCalendarPermissionPermanently'] == true;
+        final stickyDismissed = _settings['calendarPromptDismissed'] == true ||
+            diskSettings['calendarPromptDismissed'] == true ||
+            stickyGranted;
+        _settings = <String, dynamic>{
+          ..._settings,
+          ...diskSettings,
+          'calendarPermissionGranted': stickyGranted,
+          'keepCalendarPermissionPermanently': stickyGranted,
+          'calendarPromptDismissed': stickyDismissed,
+        };
+      }
       MatchNotificationService.instance.hydratePersistedNotifications(
         _notifications.map(MatchAlertNotification.fromJson).toList(),
       );
       CalendarService.instance.hydratePersistedState(
         events: _calendarEvents.map(CalendarCallEvent.fromJson).toList(),
-        permissionGranted: _settings['calendarPermissionGranted'] == true,
+        permissionGranted: _settings['calendarPermissionGranted'] == true ||
+            _settings['keepCalendarPermissionPermanently'] == true,
         promptDismissed: _settings['calendarPromptDismissed'] == true,
+        keepActivePermanently:
+            _settings['keepCalendarPermissionPermanently'] == true ||
+                _settings['calendarPermissionGranted'] == true,
       );
     } catch (_) {}
   }
@@ -2684,16 +2725,35 @@ class LocalScoutEngine {
   static Future<void> saveCalendarPermissionState({
     required bool permissionGranted,
     required bool promptDismissed,
+    bool keepActivePermanently = false,
+    bool suppressCloudAutoSave = false,
   }) async {
     await ensureInitialized();
-    _settings['calendarPermissionGranted'] = permissionGranted;
-    _settings['calendarPromptDismissed'] = promptDismissed;
+    final stickyPermanent = keepActivePermanently ||
+        permissionGranted ||
+        _settings['keepCalendarPermissionPermanently'] == true ||
+        _settings['calendarPermissionGranted'] == true;
+    final effectiveGranted = stickyPermanent || permissionGranted;
+    final effectiveDismissed =
+        stickyPermanent || promptDismissed || _settings['calendarPromptDismissed'] == true;
+
+    final changed = _settings['calendarPermissionGranted'] != effectiveGranted ||
+        _settings['keepCalendarPermissionPermanently'] != stickyPermanent ||
+        _settings['calendarPromptDismissed'] != effectiveDismissed;
+
+    _settings['calendarPermissionGranted'] = effectiveGranted;
+    _settings['keepCalendarPermissionPermanently'] = stickyPermanent;
+    _settings['calendarPromptDismissed'] = effectiveDismissed;
     CalendarService.instance.hydratePersistedState(
       events: _calendarEvents.map(CalendarCallEvent.fromJson).toList(),
-      permissionGranted: permissionGranted,
-      promptDismissed: promptDismissed,
+      permissionGranted: effectiveGranted,
+      promptDismissed: effectiveDismissed,
+      keepActivePermanently: stickyPermanent,
     );
     await _persist();
+    if (changed && !suppressCloudAutoSave) {
+      onDataMutatedForCloudSave?.call();
+    }
   }
 
   static Future<void> clearCalendarEvents() async {
@@ -5803,6 +5863,18 @@ class LocalScoutEngine {
         'geminiApiKey': _settings['geminiApiKey']?.toString() ?? '',
         'googleOAuthClientId':
             _settings['googleOAuthClientId']?.toString() ?? '',
+        'calendarPermissionGranted':
+            _settings['calendarPermissionGranted'] == true ||
+                _settings['keepCalendarPermissionPermanently'] == true ||
+                CalendarService.instance.permissionGranted,
+        'keepCalendarPermissionPermanently':
+            _settings['keepCalendarPermissionPermanently'] == true ||
+                _settings['calendarPermissionGranted'] == true ||
+                CalendarService.instance.keepPermissionPermanently,
+        'calendarPromptDismissed':
+            _settings['calendarPromptDismissed'] == true ||
+                CalendarService.instance.promptDismissed ||
+                CalendarService.instance.permissionGranted,
       },
     };
   }
@@ -6453,6 +6525,31 @@ class LocalScoutEngine {
         _settings['googleOAuthClientId'] = remOAuth;
         localChanged = true;
       }
+      final remCalGranted = remoteSettings['calendarPermissionGranted'] == true ||
+          remoteSettings['keepCalendarPermissionPermanently'] == true;
+      final remCalDismissed =
+          remCalGranted || remoteSettings['calendarPromptDismissed'] == true;
+      if (remCalGranted &&
+          (_settings['calendarPermissionGranted'] != true ||
+              _settings['keepCalendarPermissionPermanently'] != true)) {
+        _settings['calendarPermissionGranted'] = true;
+        _settings['keepCalendarPermissionPermanently'] = true;
+        _settings['calendarPromptDismissed'] = true;
+        localChanged = true;
+      } else if (remCalDismissed &&
+          _settings['calendarPromptDismissed'] != true) {
+        _settings['calendarPromptDismissed'] = true;
+        localChanged = true;
+      }
+      CalendarService.instance.hydratePersistedState(
+        events: _calendarEvents.map(CalendarCallEvent.fromJson).toList(),
+        permissionGranted: _settings['calendarPermissionGranted'] == true ||
+            _settings['keepCalendarPermissionPermanently'] == true,
+        promptDismissed: _settings['calendarPromptDismissed'] == true,
+        keepActivePermanently:
+            _settings['keepCalendarPermissionPermanently'] == true ||
+                _settings['calendarPermissionGranted'] == true,
+      );
     }
 
     // 5. Merge remote rolling backups (strictly keep last 5 newest)
@@ -8219,6 +8316,7 @@ class LocalScoutEngine {
     _scheduleTimer?.cancel();
     _scheduleTimer = null;
     _initialized = false;
+    _initFuture = null;
     _isRepairingZeroScannedGuests = false;
     _isEvaluatingRecallWatches = false;
     _configFetchedAt = null;
@@ -8247,6 +8345,7 @@ class LocalScoutEngine {
     _settings.remove('googleAuthSession');
     _settings.remove('biometricAuth');
     _settings['calendarPermissionGranted'] = false;
+    _settings['keepCalendarPermissionPermanently'] = false;
     _settings['calendarPromptDismissed'] = false;
     _settings['completedSlots'] = <String>[];
     _settings['completedRecallWatchSlots'] = <String>[];

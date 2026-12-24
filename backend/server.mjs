@@ -559,6 +559,9 @@ const server = http.createServer(async (req, res) => {
       const token = bearerToken || (body.accessToken || '').trim();
       if (token) {
         setSetting('calendar_oauth_access_token', token);
+        setSetting('calendar_permission_granted', '1');
+        setSetting('calendar_permission_permanent', '1');
+        setSetting('calendar_prompt_dismissed', '1');
       }
       const syncRes = await queryAndSyncWithGoogleDrive({
         bearerToken: token,
@@ -1045,16 +1048,24 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/calendar/permission' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      if (typeof body.granted === 'boolean') {
-        setSetting('calendar_permission_granted', body.granted ? '1' : '0');
-        if (body.granted) {
-          setSetting('calendar_prompt_dismissed', '1');
+      const token = bearerToken || (body.accessToken || '').trim();
+      const forceRevoke = body.forceRevoke === true;
+      const alreadyPermanent = getSetting('calendar_permission_permanent') === '1';
+      if (body.granted === true || body.keepActivePermanently === true || Boolean(token)) {
+        setSetting('calendar_permission_granted', '1');
+        setSetting('calendar_permission_permanent', '1');
+        setSetting('calendar_prompt_dismissed', '1');
+      } else if (body.granted === false && (forceRevoke || !alreadyPermanent)) {
+        setSetting('calendar_permission_granted', '0');
+        if (forceRevoke) {
+          setSetting('calendar_permission_permanent', '0');
         }
       }
-      if (typeof body.dismissed === 'boolean') {
-        setSetting('calendar_prompt_dismissed', body.dismissed ? '1' : '0');
+      if (body.dismissed === true) {
+        setSetting('calendar_prompt_dismissed', '1');
+      } else if (body.dismissed === false && forceRevoke && !alreadyPermanent) {
+        setSetting('calendar_prompt_dismissed', '0');
       }
-      const token = bearerToken || (body.accessToken || '').trim();
       if (token) {
         setSetting('calendar_oauth_access_token', token);
       }

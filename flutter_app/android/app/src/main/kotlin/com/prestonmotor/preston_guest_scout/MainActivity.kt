@@ -52,6 +52,9 @@ class MainActivity : FlutterActivity() {
         const val PREFS_NAME = "preston_scout_widget_prefs"
         const val KEY_RECENT_TEN_JSON = "recent_ten_guests_json"
         const val KEY_SIGNED_IN_EMAIL = "google_sso_selected_email"
+        const val KEY_CALENDAR_PERMISSION_PERMANENT = "calendar_permission_permanent_v1"
+        const val KEY_CALENDAR_PROMPT_DISMISSED = "calendar_prompt_dismissed_v1"
+        const val KEY_STARTUP_NOTIF_PROMPTED = "startup_notif_prompted_v1"
         const val EXTRA_GUEST_ID = "extra_guest_id"
         const val EXTRA_SCHEDULED_SLOT = "extra_scheduled_slot"
         const val STORE_FILENAME = "preston_scout_store.json"
@@ -306,7 +309,7 @@ class MainActivity : FlutterActivity() {
     private var pendingOAuthRedirectUri: String? = null
 
     private var pendingSignInResult: MethodChannel.Result? = null
-    private var pendingCalendarPermResult: MethodChannel.Result? = null
+    private val pendingCalendarPermResults = mutableListOf<MethodChannel.Result>()
     private var pendingNotifPermResult: MethodChannel.Result? = null
     private var pendingDocPickerResult: MethodChannel.Result? = null
     private var pendingDriveScope: String = DEFAULT_DRIVE_SCOPE
@@ -317,6 +320,12 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MatchNotificationHelper.ensureChannelCreated(this)
+        if (hasCalendarPermissions()) {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, true)
+                .putBoolean(KEY_CALENDAR_PROMPT_DISMISSED, true)
+                .apply()
+        }
         requestStartupRuntimePermissions()
         DailySearchAlarmReceiver.scheduleTwiceDailyAlarms(this)
         BackgroundMatchScanJobService.schedulePeriodicBackgroundScan(this)
@@ -330,6 +339,13 @@ class MainActivity : FlutterActivity() {
             "onNotificationPermissionChanged",
             MatchNotificationHelper.areNotificationsFullyEnabled(this)
         )
+        if (hasCalendarPermissions()) {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, true)
+                .putBoolean(KEY_CALENDAR_PROMPT_DISMISSED, true)
+                .apply()
+            calendarChannel?.invokeMethod("onCalendarPermissionChanged", true)
+        }
     }
 
     override fun onPause() {
@@ -340,21 +356,18 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun requestStartupRuntimePermissions() {
-        val missing = mutableListOf<String>()
+        // Calendar permission is managed centrally by CalendarService so it is only asked once
+        // and stays permanently active without racing or nagging on every app open.
         if (Build.VERSION.SDK_INT >= 33) {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val alreadyPromptedNotif = prefs.getBoolean(KEY_STARTUP_NOTIF_PROMPTED, false)
             val notifPerm = Manifest.permission.POST_NOTIFICATIONS
-            if (checkSelfPermission(notifPerm) != PackageManager.PERMISSION_GRANTED) {
-                missing.add(notifPerm)
+            if (!alreadyPromptedNotif &&
+                checkSelfPermission(notifPerm) != PackageManager.PERMISSION_GRANTED
+            ) {
+                prefs.edit().putBoolean(KEY_STARTUP_NOTIF_PROMPTED, true).apply()
+                requestPermissions(arrayOf(notifPerm), REQ_RUNTIME_PERMISSIONS)
             }
-        }
-        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-            missing.add(Manifest.permission.READ_CALENDAR)
-        }
-        if (checkSelfPermission(Manifest.permission.WRITE_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-            missing.add(Manifest.permission.WRITE_CALENDAR)
-        }
-        if (missing.isNotEmpty()) {
-            requestPermissions(missing.toTypedArray(), REQ_RUNTIME_PERMISSIONS)
         }
     }
 
@@ -380,15 +393,21 @@ class MainActivity : FlutterActivity() {
 
     private fun requestCalendarPermissionsInteractive(callbackResult: MethodChannel.Result) {
         if (hasCalendarPermissions()) {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, true)
+                .putBoolean(KEY_CALENDAR_PROMPT_DISMISSED, true)
+                .apply()
             callbackResult.success(true)
             return
         }
-        pendingCalendarPermResult?.success(hasCalendarPermissions())
-        pendingCalendarPermResult = callbackResult
-        requestPermissions(
-            arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
-            REQ_CALENDAR_PERMISSIONS
-        )
+        val shouldDispatchDialog = pendingCalendarPermResults.isEmpty()
+        pendingCalendarPermResults.add(callbackResult)
+        if (shouldDispatchDialog) {
+            requestPermissions(
+                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+                REQ_CALENDAR_PERMISSIONS
+            )
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -400,16 +419,25 @@ class MainActivity : FlutterActivity() {
         val calGranted = hasCalendarPermissions()
         val notifGranted = MatchNotificationHelper.areNotificationsFullyEnabled(this)
 
-        if (requestCode == REQ_CALENDAR_PERMISSIONS || requestCode == REQ_RUNTIME_PERMISSIONS) {
+        if (requestCode == REQ_CALENDAR_PERMISSIONS) {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit().putBoolean(KEY_CALENDAR_PROMPT_DISMISSED, true)
+            if (calGranted) {
+                editor.putBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, true)
+            }
+            editor.apply()
             calendarChannel?.invokeMethod("onCalendarPermissionChanged", calGranted)
+            val callbacks = pendingCalendarPermResults.toList()
+            pendingCalendarPermResults.clear()
+            callbacks.forEach { cb ->
+                try {
+                    cb.success(calGranted)
+                } catch (_: Exception) {
+                }
+            }
         }
         if (requestCode == REQ_NOTIFICATION_PERMISSIONS || requestCode == REQ_RUNTIME_PERMISSIONS) {
             notifChannel?.invokeMethod("onNotificationPermissionChanged", notifGranted)
-        }
-        if (requestCode == REQ_CALENDAR_PERMISSIONS) {
-            val cb = pendingCalendarPermResult
-            pendingCalendarPermResult = null
-            cb?.success(calGranted)
         }
         if (requestCode == REQ_NOTIFICATION_PERMISSIONS) {
             val cb = pendingNotifPermResult
@@ -1073,7 +1101,49 @@ class MainActivity : FlutterActivity() {
                     requestCalendarPermissionsInteractive(result)
                 }
                 "hasCalendarPermission" -> {
-                    result.success(hasCalendarPermissions())
+                    val osGranted = hasCalendarPermissions()
+                    if (osGranted) {
+                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                            .putBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, true)
+                            .putBoolean(KEY_CALENDAR_PROMPT_DISMISSED, true)
+                            .apply()
+                    }
+                    result.success(osGranted)
+                }
+                "getPersistedCalendarPermissionState" -> {
+                    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val osGranted = hasCalendarPermissions()
+                    if (osGranted) {
+                        prefs.edit()
+                            .putBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, true)
+                            .putBoolean(KEY_CALENDAR_PROMPT_DISMISSED, true)
+                            .apply()
+                    }
+                    val permGranted =
+                        osGranted || prefs.getBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, false)
+                    val dismissed =
+                        permGranted || prefs.getBoolean(KEY_CALENDAR_PROMPT_DISMISSED, false)
+                    result.success(
+                        hashMapOf(
+                            "osPermissionGranted" to osGranted,
+                            "permanentGranted" to permGranted,
+                            "promptDismissed" to dismissed
+                        )
+                    )
+                }
+                "savePersistedCalendarPermissionState" -> {
+                    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val argPerm = call.argument<Boolean>("permanentGranted") == true
+                    val argDismissed = call.argument<Boolean>("promptDismissed") == true
+                    val nextPerm =
+                        argPerm || prefs.getBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, false)
+                    val nextDismissed =
+                        nextPerm || argDismissed || prefs.getBoolean(KEY_CALENDAR_PROMPT_DISMISSED, false)
+                    prefs.edit()
+                        .putBoolean(KEY_CALENDAR_PERMISSION_PERMANENT, nextPerm)
+                        .putBoolean(KEY_CALENDAR_PROMPT_DISMISSED, nextDismissed)
+                        .apply()
+                    result.success(true)
                 }
                 "createSameDayCallEvent" -> {
                     val title = call.argument<String>("title") ?: "Call Guest — Vehicle Match Found"

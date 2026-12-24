@@ -702,14 +702,21 @@ export async function scheduleRecallFixGuestCallEvent({
 }
 
 export async function getCalendarStatus() {
-  const permissionGranted = getSetting('calendar_permission_granted') === '1';
-  const promptDismissed = getSetting('calendar_prompt_dismissed') === '1';
+  const hasSavedOAuthToken = Boolean((getSetting('calendar_oauth_access_token') || '').trim());
+  const keepActivePermanently =
+    getSetting('calendar_permission_permanent') === '1' ||
+    getSetting('calendar_permission_granted') === '1' ||
+    hasSavedOAuthToken;
+  const permissionGranted = keepActivePermanently;
+  const promptDismissed =
+    permissionGranted || getSetting('calendar_prompt_dismissed') === '1';
   const gcalendarConnected = await checkGcalendarCliAvailable();
   const rows = db
     .prepare('SELECT * FROM calendar_call_events ORDER BY start_at DESC LIMIT 100')
     .all();
   return {
     permissionGranted,
+    keepActivePermanently,
     promptDismissed,
     gcalendarConnected,
     events: rows.map(mapCalendarEventRow),

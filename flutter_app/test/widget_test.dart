@@ -11740,6 +11740,188 @@ void main() {
     LocalScoutEngine.cancelSchedulerForTest();
     LocalScoutEngine.resetForTest();
   });
+
+  testWidgets(
+      'Calendar permission stays permanently active across app restarts, permanent Google login, and cloud sync without re-asking on every app open',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    const calChannel = MethodChannel('com.prestonmotor.scout/calendar');
+    const authChannel = MethodChannel('com.prestonmotor.scout/google_auth');
+
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'notifications': [],
+      'calendarEvents': [],
+      'settings': {},
+    });
+
+    bool nativePrefsPermanentGranted = false;
+    bool nativePrefsPromptDismissed = false;
+    bool simulatedOsPermissionGranted = false;
+    int osPermissionPromptCount = 0;
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      calChannel,
+      (call) async {
+        if (call.method == 'hasCalendarPermission') {
+          return simulatedOsPermissionGranted;
+        }
+        if (call.method == 'getPersistedCalendarPermissionState') {
+          return <String, dynamic>{
+            'osPermissionGranted': simulatedOsPermissionGranted,
+            'permanentGranted':
+                simulatedOsPermissionGranted || nativePrefsPermanentGranted,
+            'promptDismissed':
+                simulatedOsPermissionGranted ||
+                    nativePrefsPermanentGranted ||
+                    nativePrefsPromptDismissed,
+          };
+        }
+        if (call.method == 'savePersistedCalendarPermissionState') {
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          if (args['permanentGranted'] == true) {
+            nativePrefsPermanentGranted = true;
+            nativePrefsPromptDismissed = true;
+          }
+          if (args['promptDismissed'] == true) {
+            nativePrefsPromptDismissed = true;
+          }
+          return true;
+        }
+        if (call.method == 'requestCalendarPermission') {
+          osPermissionPromptCount++;
+          simulatedOsPermissionGranted = true;
+          nativePrefsPermanentGranted = true;
+          nativePrefsPromptDismissed = true;
+          return true;
+        }
+        return null;
+      },
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      authChannel,
+      (call) async {
+        if (call.method == 'getSigningInfo') {
+          return <String, dynamic>{
+            'packageName': 'com.prestonmotor.preston_guest_scout',
+            'sha1': 'B8:7A:2C:C7:D7:FF:EF:D1:74:0E:A2:B5:36:2E:84:E3:3A:22:85:DC',
+          };
+        }
+        if (call.method == 'restoreGoogleSession') {
+          return <String, dynamic>{'signedIn': false};
+        }
+        return null;
+      },
+    );
+
+    // 1. First ever app open on fresh install: prompts once and locks in permanent Calendar Permission
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    expect(osPermissionPromptCount, 1);
+    expect(CalendarService.instance.permissionGranted, isTrue);
+    expect(CalendarService.instance.keepPermissionPermanently, isTrue);
+    expect(CalendarService.instance.shouldShowPermissionDialog, isFalse);
+    expect(find.text('Allow Calendar Access?'), findsNothing);
+
+    // 2. Simulate full cold restart #2 (and even simulate OS hasCalendarPermission returning false
+    // temporarily at boot): Calendar Permission MUST stay active permanently with ZERO prompts!
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+    simulatedOsPermissionGranted = false;
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    expect(osPermissionPromptCount, 1); // Still 1 — did NOT re-ask on 2nd open!
+    expect(CalendarService.instance.permissionGranted, isTrue);
+    expect(CalendarService.instance.keepPermissionPermanently, isTrue);
+    expect(CalendarService.instance.shouldShowPermissionDialog, isFalse);
+    expect(find.text('Allow Calendar Access?'), findsNothing);
+
+    // 3. Simulate full cold restart #3 where local JSON store was cleared/fresh on a second device,
+    // but user has a permanent Google login session -> Calendar Permission activates immediately
+    // from permanent login with ZERO prompts!
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+    nativePrefsPermanentGranted = false;
+    nativePrefsPromptDismissed = false;
+    simulatedOsPermissionGranted = false;
+
+    persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'notifications': [],
+      'calendarEvents': [],
+      'settings': {
+        'googleAuthSession': {
+          'signedIn': true,
+          'keepSignedInPermanently': true,
+          'email': 'advisor@prestonmotor.com',
+          'displayName': 'Preston Advisor',
+          'accessToken': 'ya29.mock-permanent-token',
+          'expiresAtMs':
+              DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+          'authMethod': 'web_bridge_pkce',
+        },
+      },
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    expect(osPermissionPromptCount, 1); // Still 1 — permanent login activated Calendar with 0 prompts!
+    expect(GoogleDriveSyncService.instance.isSignedIn, isTrue);
+    expect(CalendarService.instance.permissionGranted, isTrue);
+    expect(CalendarService.instance.keepPermissionPermanently, isTrue);
+    expect(CalendarService.instance.shouldShowPermissionDialog, isFalse);
+    expect(find.text('Allow Calendar Access?'), findsNothing);
+
+    // Verify cloud snapshot exports & merges permanent calendar permission across devices
+    final exportedSnap = await LocalScoutEngine.exportCloudSnapshot();
+    final exportedSettings =
+        Map<String, dynamic>.from(exportedSnap['settings'] as Map);
+    expect(exportedSettings['calendarPermissionGranted'], isTrue);
+    expect(exportedSettings['keepCalendarPermissionPermanently'], isTrue);
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(calChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(authChannel, null);
+  });
 }
+
 
 

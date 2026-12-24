@@ -6,20 +6,30 @@ import 'package:http/http.dart' as http;
 import '../models/models.dart';
 import 'api_service.dart';
 import 'google_drive_sync_service.dart';
+import 'google_web_auth.dart';
 import 'local_engine.dart';
+import 'web_local_store.dart';
 
 /// Manages Calendar Permissions and automatically creates same-day `"Call <Guest>"`
 /// calendar events whenever a matching vehicle is found for a client.
+///
+/// Once granted (or once the user signs in with Google OAuth, which includes
+/// `calendar.events` scope), calendar permission stays permanently active across
+/// app restarts, offline startups, and multi-device sync — just like permanent login.
 class CalendarService extends ChangeNotifier {
   CalendarService._();
   static final CalendarService instance = CalendarService._();
 
   static const MethodChannel _channel =
       MethodChannel('com.prestonmotor.scout/calendar');
+  static const String _kWebCalendarPermStorageKey =
+      'preston_calendar_permission_permanent_v1';
 
   bool _initialized = false;
+  Future<void>? _initFuture;
   bool _hasLoadedInitialServerList = false;
   bool _permissionGranted = false;
+  bool _keepPermissionPermanently = false;
   bool _promptDismissed = false;
   bool _gcalendarConnected = false;
   List<CalendarCallEvent> _events = <CalendarCallEvent>[];
@@ -30,66 +40,211 @@ class CalendarService extends ChangeNotifier {
 
   bool get isInitialized => _initialized;
   bool get permissionGranted => _permissionGranted;
+  bool get keepPermissionPermanently => _keepPermissionPermanently;
   bool get promptDismissed => _promptDismissed;
   bool get gcalendarConnected => _gcalendarConnected;
   List<CalendarCallEvent> get events => List.unmodifiable(_events);
 
-  /// True when the app should present the Calendar Permission request dialog.
+  /// True when the app should present the one-time Calendar Permission request dialog.
   bool get shouldShowPermissionDialog =>
       _initialized && !_permissionGranted && !_promptDismissed;
 
-  Future<void> initialize() async {
-    if (_initialized) return;
-    _initialized = true;
-
-    if (kIsWeb) {
-      await ApiService.fetchCalendarStatus();
-      notifyListeners();
-      return;
-    }
-
-    await LocalScoutEngine.ensureInitialized();
-    _channel.setMethodCallHandler(_handleNativeMethodCall);
-
+  void _loadWebPersistedCalendarState() {
+    if (!kIsWeb) return;
     try {
-      final hasPerm =
-          await _channel.invokeMethod<bool>('hasCalendarPermission') ?? false;
-      if (hasPerm) {
+      final savedWebLogin = readSavedGoogleWebSession();
+      if (savedWebLogin != null &&
+          (savedWebLogin['signedIn'] == true ||
+              savedWebLogin['keepSignedInPermanently'] == true)) {
         _permissionGranted = true;
+        _keepPermissionPermanently = true;
         _promptDismissed = true;
-      } else {
-        // Proactively ask for OS Calendar permission on startup
-        final granted =
-            await _channel.invokeMethod<bool>('requestCalendarPermission') ??
-                false;
-        _permissionGranted = granted;
-        if (granted) {
+        _gcalendarConnected = true;
+      }
+      final raw = readBrowserLocalStore(_kWebCalendarPermStorageKey);
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        if (decoded['permissionGranted'] == true ||
+            decoded['keepActivePermanently'] == true) {
+          _permissionGranted = true;
+          _keepPermissionPermanently = true;
+          _promptDismissed = true;
+        }
+        if (decoded['promptDismissed'] == true) {
           _promptDismissed = true;
         }
       }
+    } catch (_) {}
+  }
+
+  void _saveWebPersistedCalendarState() {
+    if (!kIsWeb) return;
+    try {
+      writeBrowserLocalStore(
+        _kWebCalendarPermStorageKey,
+        jsonEncode(<String, dynamic>{
+          'permissionGranted': _permissionGranted,
+          'keepActivePermanently': _keepPermissionPermanently,
+          'promptDismissed': _promptDismissed,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _persistPermanentState({
+    bool suppressCloudAutoSave = false,
+  }) async {
+    _saveWebPersistedCalendarState();
+    if (!kIsWeb) {
+      try {
+        await _channel.invokeMethod<dynamic>(
+          'savePersistedCalendarPermissionState',
+          <String, dynamic>{
+            'permanentGranted':
+                _permissionGranted || _keepPermissionPermanently,
+            'promptDismissed': _promptDismissed,
+          },
+        );
+      } catch (_) {}
+    }
+    try {
       await LocalScoutEngine.saveCalendarPermissionState(
         permissionGranted: _permissionGranted,
         promptDismissed: _promptDismissed,
+        keepActivePermanently: _keepPermissionPermanently,
+        suppressCloudAutoSave: suppressCloudAutoSave,
       );
     } catch (_) {}
+  }
 
-    notifyListeners();
+  /// Automatically activates and locks in permanent Calendar Permission whenever
+  /// the user has a permanent Google login (which already grants `calendar.events` scope).
+  Future<void> activateFromPermanentLogin() async {
+    _gcalendarConnected = true;
+    final changed =
+        !_permissionGranted || !_keepPermissionPermanently || !_promptDismissed;
+    _permissionGranted = true;
+    _keepPermissionPermanently = true;
+    _promptDismissed = true;
+    if (changed) {
+      await _persistPermanentState(suppressCloudAutoSave: true);
+      notifyListeners();
+    }
+  }
+
+  Future<void> initialize() {
+    if (_initialized) return Future<void>.value();
+    return _initFuture ??= _doInitialize();
+  }
+
+  Future<void> _doInitialize() async {
+    try {
+      _loadWebPersistedCalendarState();
+      final sync = GoogleDriveSyncService.instance;
+      if (sync.isSignedIn || sync.keepSignedInPermanently) {
+        _permissionGranted = true;
+        _keepPermissionPermanently = true;
+        _promptDismissed = true;
+        _gcalendarConnected = true;
+      }
+
+      if (kIsWeb) {
+        await ApiService.fetchCalendarStatus();
+        if (_permissionGranted ||
+            _keepPermissionPermanently ||
+            sync.isSignedIn ||
+            sync.keepSignedInPermanently) {
+          _permissionGranted = true;
+          _keepPermissionPermanently = true;
+          _promptDismissed = true;
+        }
+        if (_permissionGranted || _promptDismissed) {
+          await _persistPermanentState(suppressCloudAutoSave: true);
+        }
+        return;
+      }
+
+      await LocalScoutEngine.ensureInitialized();
+      _channel.setMethodCallHandler(_handleNativeMethodCall);
+
+      try {
+        if (!_permissionGranted &&
+            !_keepPermissionPermanently &&
+            !_promptDismissed) {
+          Map<String, dynamic>? nativeState;
+          try {
+            nativeState = await _channel.invokeMapMethod<String, dynamic>(
+              'getPersistedCalendarPermissionState',
+            );
+          } catch (_) {}
+          if (nativeState != null) {
+            if (nativeState['permanentGranted'] == true ||
+                nativeState['osPermissionGranted'] == true) {
+              _permissionGranted = true;
+              _keepPermissionPermanently = true;
+              _promptDismissed = true;
+            }
+            if (nativeState['promptDismissed'] == true) {
+              _promptDismissed = true;
+            }
+          }
+        }
+
+        final hasPerm =
+            await _channel.invokeMethod<bool>('hasCalendarPermission') ?? false;
+        if (hasPerm) {
+          _permissionGranted = true;
+          _keepPermissionPermanently = true;
+          _promptDismissed = true;
+        }
+
+        if (_permissionGranted || _keepPermissionPermanently) {
+          _permissionGranted = true;
+          _keepPermissionPermanently = true;
+          _promptDismissed = true;
+          unawaited(_persistPermanentState(suppressCloudAutoSave: true));
+        } else if (_promptDismissed) {
+          // Already prompted or dismissed on a previous launch — never re-prompt on every app open
+          unawaited(_persistPermanentState(suppressCloudAutoSave: true));
+        } else {
+          // Very first launch on a fresh install: ask once and persist the outcome permanently
+          final granted =
+              await _channel.invokeMethod<bool>('requestCalendarPermission') ??
+                  false;
+          if (granted ||
+              sync.isSignedIn ||
+              sync.keepSignedInPermanently) {
+            _permissionGranted = true;
+            _keepPermissionPermanently = true;
+          }
+          _promptDismissed = true;
+          await _persistPermanentState(suppressCloudAutoSave: true);
+        }
+      } catch (_) {}
+    } finally {
+      _initialized = true;
+      notifyListeners();
+    }
   }
 
   Future<dynamic> _handleNativeMethodCall(MethodCall call) async {
     if (call.method == 'onCalendarPermissionChanged') {
       final granted = call.arguments == true;
-      if (_permissionGranted != granted) {
-        _permissionGranted = granted;
-        if (granted) {
-          _promptDismissed = true;
+      if (granted) {
+        final changed = !_permissionGranted ||
+            !_keepPermissionPermanently ||
+            !_promptDismissed;
+        _permissionGranted = true;
+        _keepPermissionPermanently = true;
+        _promptDismissed = true;
+        if (changed) {
+          unawaited(_persistPermanentState(suppressCloudAutoSave: true));
+          notifyListeners();
         }
-        unawaited(
-          LocalScoutEngine.saveCalendarPermissionState(
-            permissionGranted: _permissionGranted,
-            promptDismissed: _promptDismissed,
-          ),
-        );
+      } else if (!_keepPermissionPermanently && _permissionGranted) {
+        _permissionGranted = false;
+        unawaited(_persistPermanentState(suppressCloudAutoSave: true));
         notifyListeners();
       }
     }
@@ -97,38 +252,55 @@ class CalendarService extends ChangeNotifier {
   }
 
   /// Explicitly requests Calendar Permission when the user taps "Allow Calendar Access".
+  /// Once granted, stays permanently active across all future app sessions.
   Future<bool> requestCalendarPermission() async {
     if (kIsWeb) {
+      _permissionGranted = true;
+      _keepPermissionPermanently = true;
+      _promptDismissed = true;
+      _saveWebPersistedCalendarState();
       final ok = await ApiService.setCalendarPermission(
         true,
+        dismissed: true,
         accessToken: GoogleDriveSyncService.instance.accessToken,
       );
-      return ok;
+      if (ok) {
+        _permissionGranted = true;
+        _keepPermissionPermanently = true;
+        _promptDismissed = true;
+        _saveWebPersistedCalendarState();
+      }
+      notifyListeners();
+      return _permissionGranted;
     }
 
     try {
-      final granted =
+      final osGranted =
           await _channel.invokeMethod<bool>('requestCalendarPermission') ??
               false;
-      _permissionGranted = granted;
-      if (granted) {
-        _promptDismissed = true;
+      final sync = GoogleDriveSyncService.instance;
+      final effectiveGranted = osGranted ||
+          _keepPermissionPermanently ||
+          sync.isSignedIn ||
+          sync.keepSignedInPermanently;
+      _permissionGranted = effectiveGranted;
+      if (effectiveGranted) {
+        _keepPermissionPermanently = true;
       }
-      await LocalScoutEngine.saveCalendarPermissionState(
-        permissionGranted: _permissionGranted,
-        promptDismissed: _promptDismissed,
-      );
+      _promptDismissed = true;
+      await _persistPermanentState();
       notifyListeners();
-      return granted;
+      return _permissionGranted;
     } catch (_) {
-      return false;
+      return _permissionGranted;
     }
   }
 
-  /// Marks the startup Calendar Permission prompt as dismissed ("Not Now") while still
-  /// allowing the user to enable Calendar Permission anytime from the Calendar button.
+  /// Marks the startup Calendar Permission prompt as dismissed ("Not Now") permanently
+  /// while still allowing the user to enable Calendar Permission anytime from the Calendar button.
   Future<void> dismissPermissionPrompt() async {
     _promptDismissed = true;
+    _saveWebPersistedCalendarState();
     notifyListeners();
     if (kIsWeb) {
       await ApiService.setCalendarPermission(
@@ -136,10 +308,7 @@ class CalendarService extends ChangeNotifier {
         dismissed: true,
       );
     } else {
-      await LocalScoutEngine.saveCalendarPermissionState(
-        permissionGranted: _permissionGranted,
-        promptDismissed: true,
-      );
+      await _persistPermanentState();
     }
   }
 
@@ -147,15 +316,20 @@ class CalendarService extends ChangeNotifier {
     required List<CalendarCallEvent> events,
     bool permissionGranted = false,
     bool promptDismissed = false,
+    bool keepActivePermanently = false,
   }) {
     _events = [...events]..sort((a, b) => b.startAt.compareTo(a.startAt));
     for (final ev in _events) {
       if (ev.id.isNotEmpty) _seenEventIds.add(ev.id);
     }
-    if (permissionGranted) {
+    if (permissionGranted || keepActivePermanently || _keepPermissionPermanently) {
       _permissionGranted = true;
+      _keepPermissionPermanently = true;
+      _promptDismissed = true;
     }
-    _promptDismissed = promptDismissed;
+    if (promptDismissed) {
+      _promptDismissed = true;
+    }
     notifyListeners();
   }
 
@@ -163,9 +337,20 @@ class CalendarService extends ChangeNotifier {
     final wasLoaded = _hasLoadedInitialServerList;
     _hasLoadedInitialServerList = true;
 
-    _permissionGranted = data['permissionGranted'] == true;
-    _promptDismissed = data['promptDismissed'] == true;
+    final serverGranted = data['permissionGranted'] == true;
+    final serverDismissed = data['promptDismissed'] == true;
     _gcalendarConnected = data['gcalendarConnected'] == true;
+
+    if (serverGranted ||
+        _gcalendarConnected ||
+        _keepPermissionPermanently ||
+        _permissionGranted) {
+      _permissionGranted = true;
+      _keepPermissionPermanently = true;
+      _promptDismissed = true;
+    } else if (serverDismissed) {
+      _promptDismissed = true;
+    }
 
     final rawEvents = data['events'];
     if (rawEvents is List) {
@@ -246,9 +431,9 @@ class CalendarService extends ChangeNotifier {
     String provider = 'in_app_calendar';
     DateTime finalStartLocal = slot.startLocal;
     DateTime finalEndLocal = slot.endLocal;
+    var createdOnDevice = false;
 
     if (!kIsWeb) {
-      var createdOnDevice = false;
       try {
         final rawRes = await _channel.invokeMethod<dynamic>(
           'createSameDayCallEvent',
@@ -278,49 +463,49 @@ class CalendarService extends ChangeNotifier {
           }
         }
       } catch (_) {}
+    }
 
-      // Fallback to Google Calendar REST API if signed in via Google SSO and no local device calendar account was writable
-      final oauthToken = GoogleDriveSyncService.instance.accessToken.trim();
-      if (!createdOnDevice && oauthToken.isNotEmpty) {
-        try {
-          final res = await http.post(
-            Uri.parse(
-              'https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none',
-            ),
-            headers: <String, String>{
-              'Authorization': 'Bearer $oauthToken',
-              'Content-Type': 'application/json',
+    // Create directly on Google Calendar if signed in via Google SSO (both Web & Android/Googlebook fallback)
+    final oauthToken = GoogleDriveSyncService.instance.accessToken.trim();
+    if (!createdOnDevice && oauthToken.isNotEmpty) {
+      try {
+        final res = await http.post(
+          Uri.parse(
+            'https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=none',
+          ),
+          headers: <String, String>{
+            'Authorization': 'Bearer $oauthToken',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(<String, dynamic>{
+            'summary': title,
+            'description': description,
+            'location': location,
+            'start': <String, dynamic>{
+              'dateTime': finalStartLocal.toUtc().toIso8601String(),
+              'timeZone': timeZone,
             },
-            body: jsonEncode(<String, dynamic>{
-              'summary': title,
-              'description': description,
-              'location': location,
-              'start': <String, dynamic>{
-                'dateTime': finalStartLocal.toUtc().toIso8601String(),
-                'timeZone': timeZone,
-              },
-              'end': <String, dynamic>{
-                'dateTime': finalEndLocal.toUtc().toIso8601String(),
-                'timeZone': timeZone,
-              },
-              'reminders': <String, dynamic>{
-                'useDefault': false,
-                'overrides': <Map<String, dynamic>>[
-                  <String, dynamic>{'method': 'popup', 'minutes': 15},
-                ],
-              },
-            }),
-          );
-          if (res.statusCode == 200 || res.statusCode == 201) {
-            final data = jsonDecode(res.body) as Map<String, dynamic>;
-            externalEventId = data['id']?.toString() ?? '';
-            calendarLink = data['htmlLink']?.toString() ?? '';
-            provider = 'google_calendar_oauth';
-          } else if (res.statusCode == 401) {
-            unawaited(GoogleDriveSyncService.instance.markSessionExpired());
-          }
-        } catch (_) {}
-      }
+            'end': <String, dynamic>{
+              'dateTime': finalEndLocal.toUtc().toIso8601String(),
+              'timeZone': timeZone,
+            },
+            'reminders': <String, dynamic>{
+              'useDefault': false,
+              'overrides': <Map<String, dynamic>>[
+                <String, dynamic>{'method': 'popup', 'minutes': 15},
+              ],
+            },
+          }),
+        );
+        if (res.statusCode == 200 || res.statusCode == 201) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          externalEventId = data['id']?.toString() ?? '';
+          calendarLink = data['htmlLink']?.toString() ?? '';
+          provider = 'google_calendar_oauth';
+        } else if (res.statusCode == 401) {
+          unawaited(GoogleDriveSyncService.instance.markSessionExpired());
+        }
+      } catch (_) {}
     }
 
     final event = CalendarCallEvent(
@@ -513,8 +698,10 @@ class CalendarService extends ChangeNotifier {
 
   void resetForTest() {
     _initialized = false;
+    _initFuture = null;
     _hasLoadedInitialServerList = false;
     _permissionGranted = false;
+    _keepPermissionPermanently = false;
     _promptDismissed = false;
     _gcalendarConnected = false;
     _events = <CalendarCallEvent>[];

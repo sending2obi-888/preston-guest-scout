@@ -313,8 +313,15 @@ class _MainShellScreenState extends State<MainShellScreen>
 
   Future<void> _initializeAndQueryDriveOnOpen() async {
     unawaited(BiometricAuthService.instance.initialize());
-    await CalendarService.instance.initialize();
+    final calFuture = CalendarService.instance.initialize();
     await _refreshAll();
+    unawaited(_maybePromptCalendarAfterInit(calFuture));
+    await _queryDriveAndRefresh();
+    unawaited(_reconcileWebsiteInventorySilently());
+  }
+
+  Future<void> _maybePromptCalendarAfterInit(Future<void> calFuture) async {
+    await calFuture;
     if (mounted &&
         !_didPromptCalendar &&
         CalendarService.instance.shouldShowPermissionDialog) {
@@ -326,8 +333,6 @@ class _MainShellScreenState extends State<MainShellScreen>
         ),
       );
     }
-    await _queryDriveAndRefresh();
-    unawaited(_reconcileWebsiteInventorySilently());
   }
 
   Future<void> _queryDriveAndRefresh() async {

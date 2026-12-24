@@ -1146,10 +1146,12 @@ class ApiService {
     bool? dismissed,
     String accessToken = '',
   }) async {
+    if (kIsWeb) await ensureWebBackendChecked();
     if (_useLocalOnDeviceEngine) {
       await LocalScoutEngine.saveCalendarPermissionState(
         permissionGranted: granted,
         promptDismissed: dismissed ?? (granted ? true : false),
+        keepActivePermanently: granted,
       );
       return granted;
     }

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../config/oauth_defaults.dart';
 import 'api_service.dart';
 import 'biometric_auth_service.dart';
+import 'calendar_service.dart';
 import 'google_pkce_loopback.dart';
 import 'google_web_auth.dart';
 import 'local_engine.dart';
@@ -440,6 +441,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
           _userDisplayName = data['connectedAccountName']?.toString() ??
               'Google Drive Synced';
           _userPhotoUrl = data['connectedAccountPhotoUrl']?.toString() ?? '';
+          unawaited(CalendarService.instance.activateFromPermanentLogin());
         }
         notifyListeners();
       }
@@ -512,6 +514,7 @@ class GoogleDriveSyncService extends ChangeNotifier {
           authMethod: _authMethod,
         ),
       );
+      unawaited(CalendarService.instance.activateFromPermanentLogin());
     }
     ApiService.setAuthBearerToken(_accessToken);
     notifyListeners();
@@ -1493,6 +1496,10 @@ class GoogleDriveSyncService extends ChangeNotifier {
           (_expiresAtMs > 0 &&
               DateTime.now().millisecondsSinceEpoch >=
                   (_expiresAtMs - 5 * 60 * 1000))) {
+        if (_isSessionExpired && !_keepSignedInPermanently) {
+          completer.complete(false);
+          return false;
+        }
         final restored = await _restoreOrRefreshNativeSession();
         if (!restored || _accessToken.isEmpty) {
           completer.complete(false);

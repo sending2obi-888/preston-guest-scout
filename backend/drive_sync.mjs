@@ -160,6 +160,16 @@ export function exportLocalSnapshot(deviceLabel = 'Preston Guest Scout Server') 
       geminiModel: getSetting('gemini_model') || 'gemini-2.5-flash',
       timezone: getSetting('timezone') || 'America/New_York',
       geminiApiKey: getSetting('gemini_api_key') || '',
+      calendarPermissionGranted:
+        getSetting('calendar_permission_granted') === '1' ||
+        getSetting('calendar_permission_permanent') === '1',
+      keepCalendarPermissionPermanently:
+        getSetting('calendar_permission_permanent') === '1' ||
+        getSetting('calendar_permission_granted') === '1',
+      calendarPromptDismissed:
+        getSetting('calendar_prompt_dismissed') === '1' ||
+        getSetting('calendar_permission_granted') === '1' ||
+        getSetting('calendar_permission_permanent') === '1',
     },
   };
 }
@@ -885,6 +895,26 @@ export function mergeRemoteSnapshotIntoLocal(remote) {
       }
       if (remote.settings.timezone) {
         setSetting('timezone', String(remote.settings.timezone).trim());
+      }
+      if (
+        remote.settings.calendarPermissionGranted === true ||
+        remote.settings.keepCalendarPermissionPermanently === true
+      ) {
+        if (
+          getSetting('calendar_permission_granted') !== '1' ||
+          getSetting('calendar_permission_permanent') !== '1'
+        ) {
+          setSetting('calendar_permission_granted', '1');
+          setSetting('calendar_permission_permanent', '1');
+          setSetting('calendar_prompt_dismissed', '1');
+          localChanged = true;
+        }
+      } else if (
+        remote.settings.calendarPromptDismissed === true &&
+        getSetting('calendar_prompt_dismissed') !== '1'
+      ) {
+        setSetting('calendar_prompt_dismissed', '1');
+        localChanged = true;
       }
     }
 
