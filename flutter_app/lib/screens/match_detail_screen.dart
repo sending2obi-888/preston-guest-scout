@@ -6,6 +6,7 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/calendar_service.dart';
 import '../services/match_notification_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/edit_client_contact_dialog.dart';
 import 'vin_recall_screen.dart';
@@ -186,13 +187,16 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
   void _openVinRecallCheck(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(
-            title: Text('NHTSA Recall Check • ${_match.vin}'),
-          ),
-          body: VinRecallScreen(
-            initialVin: _match.vin,
-            autoCheckOnInit: true,
+        builder: (_) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(
+              title: Text('NHTSA Recall Check • ${_match.vin}'),
+            ),
+            body: VinRecallScreen(
+              initialVin: _match.vin,
+              autoCheckOnInit: true,
+            ),
           ),
         ),
       ),
@@ -202,13 +206,16 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
   void _openWindowSticker(BuildContext context) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(
-            title: Text('Window Sticker • ${_match.vin}'),
-          ),
-          body: WindowStickerScreen(
-            initialVin: _match.vin,
-            autoPullOnInit: true,
+        builder: (_) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(
+              title: Text('Window Sticker • ${_match.vin}'),
+            ),
+            body: WindowStickerScreen(
+              initialVin: _match.vin,
+              autoPullOnInit: true,
+            ),
           ),
         ),
       ),
@@ -239,8 +246,10 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
     final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 0);
     final photoUrl = ApiService.resolveVehiclePhotoUrl(_match.photoUrl);
 
-    return Scaffold(
-      appBar: AppBar(
+    return SkyMistBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
         title: Text(_match.title),
         actions: [
           if (MediaQuery.sizeOf(context).width >= 900)
@@ -981,6 +990,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

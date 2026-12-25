@@ -6,10 +6,10 @@
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Material Design 3 Guest & Vehicle Inventory Scout powered by a twice-daily (7:30 AM & 2:00 PM) Gemini Agent searching prestonmotor.com with Google SSO & Google Drive multi-device sync.">
-  <meta name="theme-color" content="#141A28">
+  <meta name="theme-color" content="#C5DAE7">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Preston Scout">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Preston Motor Guest Scout • Gemini Inventory & Window Sticker Web App">
@@ -23,7 +23,7 @@
     html, body {
       margin: 0;
       padding: 0;
-      background-color: #141A28;
+      background-color: #EAF1F7;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     #pgs-boot-loader {
@@ -34,8 +34,10 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      background: radial-gradient(circle at 50% 38%, #223047 0%, #141A28 72%);
-      color: #F1F5F9;
+      background:
+        radial-gradient(circle at 72% 22%, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0) 48%),
+        linear-gradient(180deg, #C5DAE7 0%, #DCE9F2 32%, #EEF4F8 68%, #F8FAFC 100%);
+      color: #111418;
       transition: opacity 0.28s ease-out;
     }
     #pgs-boot-loader.pgs-hidden {
@@ -45,26 +47,27 @@
     #pgs-boot-loader img {
       width: 92px;
       height: 92px;
-      border-radius: 22px;
-      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+      border-radius: 24px;
+      box-shadow: 0 18px 38px rgba(17, 20, 24, 0.14);
       margin-bottom: 18px;
     }
     #pgs-boot-loader h1 {
       margin: 0 0 6px;
       font-size: 19px;
       font-weight: 700;
-      letter-spacing: -0.01em;
+      letter-spacing: -0.02em;
+      color: #111418;
     }
     #pgs-boot-loader p {
       margin: 0 0 20px;
       font-size: 13px;
-      color: #94A3B8;
+      color: #5D6A79;
     }
     .pgs-spinner {
       width: 26px;
       height: 26px;
-      border: 2.5px solid rgba(148, 163, 184, 0.25);
-      border-top-color: #38BDF8;
+      border: 2.5px solid rgba(17, 20, 24, 0.14);
+      border-top-color: #111418;
       border-radius: 50%;
       animation: pgs-spin 0.75s linear infinite;
     }

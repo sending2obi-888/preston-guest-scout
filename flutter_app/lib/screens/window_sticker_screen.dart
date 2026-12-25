@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/window_sticker_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/window_sticker_web_embed.dart';
 import 'autocheck_screen.dart';
@@ -238,13 +239,16 @@ class _WindowStickerScreenState extends State<WindowStickerScreen> {
   void _openNhtsaRecallCheck(String vin) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: Text('NHTSA Recall Check • $vin')),
-          body: VinRecallScreen(
-            status: widget.status,
-            onOpenSettings: widget.onOpenSettings,
-            initialVin: vin,
-            autoCheckOnInit: true,
+        builder: (_) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(title: Text('NHTSA Recall Check • $vin')),
+            body: VinRecallScreen(
+              status: widget.status,
+              onOpenSettings: widget.onOpenSettings,
+              initialVin: vin,
+              autoCheckOnInit: true,
+            ),
           ),
         ),
       ),
@@ -254,13 +258,16 @@ class _WindowStickerScreenState extends State<WindowStickerScreen> {
   void _openAutoCheckReport(String vin) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: Text('AutoCheck Report • $vin')),
-          body: AutoCheckScreen(
-            status: widget.status,
-            onOpenSettings: widget.onOpenSettings,
-            initialQuery: vin,
-            autoPullOnInit: true,
+        builder: (_) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(title: Text('AutoCheck Report • $vin')),
+            body: AutoCheckScreen(
+              status: widget.status,
+              onOpenSettings: widget.onOpenSettings,
+              initialQuery: vin,
+              autoPullOnInit: true,
+            ),
           ),
         ),
       ),
@@ -434,12 +441,6 @@ class _WindowStickerScreenState extends State<WindowStickerScreen> {
             children: [
               // Top Hero & VIN Input Card
               Card(
-                elevation: 0,
-                color: scheme.surfaceContainerLow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  side: BorderSide(color: scheme.outlineVariant),
-                ),
                 child: Padding(
                   padding: const EdgeInsets.all(22),
                   child: Column(
@@ -457,12 +458,12 @@ class _WindowStickerScreenState extends State<WindowStickerScreen> {
                               Container(
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: scheme.primaryContainer,
+                                  color: scheme.primary,
                                   borderRadius: BorderRadius.circular(14),
                                 ),
                                 child: Icon(
                                   Icons.receipt_long_rounded,
-                                  color: scheme.onPrimaryContainer,
+                                  color: scheme.onPrimary,
                                   size: 24,
                                 ),
                               ),

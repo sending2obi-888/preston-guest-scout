@@ -8,6 +8,7 @@ import '../services/google_drive_sync_service.dart';
 import '../services/local_engine.dart';
 import '../services/match_notification_service.dart';
 import '../services/natural_language_parser.dart';
+import '../theme/app_theme.dart';
 import '../widgets/add_vehicle_criteria_dialog.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/edit_client_contact_dialog.dart';
@@ -910,8 +911,10 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
         Navigator.maybeOf(context)?.canPop() ??
         false;
 
-    return Scaffold(
-      appBar: AppBar(
+    return SkyMistBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
         title: Text(_guest != null
             ? '${_guest!.name} • Vehicle Matches'
             : 'Guest Vehicle Matches'),
@@ -1161,6 +1164,7 @@ class _GuestMatchesScreenState extends State<GuestMatchesScreen> {
                     ),
                   ),
                 ),
+      ),
     );
   }
 

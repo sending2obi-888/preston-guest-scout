@@ -8,16 +8,42 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
 const CANONICAL_ROOT_FILE_ID = '1_pYNQxbjzKiKi3-LZqGa7OQGS5Ky-eFu';
+const KNOWN_FOLDER_CANONICAL_FILE_ID = '1xRgQx7LCMfr8G_P02WEfHVztzii48wgX';
+const KNOWN_RELEASES_FOLDER_ID = '1uc4-J2i0r7CYVTpQMw1i261kpTv_Jm6w';
 const APP_FOLDER_NAME = 'Preston Guest Scout';
 const RELEASES_SUBFOLDER_NAME = 'APK Releases';
 const APK_MIME = 'application/vnd.android.package-archive';
 
-function runGdrive(args) {
-  const out = execFileSync('gdrive', args, {
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  return out.trim();
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function runGdrive(args, maxRetries = 4) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const out = execFileSync('gdrive', args, {
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      return out.trim();
+    } catch (err) {
+      const stderr = String(err?.stderr || err?.message || '');
+      const isRateLimit =
+        stderr.includes('rateLimitExceeded') ||
+        stderr.includes('RATE_LIMIT_EXCEEDED') ||
+        stderr.includes('Quota exceeded');
+      if (isRateLimit && attempt < maxRetries) {
+        const waitMs = (attempt + 1) * 15000;
+        console.warn(
+          `[Drive APK Upload] Drive API rate limit hit, retrying in ${waitMs / 1000}s (attempt ${attempt + 1}/${maxRetries})...`
+        );
+        sleepSync(waitMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+  return '';
 }
 
 function readPubspecVersion() {
@@ -100,47 +126,72 @@ function main() {
     APK_MIME,
   ]);
 
-  const appFolderId = ensureFolder(APP_FOLDER_NAME);
-  const releasesFolderId = ensureFolder(RELEASES_SUBFOLDER_NAME, appFolderId);
+  let updatedKnownFolderFile = false;
+  if (KNOWN_FOLDER_CANONICAL_FILE_ID) {
+    try {
+      console.log(
+        `[Drive APK Upload] Updating ${APP_FOLDER_NAME}/preston-guest-scout.apk (${KNOWN_FOLDER_CANONICAL_FILE_ID})...`
+      );
+      runGdrive([
+        'mutate',
+        'update',
+        KNOWN_FOLDER_CANONICAL_FILE_ID,
+        apkPath,
+        '--mime-type',
+        APK_MIME,
+      ]);
+      updatedKnownFolderFile = true;
+    } catch {}
+  }
 
-  const folderCanonicalList = JSON.parse(
-    runGdrive([
-      'readonly',
-      'search',
-      '--name-exact',
-      'preston-guest-scout.apk',
-      '--parent-id',
-      appFolderId,
-      '--json',
-    ]) || '[]'
-  );
-  const folderCanonical = Array.isArray(folderCanonicalList)
-    ? folderCanonicalList.find((f) => f?.name === 'preston-guest-scout.apk')
-    : null;
+  let releasesFolderId = KNOWN_RELEASES_FOLDER_ID;
+  if (!updatedKnownFolderFile || !releasesFolderId) {
+    const appFolderId = ensureFolder(APP_FOLDER_NAME);
+    releasesFolderId = ensureFolder(RELEASES_SUBFOLDER_NAME, appFolderId);
 
-  if (folderCanonical?.id) {
-    console.log(
-      `[Drive APK Upload] Updating ${APP_FOLDER_NAME}/preston-guest-scout.apk (${folderCanonical.id})...`
-    );
-    runGdrive([
-      'mutate',
-      'update',
-      folderCanonical.id,
-      apkPath,
-      '--mime-type',
-      APK_MIME,
-    ]);
-  } else {
-    console.log(`[Drive APK Upload] Uploading ${APP_FOLDER_NAME}/preston-guest-scout.apk...`);
-    runGdrive([
-      'mutate',
-      'upload',
-      apkPath,
-      '--parent',
-      appFolderId,
-      '--mime-type',
-      APK_MIME,
-    ]);
+    if (!updatedKnownFolderFile) {
+      const folderCanonicalList = JSON.parse(
+        runGdrive([
+          'readonly',
+          'search',
+          '--name-exact',
+          'preston-guest-scout.apk',
+          '--parent-id',
+          appFolderId,
+          '--json',
+        ]) || '[]'
+      );
+      const folderCanonical = Array.isArray(folderCanonicalList)
+        ? folderCanonicalList.find((f) => f?.name === 'preston-guest-scout.apk')
+        : null;
+
+      if (folderCanonical?.id) {
+        console.log(
+          `[Drive APK Upload] Updating ${APP_FOLDER_NAME}/preston-guest-scout.apk (${folderCanonical.id})...`
+        );
+        runGdrive([
+          'mutate',
+          'update',
+          folderCanonical.id,
+          apkPath,
+          '--mime-type',
+          APK_MIME,
+        ]);
+      } else {
+        console.log(
+          `[Drive APK Upload] Uploading ${APP_FOLDER_NAME}/preston-guest-scout.apk...`
+        );
+        runGdrive([
+          'mutate',
+          'upload',
+          apkPath,
+          '--parent',
+          appFolderId,
+          '--mime-type',
+          APK_MIME,
+        ]);
+      }
+    }
   }
 
   const versionedName = `preston-guest-scout-v${version}-${stamp}.apk`;

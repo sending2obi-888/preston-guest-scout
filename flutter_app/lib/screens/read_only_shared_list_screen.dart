@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/api_service.dart';
 import '../services/local_engine.dart';
 import '../services/read_only_share_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/copyable_identifier_badge.dart';
 
 class ReadOnlySharedListScreen extends StatefulWidget {
@@ -106,109 +107,113 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
     final textTheme = Theme.of(context).textTheme;
     final isSingleGuest = widget.payload.isSingleGuest;
 
-    return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: widget.isLocalPreview,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset(
-                'assets/images/app_icon.png',
-                width: 32,
-                height: 32,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(
-                    Icons.directions_car_filled_rounded,
-                    color: scheme.onPrimaryContainer,
-                    size: 18,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                widget.payload.title,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-            child: Container(
-              key: const ValueKey('readonly_no_login_badge'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: scheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: scheme.secondary.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.visibility_outlined,
-                    size: 15,
-                    color: scheme.onSecondaryContainer,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Read-Only',
-                    style: textTheme.labelMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      color: scheme.onSecondaryContainer,
+    return SkyMistBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          automaticallyImplyLeading: widget.isLocalPreview,
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.asset(
+                  'assets/images/app_icon.png',
+                  width: 32,
+                  height: 32,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: scheme.primary,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.directions_car_filled_rounded,
+                      color: scheme.onPrimary,
+                      size: 18,
                     ),
                   ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  widget.payload.title,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+              child: Container(
+                key: const ValueKey('readonly_no_login_badge'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: scheme.outlineVariant,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.visibility_outlined,
+                      size: 15,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Read-Only',
+                      style: textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: scheme.onSecondaryContainer,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (widget.onToggleTheme != null)
+              IconButton(
+                tooltip: widget.themeMode == ThemeMode.light
+                    ? 'Switch to Dark Mode'
+                    : 'Switch to Light Mode',
+                onPressed: widget.onToggleTheme,
+                icon: Icon(
+                  widget.themeMode == ThemeMode.light
+                      ? Icons.dark_mode_outlined
+                      : Icons.light_mode_outlined,
+                ),
+              ),
+            const SizedBox(width: 6),
+          ],
+        ),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1040),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildReadOnlyTopBanner(scheme, textTheme),
+                  const SizedBox(height: 16),
+                  if (isSingleGuest)
+                    _buildSingleGuestView(
+                      widget.payload.guests.single,
+                      scheme,
+                      textTheme,
+                    )
+                  else
+                    _buildGuestListView(scheme, textTheme),
                 ],
               ),
-            ),
-          ),
-          if (widget.onToggleTheme != null)
-            IconButton(
-              tooltip: widget.themeMode == ThemeMode.light
-                  ? 'Switch to Dark Mode'
-                  : 'Switch to Light Mode',
-              onPressed: widget.onToggleTheme,
-              icon: Icon(
-                widget.themeMode == ThemeMode.light
-                    ? Icons.dark_mode_outlined
-                    : Icons.light_mode_outlined,
-              ),
-            ),
-          const SizedBox(width: 6),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1040),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildReadOnlyTopBanner(scheme, textTheme),
-                const SizedBox(height: 16),
-                if (isSingleGuest)
-                  _buildSingleGuestView(
-                    widget.payload.guests.single,
-                    scheme,
-                    textTheme,
-                  )
-                else
-                  _buildGuestListView(scheme, textTheme),
-              ],
             ),
           ),
         ),
@@ -224,10 +229,9 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
     return Container(
       key: const ValueKey('readonly_shared_screen_banner'),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: scheme.primaryContainer.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: scheme.primary.withValues(alpha: 0.3)),
+      decoration: AppTheme.iridescentHeroDecoration(
+        context,
+        borderRadius: 22,
       ),
       child: Wrap(
         spacing: 12,
@@ -238,10 +242,17 @@ class _ReadOnlySharedListScreenState extends State<ReadOnlySharedListScreen> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.lock_open_rounded,
-                size: 20,
-                color: scheme.primary,
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  Icons.lock_open_rounded,
+                  size: 16,
+                  color: scheme.onPrimary,
+                ),
               ),
               const SizedBox(width: 10),
               Flexible(

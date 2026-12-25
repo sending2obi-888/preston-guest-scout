@@ -9,6 +9,7 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/autocheck_service.dart';
 import '../services/window_sticker_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/window_sticker_web_embed.dart';
 import 'vin_recall_screen.dart';
@@ -358,13 +359,16 @@ class _AutoCheckScreenState extends State<AutoCheckScreen> {
   void _openWindowSticker(String vin) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: Text('Window Sticker • $vin')),
-          body: WindowStickerScreen(
-            status: widget.status,
-            onOpenSettings: widget.onOpenSettings,
-            initialVin: vin,
-            autoPullOnInit: true,
+        builder: (_) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(title: Text('Window Sticker • $vin')),
+            body: WindowStickerScreen(
+              status: widget.status,
+              onOpenSettings: widget.onOpenSettings,
+              initialVin: vin,
+              autoPullOnInit: true,
+            ),
           ),
         ),
       ),
@@ -374,13 +378,16 @@ class _AutoCheckScreenState extends State<AutoCheckScreen> {
   void _openNhtsaRecallCheck(String vin) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: Text('NHTSA Recall Check • $vin')),
-          body: VinRecallScreen(
-            status: widget.status,
-            onOpenSettings: widget.onOpenSettings,
-            initialVin: vin,
-            autoCheckOnInit: true,
+        builder: (_) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(title: Text('NHTSA Recall Check • $vin')),
+            body: VinRecallScreen(
+              status: widget.status,
+              onOpenSettings: widget.onOpenSettings,
+              initialVin: vin,
+              autoCheckOnInit: true,
+            ),
           ),
         ),
       ),
@@ -536,13 +543,8 @@ class _AutoCheckScreenState extends State<AutoCheckScreen> {
             children: [
               // 1. Header & VIN / Stock # Search Card
               Card(
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  side: BorderSide(color: scheme.outlineVariant),
-                ),
                 child: Padding(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(22),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -558,12 +560,12 @@ class _AutoCheckScreenState extends State<AutoCheckScreen> {
                               Container(
                                 padding: const EdgeInsets.all(10),
                                 decoration: BoxDecoration(
-                                  color: scheme.primaryContainer,
-                                  borderRadius: BorderRadius.circular(12),
+                                  color: scheme.primary,
+                                  borderRadius: BorderRadius.circular(14),
                                 ),
                                 child: Icon(
                                   Icons.history_edu_rounded,
-                                  color: scheme.onPrimaryContainer,
+                                  color: scheme.onPrimary,
                                   size: 24,
                                 ),
                               ),
@@ -632,7 +634,6 @@ class _AutoCheckScreenState extends State<AutoCheckScreen> {
                               hintText:
                                   'e.g. LZ681B, F260104, or 1FTER4LR0SLE06844',
                               prefixIcon: const Icon(Icons.tag_rounded),
-                              border: const OutlineInputBorder(),
                               suffixIcon: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [

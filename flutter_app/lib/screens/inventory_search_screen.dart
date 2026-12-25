@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/natural_language_parser.dart';
+import '../theme/app_theme.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import 'vin_recall_screen.dart';
 import 'window_sticker_screen.dart';
@@ -216,13 +217,16 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
   void _openQuickRecallCheck(String vin) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (ctx) => Scaffold(
-          appBar: AppBar(title: Text('VIN Recall Check • $vin')),
-          body: VinRecallScreen(
-            status: widget.status,
-            onOpenSettings: widget.onOpenSettings,
-            initialVin: vin,
-            autoCheckOnInit: true,
+        builder: (ctx) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(title: Text('VIN Recall Check • $vin')),
+            body: VinRecallScreen(
+              status: widget.status,
+              onOpenSettings: widget.onOpenSettings,
+              initialVin: vin,
+              autoCheckOnInit: true,
+            ),
           ),
         ),
       ),
@@ -232,13 +236,16 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
   void _openQuickWindowSticker(String vin) {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (ctx) => Scaffold(
-          appBar: AppBar(title: Text('Window Sticker • $vin')),
-          body: WindowStickerScreen(
-            status: widget.status,
-            onOpenSettings: widget.onOpenSettings,
-            initialVin: vin,
-            autoPullOnInit: true,
+        builder: (ctx) => SkyMistBackground(
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(title: Text('Window Sticker • $vin')),
+            body: WindowStickerScreen(
+              status: widget.status,
+              onOpenSettings: widget.onOpenSettings,
+              initialVin: vin,
+              autoPullOnInit: true,
+            ),
           ),
         ),
       ),
@@ -342,13 +349,8 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
         : const <String>[];
 
     return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(22),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -359,13 +361,13 @@ class _InventorySearchScreenState extends State<InventorySearchScreen> {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
+                    color: scheme.primary,
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   child: Icon(
                     Icons.manage_search_rounded,
-                    color: scheme.onPrimaryContainer,
-                    size: 26,
+                    color: scheme.onPrimary,
+                    size: 25,
                   ),
                 ),
                 const SizedBox(width: 14),

@@ -854,268 +854,339 @@ class _MainShellScreenState extends State<MainShellScreen>
           )
         : pages[_selectedPageIndex];
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset(
-                'assets/images/app_icon.png',
-                width: 34,
-                height: 34,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
-                  padding: const EdgeInsets.all(7),
-                  decoration: BoxDecoration(
-                    color: scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    Icons.directions_car_filled_rounded,
-                    color: scheme.onPrimaryContainer,
-                    size: 20,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            const Flexible(
-              child: Text(
-                'Preston Motor Guest Scout',
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          Flexible(
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerRight,
-              child: IconButtonTheme(
-                data: IconButtonThemeData(
-                  style: compactMobile
-                      ? IconButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          padding: const EdgeInsets.all(6),
-                          minimumSize: const Size(34, 34),
-                        )
-                      : null,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                // Google Single Sign-On & Multi-Device Google Drive Sync Button
-                ListenableBuilder(
-                  listenable: GoogleDriveSyncService.instance,
-                  builder: (context, _) {
-                    final sync = GoogleDriveSyncService.instance;
-                    final signedIn = sync.isSignedIn;
-                    final syncing = sync.isSyncing || sync.isSigningIn;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final frostedCircleButtonStyle = IconButton.styleFrom(
+      backgroundColor: isDark
+          ? Colors.white.withValues(alpha: 0.08)
+          : Colors.white.withValues(alpha: 0.72),
+      foregroundColor: scheme.onSurface,
+      side: BorderSide(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.12)
+            : Colors.white.withValues(alpha: 0.92),
+      ),
+      visualDensity: compactMobile ? VisualDensity.compact : null,
+      tapTargetSize:
+          compactMobile ? MaterialTapTargetSize.shrinkWrap : null,
+      padding: EdgeInsets.all(compactMobile ? 6 : 8),
+      minimumSize: Size(compactMobile ? 34 : 38, compactMobile ? 34 : 38),
+    );
+    final headerPillButtonStyle = FilledButton.styleFrom(
+      backgroundColor: isDark
+          ? scheme.secondaryContainer
+          : Colors.white.withValues(alpha: 0.88),
+      foregroundColor: scheme.onSurface,
+      elevation: 0,
+      side: BorderSide(
+        color: isDark
+            ? scheme.outlineVariant
+            : Colors.white.withValues(alpha: 0.96),
+      ),
+    );
 
-                    if (!signedIn && sync.isSessionExpired) {
-                      return Padding(
+    return SkyMistBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.asset(
+                    'assets/images/app_icon.png',
+                    width: 34,
+                    height: 34,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: scheme.primary,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        Icons.directions_car_filled_rounded,
+                        color: scheme.onPrimary,
+                        size: 20,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Flexible(
+                child: Text(
+                  'Preston Motor Guest Scout',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: IconButtonTheme(
+                  data: IconButtonThemeData(style: frostedCircleButtonStyle),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Google Single Sign-On & Multi-Device Google Drive Sync Button
+                      ListenableBuilder(
+                        listenable: GoogleDriveSyncService.instance,
+                        builder: (context, _) {
+                          final sync = GoogleDriveSyncService.instance;
+                          final signedIn = sync.isSignedIn;
+                          final syncing = sync.isSyncing || sync.isSigningIn;
+
+                          if (!signedIn && sync.isSessionExpired) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: screenWidth < 960
+                                  ? IconButton.filledTonal(
+                                      key: const ValueKey(
+                                        'appbar_expired_login_button',
+                                      ),
+                                      tooltip:
+                                          'Google Login Expired — Tap to Log In Again',
+                                      style: IconButton.styleFrom(
+                                        backgroundColor:
+                                            const Color(0xFFFFE5B4),
+                                        foregroundColor:
+                                            const Color(0xFF994D00),
+                                      ),
+                                      onPressed: _openGoogleAccountSyncDialog,
+                                      icon: const Icon(
+                                        Icons.lock_clock_rounded,
+                                        size: 18,
+                                      ),
+                                    )
+                                  : FilledButton.tonalIcon(
+                                      key: const ValueKey(
+                                        'appbar_expired_login_button',
+                                      ),
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor:
+                                            const Color(0xFFFFE5B4),
+                                        foregroundColor:
+                                            const Color(0xFF8A4300),
+                                      ),
+                                      onPressed: _openGoogleAccountSyncDialog,
+                                      icon: const Icon(
+                                        Icons.lock_clock_rounded,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        screenWidth >= 1320
+                                            ? 'Login Expired • Log In'
+                                            : 'Log In Again',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                            );
+                          }
+
+                          if (!signedIn) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: screenWidth < 960
+                                  ? IconButton.filledTonal(
+                                      tooltip:
+                                          'Sign in with Google & Sync Drive',
+                                      style: frostedCircleButtonStyle,
+                                      onPressed: _openGoogleAccountSyncDialog,
+                                      icon: const Icon(
+                                        Icons.login_rounded,
+                                        size: 18,
+                                      ),
+                                    )
+                                  : OutlinedButton.icon(
+                                      onPressed: _openGoogleAccountSyncDialog,
+                                      icon: const Icon(
+                                        Icons.account_circle_outlined,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        screenWidth >= 1320
+                                            ? 'Sign in with Google'
+                                            : 'Sign in',
+                                      ),
+                                    ),
+                            );
+                          }
+
+                          final shortName =
+                              sync.userDisplayName.trim().isNotEmpty
+                                  ? sync.userDisplayName.trim().split(' ').first
+                                  : 'Drive Synced';
+
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: FilledButton.tonalIcon(
+                              style: headerPillButtonStyle,
+                              onPressed: _openGoogleAccountSyncDialog,
+                              icon: syncing
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.cloud_done_outlined,
+                                      size: 18,
+                                    ),
+                              label: Text(
+                                screenWidth >= 1320
+                                    ? '$shortName • Drive Synced'
+                                    : (compactMobile ? 'Synced' : shortName),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      SizedBox(width: compactMobile ? 4 : 6),
+                      // Launcher Widget Preview Button (Strictly Last 10 Guests Input)
+                      Padding(
                         padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: screenWidth < 960
+                        child: compactMobile
                             ? IconButton.filledTonal(
-                                key: const ValueKey(
-                                    'appbar_expired_login_button'),
-                                tooltip:
-                                    'Google Login Expired — Tap to Log In Again',
-                                style: IconButton.styleFrom(
-                                  backgroundColor: const Color(0xFFFFE5B4),
-                                  foregroundColor: const Color(0xFF994D00),
-                                ),
-                                onPressed: _openGoogleAccountSyncDialog,
+                                tooltip: 'Launcher Widget (Last 10 Guests)',
+                                style: frostedCircleButtonStyle,
+                                onPressed: _openLauncherWidgetPreview,
                                 icon: const Icon(
-                                  Icons.lock_clock_rounded,
+                                  Icons.widgets_outlined,
                                   size: 18,
                                 ),
                               )
                             : FilledButton.tonalIcon(
-                                key: const ValueKey(
-                                    'appbar_expired_login_button'),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xFFFFE5B4),
-                                  foregroundColor: const Color(0xFF8A4300),
-                                ),
-                                onPressed: _openGoogleAccountSyncDialog,
+                                style: headerPillButtonStyle,
+                                onPressed: _openLauncherWidgetPreview,
                                 icon: const Icon(
-                                  Icons.lock_clock_rounded,
+                                  Icons.widgets_outlined,
                                   size: 18,
                                 ),
                                 label: Text(
                                   screenWidth >= 1320
-                                      ? 'Login Expired • Log In'
-                                      : 'Log In Again',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                                      ? 'Launcher Widget (Last 10)'
+                                      : 'Widget',
                                 ),
                               ),
-                      );
-                    }
-
-                    if (!signedIn) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: screenWidth < 960
-                            ? IconButton.filledTonal(
-                                tooltip: 'Sign in with Google & Sync Drive',
-                                onPressed: _openGoogleAccountSyncDialog,
-                                icon:
-                                    const Icon(Icons.login_rounded, size: 18),
-                              )
-                            : OutlinedButton.icon(
-                                onPressed: _openGoogleAccountSyncDialog,
-                                icon: const Icon(Icons.account_circle_outlined,
-                                    size: 18),
-                                label: Text(
-                                  screenWidth >= 1320
-                                      ? 'Sign in with Google'
-                                      : 'Sign in',
-                                ),
+                      ),
+                      SizedBox(width: compactMobile ? 4 : 6),
+                      // Same-Day Guest Call Calendar Button & Permission Status
+                      ListenableBuilder(
+                        listenable: CalendarService.instance,
+                        builder: (context, _) {
+                          final cal = CalendarService.instance;
+                          final count = cal.events.length;
+                          return IconButton(
+                            tooltip: cal.permissionGranted
+                                ? (count > 0
+                                    ? 'Same-Day Guest Call Calendar ($count scheduled)'
+                                    : 'Same-Day Guest Call Calendar (Permission Active)')
+                                : 'Allow Calendar Access for Automatic Same-Day Guest Calls',
+                            onPressed: _openCalendarEventsDialog,
+                            icon: Badge(
+                              isLabelVisible: count > 0,
+                              label: Text('$count'),
+                              child: Icon(
+                                cal.permissionGranted
+                                    ? Icons.event_available_rounded
+                                    : Icons.calendar_today_outlined,
+                                size: 19,
                               ),
-                      );
-                    }
-
-                    final shortName = sync.userDisplayName.trim().isNotEmpty
-                        ? sync.userDisplayName.trim().split(' ').first
-                        : 'Drive Synced';
-
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: FilledButton.tonalIcon(
-                        onPressed: _openGoogleAccountSyncDialog,
-                        icon: syncing
-                            ? const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.cloud_done_outlined, size: 18),
-                        label: Text(
-                          screenWidth >= 1320
-                              ? '$shortName • Drive Synced'
-                              : (compactMobile ? 'Synced' : shortName),
+                            ),
+                          );
+                        },
+                      ),
+                      SizedBox(width: compactMobile ? 3 : 5),
+                      // New Match Notifications Bell (Post-Initial-Search Alerts)
+                      ListenableBuilder(
+                        listenable: MatchNotificationService.instance,
+                        builder: (context, _) {
+                          final unread =
+                              MatchNotificationService.instance.unreadCount;
+                          return IconButton(
+                            tooltip: unread > 0
+                                ? 'New Match Notifications ($unread unread)'
+                                : 'New Match Notifications',
+                            onPressed: _openMatchNotificationsDialog,
+                            icon: Badge(
+                              isLabelVisible: unread > 0,
+                              label: Text('$unread'),
+                              child: Icon(
+                                unread > 0
+                                    ? Icons.notifications_active_rounded
+                                    : Icons.notifications_outlined,
+                                size: 19,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      SizedBox(width: compactMobile ? 3 : 5),
+                      IconButton(
+                        tooltip: 'Gemini Agent & Googlebook Startup Settings',
+                        onPressed: _openSettingsDialog,
+                        icon: const Icon(Icons.settings_outlined, size: 19),
+                      ),
+                      SizedBox(width: compactMobile ? 3 : 5),
+                      IconButton(
+                        tooltip: widget.themeMode == ThemeMode.light
+                            ? 'Switch to Dark Mode'
+                            : 'Switch to Light Mode',
+                        onPressed: widget.onToggleTheme,
+                        icon: Icon(
+                          widget.themeMode == ThemeMode.light
+                              ? Icons.dark_mode_outlined
+                              : Icons.light_mode_outlined,
+                          size: 19,
                         ),
                       ),
-                    );
-                  },
-                ),
-                SizedBox(width: compactMobile ? 2 : 6),
-                // Launcher Widget Preview Button (Strictly Last 10 Guests Input)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: compactMobile
-                      ? IconButton.filledTonal(
-                          tooltip: 'Launcher Widget (Last 10 Guests)',
-                          onPressed: _openLauncherWidgetPreview,
-                          icon: const Icon(Icons.widgets_outlined, size: 18),
-                        )
-                      : FilledButton.tonalIcon(
-                          onPressed: _openLauncherWidgetPreview,
-                          icon: const Icon(Icons.widgets_outlined, size: 18),
-                          label: Text(
-                            screenWidth >= 1320
-                                ? 'Launcher Widget (Last 10)'
-                                : 'Widget',
-                          ),
-                        ),
-                ),
-                SizedBox(width: compactMobile ? 2 : 4),
-                // Same-Day Guest Call Calendar Button & Permission Status
-                ListenableBuilder(
-                  listenable: CalendarService.instance,
-                  builder: (context, _) {
-                    final cal = CalendarService.instance;
-                    final count = cal.events.length;
-                    return IconButton(
-                      tooltip: cal.permissionGranted
-                          ? (count > 0
-                              ? 'Same-Day Guest Call Calendar ($count scheduled)'
-                              : 'Same-Day Guest Call Calendar (Permission Active)')
-                          : 'Allow Calendar Access for Automatic Same-Day Guest Calls',
-                      onPressed: _openCalendarEventsDialog,
-                      icon: Badge(
-                        isLabelVisible: count > 0,
-                        label: Text('$count'),
-                        child: Icon(
-                          cal.permissionGranted
-                              ? Icons.event_available_rounded
-                              : Icons.calendar_today_outlined,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                // New Match Notifications Bell (Post-Initial-Search Alerts)
-                ListenableBuilder(
-                  listenable: MatchNotificationService.instance,
-                  builder: (context, _) {
-                    final unread = MatchNotificationService.instance.unreadCount;
-                    return IconButton(
-                      tooltip: unread > 0
-                          ? 'New Match Notifications ($unread unread)'
-                          : 'New Match Notifications',
-                      onPressed: _openMatchNotificationsDialog,
-                      icon: Badge(
-                        isLabelVisible: unread > 0,
-                        label: Text('$unread'),
-                        child: Icon(
-                          unread > 0
-                              ? Icons.notifications_active_rounded
-                              : Icons.notifications_outlined,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                IconButton(
-                  tooltip: 'Gemini Agent & Googlebook Startup Settings',
-                  onPressed: _openSettingsDialog,
-                  icon: const Icon(Icons.settings_outlined),
-                ),
-                IconButton(
-                  tooltip: widget.themeMode == ThemeMode.light
-                      ? 'Switch to Dark Mode'
-                      : 'Switch to Light Mode',
-                  onPressed: widget.onToggleTheme,
-                  icon: Icon(
-                    widget.themeMode == ThemeMode.light
-                        ? Icons.dark_mode_outlined
-                        : Icons.light_mode_outlined,
+                      SizedBox(width: compactMobile ? 4 : 10),
+                    ],
                   ),
-                ),
-                SizedBox(width: compactMobile ? 4 : 8),
-                  ],
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
+        body: ListenableBuilder(
+          listenable: BiometricAuthService.instance,
+          builder: (context, _) {
+            if (BiometricAuthService.instance.isAppLocked) {
+              return _buildBiometricAppLockOverlay(context, scheme);
+            }
+            return Column(
+              children: [
+                _buildExpiredLoginBanner(context, scheme),
+                Expanded(child: mainContent),
+              ],
+            );
+          },
+        ),
+        bottomNavigationBar: wideChromebook
+            ? null
+            : _buildMobileBottomNavigationBar(context, scheme),
       ),
-      body: ListenableBuilder(
-        listenable: BiometricAuthService.instance,
-        builder: (context, _) {
-          if (BiometricAuthService.instance.isAppLocked) {
-            return _buildBiometricAppLockOverlay(context, scheme);
-          }
-          return Column(
-            children: [
-              _buildExpiredLoginBanner(context, scheme),
-              Expanded(child: mainContent),
-            ],
-          );
-        },
-      ),
-      bottomNavigationBar: wideChromebook
-          ? null
-          : _buildMobileBottomNavigationBar(context, scheme),
     );
   }
 
@@ -1123,6 +1194,7 @@ class _MainShellScreenState extends State<MainShellScreen>
     BuildContext context,
     ColorScheme scheme,
   ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final destinations =
         <({
           String key,
@@ -1178,114 +1250,126 @@ class _MainShellScreenState extends State<MainShellScreen>
     final clampedScaler = MediaQuery.textScalerOf(
       context,
     ).clamp(maxScaleFactor: 1.15);
+    final inactiveColor =
+        isDark ? const Color(0xFF8C9EB2) : AppTheme.mutedNavInk;
 
-    return Material(
-      key: const ValueKey('mobile_bottom_nav_bar'),
-      color: scheme.surfaceContainerLow,
-      surfaceTintColor: scheme.surfaceTint,
-      elevation: 2,
-      shadowColor: Colors.black26,
-      child: SafeArea(
-        top: false,
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border(
-              top: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
-                width: 0.8,
-              ),
-            ),
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark ? AppTheme.darkCard : AppTheme.pureWhite,
+        border: Border(
+          top: BorderSide(
+            color: isDark
+                ? scheme.outlineVariant.withValues(alpha: 0.7)
+                : const Color(0xFFE5EDF4),
+            width: 1.0,
           ),
-          padding: const EdgeInsets.fromLTRB(3, 8, 3, 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: List.generate(destinations.length, (idx) {
-              final item = destinations[idx];
-              final isSelected = _selectedPageIndex == idx;
-              Widget iconWidget = Icon(
-                isSelected ? item.selectedIcon : item.icon,
-                size: 22,
-                color: isSelected
-                    ? scheme.onSecondaryContainer
-                    : scheme.onSurfaceVariant,
-              );
-              if (item.showGuestBadge) {
-                iconWidget = Badge(
-                  isLabelVisible: _guests.isNotEmpty,
-                  label: Text('${_guests.length}'),
-                  child: iconWidget,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF0F172A)
+                .withValues(alpha: isDark ? 0.32 : 0.055),
+            blurRadius: 22,
+            offset: const Offset(0, -6),
+          ),
+        ],
+      ),
+      child: Material(
+        key: const ValueKey('mobile_bottom_nav_bar'),
+        color: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(3, 8, 3, 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: List.generate(destinations.length, (idx) {
+                final item = destinations[idx];
+                final isSelected = _selectedPageIndex == idx;
+                Widget iconWidget = Icon(
+                  isSelected ? item.selectedIcon : item.icon,
+                  size: 22,
+                  color: isSelected ? scheme.onPrimary : inactiveColor,
                 );
-              }
+                if (item.showGuestBadge) {
+                  iconWidget = Badge(
+                    isLabelVisible: _guests.isNotEmpty,
+                    label: Text('${_guests.length}'),
+                    child: iconWidget,
+                  );
+                }
 
-              return Expanded(
-                child: Semantics(
-                  button: true,
-                  selected: isSelected,
-                  label: item.label,
-                  child: InkWell(
-                    key: ValueKey(item.key),
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      setState(() => _selectedPageIndex = idx);
-                      if (idx == 1) _queryDriveAndRefresh();
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 3.5,
-                        vertical: 2,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            curve: Curves.easeOutCubic,
-                            width: 46,
-                            height: 30,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? scheme.secondaryContainer
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(15),
+                return Expanded(
+                  child: Semantics(
+                    button: true,
+                    selected: isSelected,
+                    label: item.label,
+                    child: InkWell(
+                      key: ValueKey(item.key),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () {
+                        setState(() => _selectedPageIndex = idx);
+                        if (idx == 1) _queryDriveAndRefresh();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 3.5,
+                          vertical: 2,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              width: 44,
+                              height: 30,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? scheme.primary
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(15),
+                              ),
+                              child: iconWidget,
                             ),
-                            child: iconWidget,
-                          ),
-                          const SizedBox(height: 4),
-                          SizedBox(
-                            height: 30,
-                            width: double.infinity,
-                            child: Align(
-                              alignment: Alignment.topCenter,
-                              child: Text(
-                                item.label,
-                                textAlign: TextAlign.center,
-                                textScaler: clampedScaler,
-                                maxLines: 2,
-                                softWrap: true,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10.25,
-                                  height: 1.18,
-                                  letterSpacing: -0.15,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color: isSelected
-                                      ? scheme.onSurface
-                                      : scheme.onSurfaceVariant,
+                            const SizedBox(height: 4),
+                            SizedBox(
+                              height: 30,
+                              width: double.infinity,
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                child: Text(
+                                  item.label,
+                                  textAlign: TextAlign.center,
+                                  textScaler: clampedScaler,
+                                  maxLines: 2,
+                                  softWrap: true,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10.25,
+                                    height: 1.18,
+                                    letterSpacing: -0.15,
+                                    fontWeight: isSelected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: isSelected
+                                        ? scheme.onSurface
+                                        : inactiveColor,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              );
-            }),
+                );
+              }),
+            ),
           ),
         ),
       ),

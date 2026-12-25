@@ -7,6 +7,7 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/natural_language_parser.dart';
 import '../services/nhtsa_recall_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/copyable_identifier_badge.dart';
 
 class _UppercaseVinFormatter extends TextInputFormatter {
@@ -383,21 +384,13 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Top Gemini + NHTSA.gov/recalls Status Banner
+              // Top Gemini + NHTSA.gov/recalls Status Banner (Zenvest Iridescent Pearl Card)
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      scheme.primaryContainer,
-                      scheme.secondaryContainer.withValues(alpha: 0.7),
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: scheme.primary.withValues(alpha: 0.2),
-                  ),
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+                decoration: AppTheme.iridescentHeroDecoration(
+                  context,
+                  borderRadius: 22,
                 ),
                 child: Wrap(
                   alignment: WrapAlignment.spaceBetween,
@@ -409,10 +402,10 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Container(
-                          padding: const EdgeInsets.all(9),
+                          padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
                             color: scheme.primary,
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(13),
                           ),
                           child: Icon(
                             Icons.verified_user_rounded,
@@ -429,14 +422,13 @@ class _VinRecallScreenState extends State<VinRecallScreen> {
                                 'Gemini NHTSA VIN Recall Checker',
                                 style: textTheme.titleSmall?.copyWith(
                                   fontWeight: FontWeight.w800,
-                                  color: scheme.onPrimaryContainer,
+                                  color: scheme.onSurface,
                                 ),
                               ),
                               Text(
                                 'Differentiates Incomplete (Open) vs. Complete (Closed) recalls per VIN via www.nhtsa.gov/recalls & ${widget.status.geminiModel}',
                                 style: textTheme.bodySmall?.copyWith(
-                                  color: scheme.onPrimaryContainer
-                                      .withValues(alpha: 0.85),
+                                  color: scheme.onSurfaceVariant,
                                 ),
                               ),
                             ],

@@ -6,6 +6,7 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/document_picker_service.dart';
 import '../services/natural_language_parser.dart';
+import '../theme/app_theme.dart';
 import '../widgets/copyable_identifier_badge.dart';
 import '../widgets/exterior_color_selector.dart';
 
@@ -779,18 +780,15 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Compact Gemini Status & Dropdown Toggle Bar
+                  // Compact Gemini Status & Dropdown Toggle Bar (Zenvest Iridescent Pearl Card)
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
+                      horizontal: 16,
+                      vertical: 12,
                     ),
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer.withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: scheme.primary.withValues(alpha: 0.18),
-                      ),
+                    decoration: AppTheme.iridescentHeroDecoration(
+                      context,
+                      borderRadius: 22,
                     ),
                     child: Wrap(
                       spacing: 12,
@@ -801,18 +799,25 @@ class _HomeIntakeScreenState extends State<HomeIntakeScreen> {
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
-                              Icons.auto_awesome,
-                              size: 18,
-                              color: scheme.primary,
+                            Container(
+                              padding: const EdgeInsets.all(7),
+                              decoration: BoxDecoration(
+                                color: scheme.primary,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                Icons.auto_awesome,
+                                size: 15,
+                                color: scheme.onPrimary,
+                              ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 10),
                             Flexible(
                               child: Text(
                                 '7:30 AM & 2:00 PM prestonmotor.com Search • Next: ${widget.status.nextScheduledRunLabel}',
                                 style: textTheme.labelMedium?.copyWith(
                                   fontWeight: FontWeight.w700,
-                                  color: scheme.onPrimaryContainer,
+                                  color: scheme.onSurface,
                                 ),
                               ),
                             ),

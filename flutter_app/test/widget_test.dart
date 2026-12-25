@@ -30,6 +30,7 @@ import 'package:preston_guest_scout/services/nhtsa_recall_service.dart';
 import 'package:preston_guest_scout/services/read_only_share_service.dart';
 import 'package:preston_guest_scout/services/third_party_dealer_service.dart';
 import 'package:preston_guest_scout/services/window_sticker_service.dart';
+import 'package:preston_guest_scout/theme/app_theme.dart';
 import 'package:preston_guest_scout/widgets/calendar_events_dialog.dart';
 import 'package:preston_guest_scout/widgets/google_account_sync_dialog.dart';
 import 'package:preston_guest_scout/widgets/match_notifications_dialog.dart';
@@ -11920,6 +11921,82 @@ void main() {
         .setMockMethodCallHandler(calChannel, null);
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(authChannel, null);
+  });
+
+  testWidgets(
+      'Zenvest Sky-Mist, Frosted Iridescent Pearl-Glass & Obsidian Pill theme applies across shell, cards, buttons, and dark mode toggle',
+      (WidgetTester tester) async {
+    const storeChannel = MethodChannel('com.prestonmotor.guest_scout/store');
+    const calChannel = MethodChannel('com.prestonmotor.guest_scout/calendar');
+
+    LocalScoutEngine.resetForTest();
+    CalendarService.instance.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    final persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {
+        'calendarPermissionGranted': true,
+        'keepCalendarPermissionPermanently': true,
+        'calendarPromptDismissed': true,
+      },
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        return true;
+      },
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      calChannel,
+      (call) async {
+        if (call.method == 'hasCalendarPermission') return true;
+        return true;
+      },
+    );
+
+    // 1. Verify light theme design tokens (Obsidian Pill primary, crisp white cards, transparent AppBar over SkyMistBackground)
+    final lightTheme = AppTheme.light();
+    expect(lightTheme.colorScheme.primary, AppTheme.obsidianInk);
+    expect(lightTheme.colorScheme.onPrimary, AppTheme.pureWhite);
+    expect(lightTheme.colorScheme.surface, AppTheme.pureWhite);
+    expect(lightTheme.appBarTheme.backgroundColor, Colors.transparent);
+    final cardShape = lightTheme.cardTheme.shape as RoundedRectangleBorder;
+    expect(cardShape.borderRadius, BorderRadius.circular(24));
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SkyMistBackground), findsOneWidget);
+    expect(find.byKey(const ValueKey('mobile_bottom_nav_bar')), findsOneWidget);
+
+    // 2. Toggle Dark Mode -> Midnight Cloud Mist counterpart activates cleanly
+    await tester.tap(find.byTooltip('Switch to Dark Mode'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('Switch to Light Mode'), findsOneWidget);
+    final darkTheme = AppTheme.dark();
+    expect(darkTheme.colorScheme.surface, AppTheme.darkCard);
+    expect(darkTheme.appBarTheme.backgroundColor, Colors.transparent);
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(calChannel, null);
   });
 }
 
