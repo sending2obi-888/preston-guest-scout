@@ -756,8 +756,32 @@ class _MainShellScreenState extends State<MainShellScreen>
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final screenWidth = MediaQuery.of(context).size.width;
-    final wideChromebook = screenWidth >= 820;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final showSidePanel = screenWidth >= 600;
+    final isExtendedSidePanel = screenWidth >= 960;
+    final isDesktopLayout = screenWidth >= 1120;
+    final isWideDesktopLayout = screenWidth >= 1500;
     final compactMobile = screenWidth < 520;
+
+    final double sidePanelFontSize = isWideDesktopLayout
+        ? 18.0
+        : isDesktopLayout
+            ? 17.0
+            : isExtendedSidePanel
+                ? 16.0
+                : 14.5;
+    final double sidePanelIconSize = isWideDesktopLayout ? 25.0 : 24.0;
+    final double sidePanelMinWidth = isExtendedSidePanel ? 76.0 : 128.0;
+    final double sidePanelMinExtendedWidth = isWideDesktopLayout
+        ? 324.0
+        : isDesktopLayout
+            ? 304.0
+            : 284.0;
+    final Color sidePanelInactiveColor =
+        isDark ? const Color(0xFFA8BACB) : const Color(0xFF4B5A6A);
+    final EdgeInsets sidePanelItemPadding = EdgeInsets.symmetric(
+      vertical: isExtendedSidePanel ? 5.0 : 3.0,
+    );
 
     final pages = [
       HomeIntakeScreen(
@@ -793,26 +817,60 @@ class _MainShellScreenState extends State<MainShellScreen>
       ),
     ];
 
-    final mainContent = wideChromebook
+    final TextAlign? sidePanelTextAlign =
+        isExtendedSidePanel ? null : TextAlign.center;
+
+    final mainContent = showSidePanel
         ? Row(
             children: [
               NavigationRail(
-                extended: MediaQuery.of(context).size.width >= 1120,
-                labelType: MediaQuery.of(context).size.width >= 1120
+                key: const ValueKey('tablet_desktop_side_rail'),
+                scrollable: true,
+                extended: isExtendedSidePanel,
+                minWidth: sidePanelMinWidth,
+                minExtendedWidth: sidePanelMinExtendedWidth,
+                labelType: isExtendedSidePanel
                     ? NavigationRailLabelType.none
                     : NavigationRailLabelType.all,
+                selectedIconTheme: IconThemeData(
+                  color: scheme.onPrimary,
+                  size: sidePanelIconSize,
+                ),
+                unselectedIconTheme: IconThemeData(
+                  color: sidePanelInactiveColor,
+                  size: sidePanelIconSize,
+                ),
+                selectedLabelTextStyle: TextStyle(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w700,
+                  fontSize: sidePanelFontSize,
+                  height: 1.24,
+                  letterSpacing: -0.15,
+                ),
+                unselectedLabelTextStyle: TextStyle(
+                  color: sidePanelInactiveColor,
+                  fontWeight: FontWeight.w600,
+                  fontSize: sidePanelFontSize,
+                  height: 1.24,
+                  letterSpacing: -0.1,
+                ),
                 selectedIndex: _selectedPageIndex,
                 onDestinationSelected: (idx) {
                   setState(() => _selectedPageIndex = idx);
                   if (idx == 1) _queryDriveAndRefresh();
                 },
                 destinations: [
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.person_add_outlined),
-                    selectedIcon: Icon(Icons.person_add),
-                    label: Text('Guest & Vehicle Input'),
+                  NavigationRailDestination(
+                    padding: sidePanelItemPadding,
+                    icon: const Icon(Icons.person_add_outlined),
+                    selectedIcon: const Icon(Icons.person_add),
+                    label: Text(
+                      'Guest & Vehicle Input',
+                      textAlign: sidePanelTextAlign,
+                    ),
                   ),
                   NavigationRailDestination(
+                    padding: sidePanelItemPadding,
                     icon: Badge(
                       isLabelVisible: _guests.isNotEmpty,
                       label: Text('${_guests.length}'),
@@ -823,27 +881,46 @@ class _MainShellScreenState extends State<MainShellScreen>
                       label: Text('${_guests.length}'),
                       child: const Icon(Icons.fact_check),
                     ),
-                    label: const Text('Monitored Guests'),
+                    label: Text(
+                      'Monitored Guests',
+                      textAlign: sidePanelTextAlign,
+                    ),
                   ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.verified_user_outlined),
-                    selectedIcon: Icon(Icons.verified_user_rounded),
-                    label: Text('VIN Recall Check'),
+                  NavigationRailDestination(
+                    padding: sidePanelItemPadding,
+                    icon: const Icon(Icons.verified_user_outlined),
+                    selectedIcon: const Icon(Icons.verified_user_rounded),
+                    label: Text(
+                      'VIN Recall Check',
+                      textAlign: sidePanelTextAlign,
+                    ),
                   ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.receipt_long_outlined),
-                    selectedIcon: Icon(Icons.receipt_long_rounded),
-                    label: Text('Window Sticker'),
+                  NavigationRailDestination(
+                    padding: sidePanelItemPadding,
+                    icon: const Icon(Icons.receipt_long_outlined),
+                    selectedIcon: const Icon(Icons.receipt_long_rounded),
+                    label: Text(
+                      'Window Sticker',
+                      textAlign: sidePanelTextAlign,
+                    ),
                   ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.manage_search_outlined),
-                    selectedIcon: Icon(Icons.manage_search_rounded),
-                    label: Text('Inventory Search'),
+                  NavigationRailDestination(
+                    padding: sidePanelItemPadding,
+                    icon: const Icon(Icons.manage_search_outlined),
+                    selectedIcon: const Icon(Icons.manage_search_rounded),
+                    label: Text(
+                      'Inventory Search',
+                      textAlign: sidePanelTextAlign,
+                    ),
                   ),
-                  const NavigationRailDestination(
-                    icon: Icon(Icons.history_edu_outlined),
-                    selectedIcon: Icon(Icons.history_edu_rounded),
-                    label: Text('AutoCheck Report'),
+                  NavigationRailDestination(
+                    padding: sidePanelItemPadding,
+                    icon: const Icon(Icons.history_edu_outlined),
+                    selectedIcon: const Icon(Icons.history_edu_rounded),
+                    label: Text(
+                      'AutoCheck Report',
+                      textAlign: sidePanelTextAlign,
+                    ),
                   ),
                 ],
               ),
@@ -853,8 +930,6 @@ class _MainShellScreenState extends State<MainShellScreen>
             ],
           )
         : pages[_selectedPageIndex];
-
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final frostedCircleButtonStyle = IconButton.styleFrom(
       backgroundColor: isDark
           ? Colors.white.withValues(alpha: 0.08)
@@ -1183,7 +1258,7 @@ class _MainShellScreenState extends State<MainShellScreen>
             );
           },
         ),
-        bottomNavigationBar: wideChromebook
+        bottomNavigationBar: showSidePanel
             ? null
             : _buildMobileBottomNavigationBar(context, scheme),
       ),

@@ -11998,6 +11998,117 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(calChannel, null);
   });
+
+  testWidgets(
+      'Side panel text size increases on tablet and desktop layouts only while mobile bottom bar text stays unchanged',
+      (WidgetTester tester) async {
+    const storeChannel = MethodChannel('com.prestonmotor.guest_scout/store');
+    const calChannel = MethodChannel('com.prestonmotor.guest_scout/calendar');
+
+    LocalScoutEngine.resetForTest();
+    CalendarService.instance.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    final persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {
+        'calendarPermissionGranted': true,
+        'keepCalendarPermissionPermanently': true,
+        'calendarPromptDismissed': true,
+      },
+    });
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        return true;
+      },
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      calChannel,
+      (call) async {
+        if (call.method == 'hasCalendarPermission') return true;
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    // 1. Mobile layout (390x844): shows mobile bottom nav bar at its original 10.25px font size
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('mobile_bottom_nav_bar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tablet_desktop_side_rail')), findsNothing);
+    final mobileLabel = tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const ValueKey('mobile_nav_inventory_search')),
+        matching: find.text('Inventory Search'),
+      ),
+    );
+    expect(mobileLabel.style?.fontSize, 10.25);
+
+    // 2. Portrait Tablet layout (768x1024): shows side panel rail with increased 14.5px text
+    tester.view.physicalSize = const Size(768, 1024);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('mobile_bottom_nav_bar')), findsNothing);
+    final portraitTabletRail = tester.widget<NavigationRail>(
+      find.byKey(const ValueKey('tablet_desktop_side_rail')),
+    );
+    expect(portraitTabletRail.extended, isFalse);
+    expect(portraitTabletRail.selectedLabelTextStyle?.fontSize, 14.5);
+    expect(portraitTabletRail.unselectedLabelTextStyle?.fontSize, 14.5);
+
+    // 3. Landscape Tablet layout (1024x768): shows extended side panel with increased 16.0px text
+    tester.view.physicalSize = const Size(1024, 768);
+    await tester.pumpAndSettle();
+
+    final landscapeTabletRail = tester.widget<NavigationRail>(
+      find.byKey(const ValueKey('tablet_desktop_side_rail')),
+    );
+    expect(landscapeTabletRail.extended, isTrue);
+    expect(landscapeTabletRail.selectedLabelTextStyle?.fontSize, 16.0);
+    expect(landscapeTabletRail.unselectedLabelTextStyle?.fontSize, 16.0);
+
+    // 4. Standard Desktop layout (1280x900): shows extended side panel with increased 17.0px text
+    tester.view.physicalSize = const Size(1280, 900);
+    await tester.pumpAndSettle();
+
+    final desktopRail = tester.widget<NavigationRail>(
+      find.byKey(const ValueKey('tablet_desktop_side_rail')),
+    );
+    expect(desktopRail.extended, isTrue);
+    expect(desktopRail.selectedLabelTextStyle?.fontSize, 17.0);
+    expect(desktopRail.unselectedLabelTextStyle?.fontSize, 17.0);
+
+    // 5. Wide Desktop layout (1920x1080): shows extended side panel with increased 18.0px text
+    tester.view.physicalSize = const Size(1920, 1080);
+    await tester.pumpAndSettle();
+
+    final wideDesktopRail = tester.widget<NavigationRail>(
+      find.byKey(const ValueKey('tablet_desktop_side_rail')),
+    );
+    expect(wideDesktopRail.extended, isTrue);
+    expect(wideDesktopRail.selectedLabelTextStyle?.fontSize, 18.0);
+    expect(wideDesktopRail.unselectedLabelTextStyle?.fontSize, 18.0);
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(calChannel, null);
+  });
 }
 
 

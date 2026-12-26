@@ -255,24 +255,28 @@ class AppTheme {
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: isDark
             ? darkCard.withValues(alpha: 0.78)
-            : pureWhite.withValues(alpha: 0.72),
+            : pureWhite.withValues(alpha: 0.76),
         indicatorColor: scheme.primary,
         useIndicator: true,
-        selectedIconTheme: IconThemeData(color: scheme.onPrimary, size: 22),
+        minWidth: 76,
+        minExtendedWidth: 296,
+        selectedIconTheme: IconThemeData(color: scheme.onPrimary, size: 24),
         unselectedIconTheme: IconThemeData(
-          color: isDark ? const Color(0xFF8EA0B4) : mutedNavInk,
-          size: 22,
+          color: isDark ? const Color(0xFFA8BACB) : const Color(0xFF4B5A6A),
+          size: 24,
         ),
         selectedLabelTextStyle: TextStyle(
           color: scheme.onSurface,
           fontWeight: FontWeight.w700,
-          fontSize: 12.5,
+          fontSize: 16.5,
+          height: 1.25,
           letterSpacing: -0.15,
         ),
         unselectedLabelTextStyle: TextStyle(
-          color: isDark ? const Color(0xFF8EA0B4) : mutedNavInk,
-          fontWeight: FontWeight.w500,
-          fontSize: 12.5,
+          color: isDark ? const Color(0xFFA8BACB) : const Color(0xFF4B5A6A),
+          fontWeight: FontWeight.w600,
+          fontSize: 16.5,
+          height: 1.25,
           letterSpacing: -0.1,
         ),
       ),
