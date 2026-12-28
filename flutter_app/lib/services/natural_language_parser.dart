@@ -2327,6 +2327,18 @@ class NaturalLanguageVehicleParser {
         return tp.canonical;
       }
     }
+    final fordActiveCtx = effMake.trim().toLowerCase() == 'ford' ||
+        RegExp(
+          r'\b(?:ford|explorer|escape|expedition)\b',
+          caseSensitive: false,
+        ).hasMatch('$effModel $text');
+    if (fordActiveCtx &&
+        RegExp(
+          r'\bactive\b(?!\s+(?:comfort|safety|recall|cruise|lane|park|grille|shutter|noise|suspension|exhaust|damping))',
+          caseSensitive: false,
+        ).hasMatch(working)) {
+      return 'Active';
+    }
     return '';
   }
 

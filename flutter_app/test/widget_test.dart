@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12109,7 +12111,261 @@ void main() {
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(calChannel, null);
   });
+
+  test(
+      'DocumentEquivalentService decodes compressed ToUnicode PDF window stickers and ranks equivalents strictly by Make/Model, Year, then Price',
+      () {
+    // 1. Build a self-contained FlateDecode + ToUnicode CMap window sticker PDF
+    //    mirroring PDFsharp Identity-H streams (including PDF417 barcode strings & EPA fuel text).
+    const cmapStreamText = '''
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+3 beginbfrange
+<0010> <0019> <0030>
+<0021> <003A> <0041>
+<0041> <005A> <0061>
+endbfrange
+6 beginbfchar
+<0003> <0020>
+<0004> <0024>
+<0005> <002C>
+<0006> <002E>
+<0007> <0022>
+<0008> <002F>
+endbfchar
+endcmap
+''';
+
+    String encodeTwoByteCidHex(String ascii) {
+      final sb = StringBuffer('<');
+      for (final code in ascii.codeUnits) {
+        int cid = 0x0003;
+        if (code >= 0x30 && code <= 0x39) {
+          cid = 0x0010 + (code - 0x30);
+        } else if (code >= 0x41 && code <= 0x5A) {
+          cid = 0x0021 + (code - 0x41);
+        } else if (code >= 0x61 && code <= 0x7A) {
+          cid = 0x0041 + (code - 0x61);
+        } else if (code == 0x24) {
+          cid = 0x0004;
+        } else if (code == 0x2C) {
+          cid = 0x0005;
+        } else if (code == 0x2E) {
+          cid = 0x0006;
+        } else if (code == 0x22) {
+          cid = 0x0007;
+        } else if (code == 0x2F) {
+          cid = 0x0008;
+        }
+        sb.write(cid.toRadixString(16).padLeft(4, '0').toUpperCase());
+      }
+      sb.write('>');
+      return sb.toString();
+    }
+
+    const syntheticStickerText =
+        'ADLLLDAEC53MV183M 36L8AHUMTNHNCN90G '
+        'You spend \$2,000 more in fuel costs over 5 years compared to the average new vehicle. '
+        'Annual fuel cost \$2,100 based on 15,000 miles per year 3YR/36,000 BUMPER '
+        'VEHICLE DESCRIPTION EXPLORER 2027 EXPLORER ACTIVE 4WD '
+        'EXTERIOR 119" WHEELBASE CARBONIZED GRAY METALLIC '
+        'INTERIOR DARK SPACE GRAY ACTIVEX 2.3L ECOBOOST I-4 ENGINE '
+        'STANDARD EQUIPMENT INCLUDED AT NO EXTRA CHARGE '
+        'BASE PRICE \$44,760.00 ACTIVE COMFORT PACKAGE 3,145.00 '
+        'TOTAL MSRP \$47,410.00 1FMUK8DHXVGB03592';
+
+    final contentStreamText =
+        'BT /F1 10 Tf 72 720 Td ${encodeTwoByteCidHex(syntheticStickerText)} Tj ET';
+
+    const zlibEnc = ZLibEncoder();
+    final compressedCmap =
+        zlibEnc.encode(latin1.encode(cmapStreamText));
+    final compressedContent =
+        zlibEnc.encode(latin1.encode(contentStreamText));
+
+    final syntheticPdfBytes = Uint8List.fromList(<int>[
+      ...latin1.encode(
+        '%PDF-1.4\n1 0 obj\n<</Filter/FlateDecode/Length ${compressedCmap.length}>>\nstream\n',
+      ),
+      ...compressedCmap,
+      ...latin1.encode(
+        '\nendstream\nendobj\n2 0 obj\n<</Filter/FlateDecode/Length ${compressedContent.length}>>\nstream\n',
+      ),
+      ...compressedContent,
+      ...latin1.encode('\nendstream\nendobj\n%%EOF\n'),
+    ]);
+
+    final pdfBuffersToVerify = <(String, Uint8List)>[
+      ('Synthetic_Flate_ToUnicode_Sticker.pdf', syntheticPdfBytes),
+    ];
+
+    final realSamplePdf = File(
+      '/home/antigravity/upload/06e2dab3-8ece-4c97-aab7-b5c93d871949/Jeff_Horton_Sample_Car.pdf',
+    );
+    if (realSamplePdf.existsSync()) {
+      pdfBuffersToVerify.add((
+        'Jeff_Horton_Sample_Car.pdf',
+        realSamplePdf.readAsBytesSync(),
+      ));
+    }
+
+    for (final entry in pdfBuffersToVerify) {
+      final fileName = entry.$1;
+      final pdfBytes = entry.$2;
+      final extractedText = DocumentEquivalentService.extractReadableTextFromBytes(
+        pdfBytes,
+        fileName,
+        'application/pdf',
+      );
+      expect(
+        extractedText.toUpperCase(),
+        contains('2027 EXPLORER ACTIVE 4WD'),
+        reason: 'Failed decoding ToUnicode PDF text for $fileName',
+      );
+      expect(extractedText.toUpperCase(), contains('TOTAL MSRP'));
+
+      final vin =
+          DocumentEquivalentService.extractFirstValidVinFromText(extractedText);
+      expect(
+        vin,
+        '1FMUK8DHXVGB03592',
+        reason: 'Barcode noise must not beat ISO-3779 valid VIN in $fileName',
+      );
+
+      final vinDecoded = DocumentEquivalentService.decodeVinLocally(vin);
+      expect(vinDecoded?['make'], 'Ford');
+      expect(vinDecoded?['year'], 2027);
+
+      final fb = DocumentEquivalentService.buildFallbackProfile(
+        fileName: fileName,
+        readableText: extractedText,
+        vinDecoded: vinDecoded,
+      );
+      expect(fb.profile.make, 'Ford');
+      expect(fb.profile.model, 'Explorer');
+      expect(fb.profile.year, 2027);
+      expect(fb.profile.trim, 'Active');
+      expect(fb.profile.drivetrain, '4WD');
+      expect(fb.profile.targetPrice, 47410.0);
+      expect(fb.profile.exteriorColor, 'Carbonized Gray');
+
+      // 2. Verify strict Make & Model -> Year -> Price equivalence ordering
+      final catalog = <Map<String, dynamic>>[
+        {
+          'vin': 'PALISADE_2027',
+          'title': '2027 Hyundai Palisade Calligraphy AWD',
+          'year': 2027,
+          'make': 'Hyundai',
+          'model': 'Palisade',
+          'trim': 'Calligraphy',
+          'condition': 'New',
+          'price': 47410.0,
+          'drivetrain': 'AWD',
+          'exteriorColor': 'Carbonized Gray',
+          'highlights': [
+            'Heated Seats',
+            'Apple CarPlay',
+            'Android Auto',
+            '3rd Row Seating',
+            'Blind Spot Monitor',
+            'Remote Start',
+          ],
+        },
+        {
+          'vin': 'CX90_2027',
+          'title': '2027 Mazda CX-90 Turbo Preferred AWD',
+          'year': 2027,
+          'make': 'Mazda',
+          'model': 'CX-90',
+          'trim': 'Preferred',
+          'condition': 'New',
+          'price': 47400.0,
+          'drivetrain': 'AWD',
+          'exteriorColor': 'Machine Gray',
+        },
+        {
+          'vin': 'EXPLORER_2022',
+          'title': '2022 Ford Explorer XLT 4WD',
+          'year': 2022,
+          'make': 'Ford',
+          'model': 'Explorer',
+          'trim': 'XLT',
+          'condition': 'Pre-Owned',
+          'price': 28900.0,
+          'drivetrain': '4WD',
+          'exteriorColor': 'Oxford White',
+        },
+        {
+          'vin': 'EXPLORER_2026_EXPENSIVE',
+          'title': '2026 Ford Explorer ST 4WD',
+          'year': 2026,
+          'make': 'Ford',
+          'model': 'Explorer',
+          'trim': 'ST',
+          'condition': 'New',
+          'price': 58900.0,
+          'drivetrain': '4WD',
+          'exteriorColor': 'Agate Black',
+        },
+        {
+          'vin': 'EXPLORER_2025_EXACT_PRICE',
+          'title': '2025 Ford Explorer Active 4WD',
+          'year': 2025,
+          'make': 'Ford',
+          'model': 'Explorer',
+          'trim': 'Active',
+          'condition': 'New',
+          'price': 47350.0,
+          'drivetrain': '4WD',
+          'exteriorColor': 'Carbonized Gray Metallic',
+        },
+        {
+          'vin': 'EXPLORER_2026_CLOSE_PRICE',
+          'title': '2026 Ford Explorer Active 4WD',
+          'year': 2026,
+          'make': 'Ford',
+          'model': 'Explorer',
+          'trim': 'Active',
+          'condition': 'New',
+          'price': 46950.0,
+          'drivetrain': '4WD',
+          'exteriorColor': 'Iconic Silver',
+        },
+        {
+          'vin': 'F150_2027',
+          'title': '2027 Ford F-150 XLT 4WD',
+          'year': 2027,
+          'make': 'Ford',
+          'model': 'F-150',
+          'trim': 'XLT',
+          'condition': 'New',
+          'price': 47410.0,
+          'drivetrain': '4WD',
+          'exteriorColor': 'Carbonized Gray',
+        },
+      ];
+
+      final ranked = DocumentEquivalentService.scoreInventoryEquivalence(
+        fb.profile,
+        catalog,
+      );
+
+      // All 4 in-stock Ford Explorers MUST occupy spots #1-#4 ahead of non-Explorers,
+      // ordered by closest Year (2026 -> 2025 -> 2022) and then closest Price ($46,950 before $58,900).
+      expect(ranked[0].vin, 'EXPLORER_2026_CLOSE_PRICE');
+      expect(ranked[1].vin, 'EXPLORER_2026_EXPENSIVE');
+      expect(ranked[2].vin, 'EXPLORER_2025_EXACT_PRICE');
+      expect(ranked[3].vin, 'EXPLORER_2022');
+      expect(ranked[3].similarityScore, greaterThan(ranked[4].similarityScore));
+      expect(ranked.last.vin, 'F150_2027');
+    }
+  });
 }
+
 
 
 

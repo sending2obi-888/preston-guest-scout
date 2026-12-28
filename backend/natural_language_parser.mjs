@@ -1389,6 +1389,17 @@ function extractTrimFromText(text, currentModel = '', currentMake = '') {
       return tp.canonical;
     }
   }
+  const fordActiveCtx =
+    String(currentMake || '').trim().toLowerCase() === 'ford' ||
+    /\b(?:ford|explorer|escape|expedition)\b/i.test(`${currentModel} ${text}`);
+  if (
+    fordActiveCtx &&
+    /\bactive\b(?!\s+(?:comfort|safety|recall|cruise|lane|park|grille|shutter|noise|suspension|exhaust|damping))/i.test(
+      working
+    )
+  ) {
+    return 'Active';
+  }
   return '';
 }
 
