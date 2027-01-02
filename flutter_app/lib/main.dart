@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'models/models.dart';
 import 'screens/autocheck_screen.dart';
+import 'screens/calculator_screen.dart';
 import 'screens/guest_list_screen.dart';
 import 'screens/guest_matches_screen.dart';
 import 'screens/home_intake_screen.dart';
@@ -170,8 +171,10 @@ class MainShellScreen extends StatefulWidget {
 
 class _MainShellScreenState extends State<MainShellScreen>
     with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   int _selectedPageIndex =
-      0; // 0 = Page 1 (Home Intake), 1 = Page 2 (Guests List)
+      0; // 0 = Page 1 (Home Intake), 1 = Page 2 (Guests List), ..., 6 = Calculator
+  bool? _railExtendedOverride;
   SystemStatus _status = const SystemStatus();
   List<GuestProfile> _guests = [];
   bool _loadingGuests = true;
@@ -758,18 +761,21 @@ class _MainShellScreenState extends State<MainShellScreen>
     final screenWidth = MediaQuery.of(context).size.width;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final showSidePanel = screenWidth >= 600;
-    final isExtendedSidePanel = screenWidth >= 960;
+    final canExtendSidePanel = screenWidth >= 960;
+    final isExtendedSidePanel = canExtendSidePanel
+        ? (_railExtendedOverride ?? true)
+        : false;
     final isDesktopLayout = screenWidth >= 1120;
     final isWideDesktopLayout = screenWidth >= 1500;
     final compactMobile = screenWidth < 520;
 
-    final double sidePanelFontSize = isWideDesktopLayout
-        ? 18.0
-        : isDesktopLayout
-            ? 17.0
-            : isExtendedSidePanel
-                ? 16.0
-                : 14.5;
+    final double sidePanelFontSize = !isExtendedSidePanel
+        ? 14.5
+        : isWideDesktopLayout
+            ? 18.0
+            : isDesktopLayout
+                ? 17.0
+                : 16.0;
     final double sidePanelIconSize = isWideDesktopLayout ? 25.0 : 24.0;
     final double sidePanelMinWidth = isExtendedSidePanel ? 76.0 : 128.0;
     final double sidePanelMinExtendedWidth = isWideDesktopLayout
@@ -780,7 +786,7 @@ class _MainShellScreenState extends State<MainShellScreen>
     final Color sidePanelInactiveColor =
         isDark ? const Color(0xFFA8BACB) : const Color(0xFF4B5A6A);
     final EdgeInsets sidePanelItemPadding = EdgeInsets.symmetric(
-      vertical: isExtendedSidePanel ? 5.0 : 3.0,
+      vertical: isExtendedSidePanel ? 4.0 : 1.0,
     );
 
     final pages = [
@@ -815,6 +821,7 @@ class _MainShellScreenState extends State<MainShellScreen>
         status: _status,
         onOpenSettings: _openSettingsDialog,
       ),
+      const CalculatorScreen(),
     ];
 
     final TextAlign? sidePanelTextAlign =
@@ -922,6 +929,15 @@ class _MainShellScreenState extends State<MainShellScreen>
                       textAlign: sidePanelTextAlign,
                     ),
                   ),
+                  NavigationRailDestination(
+                    padding: sidePanelItemPadding,
+                    icon: const Icon(Icons.calculate_outlined),
+                    selectedIcon: const Icon(Icons.calculate_rounded),
+                    label: Text(
+                      'Calculator',
+                      textAlign: sidePanelTextAlign,
+                    ),
+                  ),
                 ],
               ),
               VerticalDivider(
@@ -961,10 +977,57 @@ class _MainShellScreenState extends State<MainShellScreen>
 
     return SkyMistBackground(
       child: Scaffold(
+        key: _scaffoldKey,
         backgroundColor: Colors.transparent,
+        drawer: showSidePanel
+            ? null
+            : _buildMobileNavigationDrawer(context, scheme),
         appBar: AppBar(
+          automaticallyImplyLeading: false,
           backgroundColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,
+          leadingWidth: !showSidePanel
+              ? (compactMobile ? 48 : 54)
+              : (canExtendSidePanel ? 54 : null),
+          leading: !showSidePanel
+              ? Padding(
+                  padding: const EdgeInsets.only(left: 10),
+                  child: Center(
+                    child: IconButton(
+                      key: const ValueKey('mobile_hamburger_menu_button'),
+                      tooltip: 'Open Navigation Menu',
+                      style: frostedCircleButtonStyle,
+                      onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+                      icon: const Icon(Icons.menu_rounded, size: 21),
+                    ),
+                  ),
+                )
+              : (canExtendSidePanel
+                  ? Padding(
+                      padding: const EdgeInsets.only(left: 10),
+                      child: Center(
+                        child: IconButton(
+                          key: const ValueKey('desktop_rail_collapse_button'),
+                          tooltip: isExtendedSidePanel
+                              ? 'Collapse Side Menu'
+                              : 'Expand Side Menu',
+                          style: frostedCircleButtonStyle,
+                          onPressed: () {
+                            setState(() {
+                              _railExtendedOverride = !isExtendedSidePanel;
+                            });
+                          },
+                          icon: Icon(
+                            isExtendedSidePanel
+                                ? Icons.menu_open_rounded
+                                : Icons.menu_rounded,
+                            size: 21,
+                          ),
+                        ),
+                      ),
+                    )
+                  : null),
+          titleSpacing: (!showSidePanel || canExtendSidePanel) ? 6 : null,
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1258,14 +1321,11 @@ class _MainShellScreenState extends State<MainShellScreen>
             );
           },
         ),
-        bottomNavigationBar: showSidePanel
-            ? null
-            : _buildMobileBottomNavigationBar(context, scheme),
       ),
     );
   }
 
-  Widget _buildMobileBottomNavigationBar(
+  Widget _buildMobileNavigationDrawer(
     BuildContext context,
     ColorScheme scheme,
   ) {
@@ -1276,176 +1336,229 @@ class _MainShellScreenState extends State<MainShellScreen>
           IconData icon,
           IconData selectedIcon,
           String label,
+          String subtitle,
           bool showGuestBadge,
         })>[
           (
-            key: 'mobile_nav_guest_input',
+            key: 'drawer_nav_guest_input',
             icon: Icons.person_add_outlined,
             selectedIcon: Icons.person_add,
-            label: 'Guest Input',
+            label: 'Guest & Vehicle Input',
+            subtitle: 'New search & document matching',
             showGuestBadge: false,
           ),
           (
-            key: 'mobile_nav_monitored_guests',
+            key: 'drawer_nav_monitored_guests',
             icon: Icons.fact_check_outlined,
             selectedIcon: Icons.fact_check,
             label: 'Monitored Guests',
+            subtitle: 'Active searches & vehicle matches',
             showGuestBadge: true,
           ),
           (
-            key: 'mobile_nav_vin_recalls',
+            key: 'drawer_nav_vin_recalls',
             icon: Icons.verified_user_outlined,
             selectedIcon: Icons.verified_user_rounded,
-            label: 'VIN Recalls',
+            label: 'VIN Recall Check',
+            subtitle: 'NHTSA recall lookup & recall-free stock',
             showGuestBadge: false,
           ),
           (
-            key: 'mobile_nav_window_sticker',
+            key: 'drawer_nav_window_sticker',
             icon: Icons.receipt_long_outlined,
             selectedIcon: Icons.receipt_long_rounded,
             label: 'Window Sticker',
+            subtitle: 'OEM Monroney sticker via iPacket',
             showGuestBadge: false,
           ),
           (
-            key: 'mobile_nav_inventory_search',
+            key: 'drawer_nav_inventory_search',
             icon: Icons.manage_search_outlined,
             selectedIcon: Icons.manage_search_rounded,
             label: 'Inventory Search',
+            subtitle: 'VIN, stock #, or natural language',
             showGuestBadge: false,
           ),
           (
-            key: 'mobile_nav_autocheck',
+            key: 'drawer_nav_autocheck',
             icon: Icons.history_edu_outlined,
             selectedIcon: Icons.history_edu_rounded,
-            label: 'AutoCheck',
+            label: 'AutoCheck Report',
+            subtitle: 'Experian vehicle history via iPacket',
+            showGuestBadge: false,
+          ),
+          (
+            key: 'drawer_nav_calculator',
+            icon: Icons.calculate_outlined,
+            selectedIcon: Icons.calculate_rounded,
+            label: 'Calculator',
+            subtitle: 'State vehicle tax & monthly payment',
             showGuestBadge: false,
           ),
         ];
 
-    final clampedScaler = MediaQuery.textScalerOf(
-      context,
-    ).clamp(maxScaleFactor: 1.15);
     final inactiveColor =
-        isDark ? const Color(0xFF8C9EB2) : AppTheme.mutedNavInk;
+        isDark ? const Color(0xFFA8BACB) : const Color(0xFF4B5A6A);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: isDark ? AppTheme.darkCard : AppTheme.pureWhite,
-        border: Border(
-          top: BorderSide(
-            color: isDark
-                ? scheme.outlineVariant.withValues(alpha: 0.7)
-                : const Color(0xFFE5EDF4),
-            width: 1.0,
-          ),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF0F172A)
-                .withValues(alpha: isDark ? 0.32 : 0.055),
-            blurRadius: 22,
-            offset: const Offset(0, -6),
-          ),
-        ],
-      ),
-      child: Material(
-        key: const ValueKey('mobile_bottom_nav_bar'),
-        color: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(3, 8, 3, 6),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: List.generate(destinations.length, (idx) {
-                final item = destinations[idx];
-                final isSelected = _selectedPageIndex == idx;
-                Widget iconWidget = Icon(
-                  isSelected ? item.selectedIcon : item.icon,
-                  size: 22,
-                  color: isSelected ? scheme.onPrimary : inactiveColor,
-                );
-                if (item.showGuestBadge) {
-                  iconWidget = Badge(
-                    isLabelVisible: _guests.isNotEmpty,
-                    label: Text('${_guests.length}'),
-                    child: iconWidget,
+    return Drawer(
+      key: const ValueKey('mobile_navigation_drawer'),
+      width: 308,
+      backgroundColor: isDark ? AppTheme.darkCard : AppTheme.porcelainCanvas,
+      surfaceTintColor: Colors.transparent,
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                decoration: AppTheme.iridescentHeroDecoration(
+                  context,
+                  borderRadius: 20,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: scheme.primary,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.directions_car_filled_rounded,
+                        color: scheme.onPrimary,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Navigation Menu',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${destinations.length} tools • Preston Guest Scout',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('mobile_drawer_close_button'),
+                      tooltip: 'Close Menu',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: ListView.separated(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                itemCount: destinations.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 4),
+                itemBuilder: (context, idx) {
+                  final item = destinations[idx];
+                  final isSelected = _selectedPageIndex == idx;
+
+                  Widget leadingIcon = Icon(
+                    isSelected ? item.selectedIcon : item.icon,
+                    size: 22,
+                    color: isSelected ? scheme.onPrimary : inactiveColor,
                   );
-                }
+                  if (item.showGuestBadge) {
+                    leadingIcon = Badge(
+                      isLabelVisible: _guests.isNotEmpty,
+                      label: Text('${_guests.length}'),
+                      child: leadingIcon,
+                    );
+                  }
 
-                return Expanded(
-                  child: Semantics(
-                    button: true,
-                    selected: isSelected,
-                    label: item.label,
+                  return Material(
+                    color: isSelected ? scheme.primary : Colors.transparent,
+                    borderRadius: BorderRadius.circular(16),
                     child: InkWell(
                       key: ValueKey(item.key),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(16),
                       onTap: () {
+                        Navigator.of(context).pop();
                         setState(() => _selectedPageIndex = idx);
                         if (idx == 1) _queryDriveAndRefresh();
                       },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 3.5,
-                          vertical: 2,
+                          horizontal: 14,
+                          vertical: 11,
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.center,
+                        child: Row(
                           children: [
-                            AnimatedContainer(
-                              duration: const Duration(milliseconds: 180),
-                              curve: Curves.easeOutCubic,
-                              width: 44,
-                              height: 30,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: isSelected
-                                    ? scheme.primary
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(15),
-                              ),
-                              child: iconWidget,
-                            ),
-                            const SizedBox(height: 4),
-                            SizedBox(
-                              height: 30,
-                              width: double.infinity,
-                              child: Align(
-                                alignment: Alignment.topCenter,
-                                child: Text(
-                                  item.label,
-                                  textAlign: TextAlign.center,
-                                  textScaler: clampedScaler,
-                                  maxLines: 2,
-                                  softWrap: true,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 10.25,
-                                    height: 1.18,
-                                    letterSpacing: -0.15,
-                                    fontWeight: isSelected
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: isSelected
-                                        ? scheme.onSurface
-                                        : inactiveColor,
+                            leadingIcon,
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    item.label,
+                                    style: TextStyle(
+                                      fontSize: 15.0,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w800
+                                          : FontWeight.w600,
+                                      color: isSelected
+                                          ? scheme.onPrimary
+                                          : scheme.onSurface,
+                                    ),
                                   ),
-                                ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    item.subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.75,
+                                      fontWeight: FontWeight.w500,
+                                      color: isSelected
+                                          ? scheme.onPrimary
+                                              .withValues(alpha: 0.82)
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
+                            if (isSelected)
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 20,
+                                color: scheme.onPrimary,
+                              ),
                           ],
                         ),
                       ),
                     ),
-                  ),
-                );
-              }),
+                  );
+                },
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

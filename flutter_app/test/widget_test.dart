@@ -9,6 +9,7 @@ import 'package:preston_guest_scout/config/oauth_defaults.dart';
 import 'package:preston_guest_scout/main.dart';
 import 'package:preston_guest_scout/models/models.dart';
 import 'package:preston_guest_scout/screens/autocheck_screen.dart';
+import 'package:preston_guest_scout/screens/calculator_screen.dart';
 import 'package:preston_guest_scout/screens/guest_list_screen.dart';
 import 'package:preston_guest_scout/screens/guest_matches_screen.dart';
 import 'package:preston_guest_scout/screens/home_intake_screen.dart';
@@ -29,6 +30,7 @@ import 'package:preston_guest_scout/services/local_engine.dart';
 import 'package:preston_guest_scout/services/match_notification_service.dart';
 import 'package:preston_guest_scout/services/natural_language_parser.dart';
 import 'package:preston_guest_scout/services/nhtsa_recall_service.dart';
+import 'package:preston_guest_scout/services/payment_calculator_service.dart';
 import 'package:preston_guest_scout/services/read_only_share_service.dart';
 import 'package:preston_guest_scout/services/third_party_dealer_service.dart';
 import 'package:preston_guest_scout/services/window_sticker_service.dart';
@@ -6969,10 +6971,16 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    // First verify mobile 390x844 bottom NavigationBar renders all 5 tabs cleanly with zero overflow
+    // First verify mobile 390x844 collapsible hamburger menu opens Inventory Search cleanly with zero overflow
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    final hamburgerBtn =
+        find.byKey(const ValueKey('mobile_hamburger_menu_button'));
+    expect(hamburgerBtn, findsOneWidget);
+    await tester.tap(hamburgerBtn);
     await tester.pumpAndSettle();
 
     expect(find.text('Inventory Search'), findsOneWidget);
@@ -11319,7 +11327,13 @@ void main() {
 
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
-    expect(find.text('AutoCheck'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('mobile_hamburger_menu_button')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('mobile_hamburger_menu_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('AutoCheck Report'), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 1));
     AutoCheckService.resetMocksAndCacheForTest();
@@ -11333,7 +11347,7 @@ void main() {
   });
 
   testWidgets(
-      'Mobile bottom navigation bar aligns all 6 tab labels with centered text, shared top baseline, and clean horizontal spacing',
+      'Mobile layout uses a clean collapsible hamburger menu instead of an overcrowded bottom bar and navigates all 7 pages',
       (WidgetTester tester) async {
     LocalScoutEngine.resetForTest();
     GoogleDriveSyncService.instance.resetForTest();
@@ -11378,107 +11392,86 @@ void main() {
     await tester.pumpWidget(const PrestonGuestScoutApp());
     await tester.pumpAndSettle();
 
-    final bottomNavFinder = find.byKey(const ValueKey('mobile_bottom_nav_bar'));
-    expect(bottomNavFinder, findsOneWidget);
+    // No overcrowded bottom navigation bar on mobile
+    expect(find.byKey(const ValueKey('mobile_bottom_nav_bar')), findsNothing);
+    final hamburgerFinder =
+        find.byKey(const ValueKey('mobile_hamburger_menu_button'));
+    expect(hamburgerFinder, findsOneWidget);
 
-    const navTabs = <({String key, String label})>[
-      (key: 'mobile_nav_guest_input', label: 'Guest Input'),
-      (key: 'mobile_nav_monitored_guests', label: 'Monitored Guests'),
-      (key: 'mobile_nav_vin_recalls', label: 'VIN Recalls'),
-      (key: 'mobile_nav_window_sticker', label: 'Window Sticker'),
-      (key: 'mobile_nav_inventory_search', label: 'Inventory Search'),
-      (key: 'mobile_nav_autocheck', label: 'AutoCheck'),
+    const drawerItems = <({String key, String label})>[
+      (key: 'drawer_nav_guest_input', label: 'Guest & Vehicle Input'),
+      (key: 'drawer_nav_monitored_guests', label: 'Monitored Guests'),
+      (key: 'drawer_nav_vin_recalls', label: 'VIN Recall Check'),
+      (key: 'drawer_nav_window_sticker', label: 'Window Sticker'),
+      (key: 'drawer_nav_inventory_search', label: 'Inventory Search'),
+      (key: 'drawer_nav_autocheck', label: 'AutoCheck Report'),
+      (key: 'drawer_nav_calculator', label: 'Calculator'),
     ];
 
-    void verifyBottomNavAlignment() {
-      double? expectedTopY;
-      Rect? previousLabelRect;
+    // Open collapsible hamburger drawer on 390x844 mobile viewport
+    await tester.tap(hamburgerFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('mobile_navigation_drawer')),
+      findsOneWidget,
+    );
 
-      for (final tab in navTabs) {
-        final tabItemFinder = find.byKey(ValueKey(tab.key));
-        expect(tabItemFinder, findsOneWidget);
-
-        final labelFinder = find.descendant(
-          of: tabItemFinder,
-          matching: find.text(tab.label),
-        );
-        expect(labelFinder, findsOneWidget);
-
-        final textWidget = tester.widget<Text>(labelFinder);
-        expect(textWidget.textAlign, TextAlign.center);
-        expect(textWidget.maxLines, 2);
-
-        final tabRect = tester.getRect(tabItemFinder);
-        final labelRect = tester.getRect(labelFinder);
-
-        // 1. Label must be horizontally centered directly beneath its icon/tab cell
-        expect(
-          (labelRect.center.dx - tabRect.center.dx).abs(),
-          lessThan(0.5),
-          reason: '${tab.label} must be horizontally centered in its tab column',
-        );
-
-        // 2. All 6 labels (1-line and 2-line) must share the exact same top Y baseline
-        expectedTopY ??= labelRect.top;
-        expect(
-          (labelRect.top - expectedTopY).abs(),
-          lessThan(0.5),
-          reason: '${tab.label} top baseline must align with all other tabs',
-        );
-
-        // 3. Adjacent tab labels must maintain clear horizontal spacing without colliding
-        if (previousLabelRect != null) {
-          expect(
-            labelRect.left - previousLabelRect.right,
-            greaterThanOrEqualTo(6.5),
-            reason:
-                '${tab.label} must have >= 6.5dp horizontal spacing from its left neighbor',
-          );
-        }
-        previousLabelRect = labelRect;
-      }
+    for (final item in drawerItems) {
+      final itemFinder = find.byKey(ValueKey(item.key));
+      expect(itemFinder, findsOneWidget);
+      expect(
+        find.descendant(of: itemFinder, matching: find.text(item.label)),
+        findsOneWidget,
+      );
     }
-
-    // Verify alignment on standard 390x844 mobile viewport
-    verifyBottomNavAlignment();
 
     // Verify guest count badge is preserved on Monitored Guests
     expect(
       find.descendant(
-        of: find.byKey(const ValueKey('mobile_nav_monitored_guests')),
+        of: find.byKey(const ValueKey('drawer_nav_monitored_guests')),
         matching: find.text('1'),
       ),
       findsOneWidget,
     );
 
-    // Verify alignment also holds on narrow 360x800 Android phone viewport
+    // Close button collapses the hamburger drawer cleanly
+    await tester.tap(find.byKey(const ValueKey('mobile_drawer_close_button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('mobile_navigation_drawer')),
+      findsNothing,
+    );
+
+    // Verify narrow 360x800 Android phone viewport navigates cleanly across all 7 pages
     tester.view.physicalSize = const Size(360, 800);
     await tester.pumpAndSettle();
-    verifyBottomNavAlignment();
 
-    // Verify tapping each tab switches cleanly across all 6 pages
-    await tester.tap(find.byKey(const ValueKey('mobile_nav_monitored_guests')));
-    await tester.pumpAndSettle();
+    Future<void> selectFromHamburger(String itemKey) async {
+      await tester.tap(hamburgerFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey(itemKey)));
+      await tester.pumpAndSettle();
+    }
+
+    await selectFromHamburger('drawer_nav_monitored_guests');
     expect(find.byType(GuestListScreen), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('mobile_nav_vin_recalls')));
-    await tester.pumpAndSettle();
+    await selectFromHamburger('drawer_nav_vin_recalls');
     expect(find.byType(VinRecallScreen), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('mobile_nav_window_sticker')));
-    await tester.pumpAndSettle();
+    await selectFromHamburger('drawer_nav_window_sticker');
     expect(find.byType(WindowStickerScreen), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('mobile_nav_inventory_search')));
-    await tester.pumpAndSettle();
+    await selectFromHamburger('drawer_nav_inventory_search');
     expect(find.byType(InventorySearchScreen), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('mobile_nav_autocheck')));
-    await tester.pumpAndSettle();
+    await selectFromHamburger('drawer_nav_autocheck');
     expect(find.byType(AutoCheckScreen), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('mobile_nav_guest_input')));
-    await tester.pumpAndSettle();
+    await selectFromHamburger('drawer_nav_calculator');
+    expect(find.byType(CalculatorScreen), findsOneWidget);
+
+    await selectFromHamburger('drawer_nav_guest_input');
     expect(find.byType(HomeIntakeScreen), findsOneWidget);
 
     await tester.pump(const Duration(seconds: 1));
@@ -11980,7 +11973,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(SkyMistBackground), findsOneWidget);
-    expect(find.byKey(const ValueKey('mobile_bottom_nav_bar')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('mobile_hamburger_menu_button')),
+      findsOneWidget,
+    );
 
     // 2. Toggle Dark Mode -> Midnight Cloud Mist counterpart activates cleanly
     await tester.tap(find.byTooltip('Switch to Dark Mode'));
@@ -12002,7 +11998,7 @@ void main() {
   });
 
   testWidgets(
-      'Side panel text size increases on tablet and desktop layouts only while mobile bottom bar text stays unchanged',
+      'Side panel text size increases on tablet and desktop layouts only while mobile uses collapsible hamburger menu',
       (WidgetTester tester) async {
     const storeChannel = MethodChannel('com.prestonmotor.guest_scout/store');
     const calChannel = MethodChannel('com.prestonmotor.guest_scout/calendar');
@@ -12042,26 +12038,25 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    // 1. Mobile layout (390x844): shows mobile bottom nav bar at its original 10.25px font size
+    // 1. Mobile layout (390x844): shows collapsible hamburger menu instead of side rail
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpWidget(const PrestonGuestScoutApp());
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('mobile_bottom_nav_bar')), findsOneWidget);
-    expect(find.byKey(const ValueKey('tablet_desktop_side_rail')), findsNothing);
-    final mobileLabel = tester.widget<Text>(
-      find.descendant(
-        of: find.byKey(const ValueKey('mobile_nav_inventory_search')),
-        matching: find.text('Inventory Search'),
-      ),
+    expect(
+      find.byKey(const ValueKey('mobile_hamburger_menu_button')),
+      findsOneWidget,
     );
-    expect(mobileLabel.style?.fontSize, 10.25);
+    expect(find.byKey(const ValueKey('tablet_desktop_side_rail')), findsNothing);
 
     // 2. Portrait Tablet layout (768x1024): shows side panel rail with increased 14.5px text
     tester.view.physicalSize = const Size(768, 1024);
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('mobile_bottom_nav_bar')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('mobile_hamburger_menu_button')),
+      findsNothing,
+    );
     final portraitTabletRail = tester.widget<NavigationRail>(
       find.byKey(const ValueKey('tablet_desktop_side_rail')),
     );
@@ -12363,6 +12358,262 @@ endcmap
       expect(ranked[3].similarityScore, greaterThan(ranked[4].similarityScore));
       expect(ranked.last.vin, 'F150_2027');
     }
+  });
+
+  test(
+      'PaymentCalculatorService includes all 50 US states plus DC vehicle tax rates and accurately calculates monthly payment across APR, term, and down payment cases',
+      () {
+    // 1. All 50 US states + DC = 51 unique jurisdictions
+    expect(PaymentCalculatorService.usStates.length, 51);
+    final uniqueCodes =
+        PaymentCalculatorService.usStates.map((s) => s.code).toSet();
+    expect(uniqueCodes.length, 51);
+
+    // Key dealership state rates
+    expect(
+      PaymentCalculatorService.stateByCode('MD').vehicleTaxRatePercent,
+      6.00,
+    );
+    expect(
+      PaymentCalculatorService.stateByCode('DE').vehicleTaxRatePercent,
+      4.25,
+    );
+    expect(
+      PaymentCalculatorService.stateByCode('VA').vehicleTaxRatePercent,
+      4.15,
+    );
+    expect(
+      PaymentCalculatorService.stateByCode('PA').vehicleTaxRatePercent,
+      6.00,
+    );
+    expect(
+      PaymentCalculatorService.stateByCode('MT').vehicleTaxRatePercent,
+      0.00,
+    );
+
+    // 2. Standard amortized monthly payment with Maryland 6.00% excise tax:
+    //    Price $40,000 + MD 6% tax ($2,400) = $42,400 - $5,000 down = $37,400 financed
+    //    6.00% APR (r = 0.005) over 60 months -> M = 37400 * (0.005 * 1.005^60) / (1.005^60 - 1) = $723.0468 -> $723.05
+    final mdCalc = PaymentCalculatorService.calculate(
+      vehiclePrice: 40000,
+      stateCode: 'MD',
+      aprPercent: 6.0,
+      termMonths: 60,
+      downPayment: 5000,
+    );
+    expect(mdCalc.taxAmount, closeTo(2400.0, 0.01));
+    expect(mdCalc.amountFinanced, closeTo(37400.0, 0.01));
+    expect(mdCalc.monthlyPayment, closeTo(723.05, 0.01));
+    expect(mdCalc.totalInterest, closeTo(5982.81, 0.02));
+
+    // 3. Same vehicle in Delaware (4.25% document fee) lowers tax to $1,700 and monthly payment to $709.51
+    final deCalc = PaymentCalculatorService.calculate(
+      vehiclePrice: 40000,
+      stateCode: 'DE',
+      aprPercent: 6.0,
+      termMonths: 60,
+      downPayment: 5000,
+    );
+    expect(deCalc.taxAmount, closeTo(1700.0, 0.01));
+    expect(deCalc.amountFinanced, closeTo(36700.0, 0.01));
+    expect(deCalc.monthlyPayment, closeTo(709.51, 0.02));
+
+    // 4. 0% Promotional APR divides amount financed evenly with $0 interest
+    final zeroApr = PaymentCalculatorService.calculate(
+      vehiclePrice: 36000,
+      stateCode: 'MT', // 0% tax
+      aprPercent: 0.0,
+      termMonths: 72,
+      downPayment: 3600,
+    );
+    expect(zeroApr.taxAmount, 0.0);
+    expect(zeroApr.amountFinanced, 32400.0);
+    expect(zeroApr.monthlyPayment, closeTo(450.0, 0.001));
+    expect(zeroApr.totalInterest, 0.0);
+
+    // 5. Down payment exceeding vehicle + tax clamps amount financed and monthly payment to $0
+    final paidInFull = PaymentCalculatorService.calculate(
+      vehiclePrice: 20000,
+      stateCode: 'MD',
+      aprPercent: 5.9,
+      termMonths: 48,
+      downPayment: 25000,
+    );
+    expect(paidInFull.amountFinanced, 0.0);
+    expect(paidInFull.monthlyPayment, 0.0);
+    expect(paidInFull.totalInterest, 0.0);
+  });
+
+  testWidgets(
+      'MainShellScreen exposes Page 7 (Calculator) via desktop side rail and collapsible mobile hamburger menu, updating tax and monthly payment live',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    CalendarService.instance.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.guest_scout/store');
+    final persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    // 1. On mobile, open collapsible hamburger menu and navigate to Calculator
+    await tester.tap(find.byKey(const ValueKey('mobile_hamburger_menu_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('drawer_nav_calculator')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CalculatorScreen), findsOneWidget);
+    expect(find.text('Monthly Payment Calculator'), findsOneWidget);
+
+    // 2. Enter $40,000 vehicle price, $5,000 down payment, 6.0% APR, 60 months in Maryland (6.00% default)
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_vehicle_price_input')),
+      '40000',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_down_payment_input')),
+      '5000',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_apr_input')),
+      '6',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_term_input')),
+      '60',
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$2,400.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_amount_financed_value')),
+          )
+          .data,
+      '\$37,400.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_monthly_payment_value')),
+          )
+          .data,
+      '\$723.05',
+    );
+
+    // 3. Switch US state to California (CA — 7.25%) via US State dropdown -> tax becomes $2,900.00 and monthly payment updates
+    final stateDropdown =
+        find.byKey(const ValueKey('calculator_state_dropdown'));
+    await tester.ensureVisible(stateDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(stateDropdown);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('California (CA) — 7.25%'),
+      -200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('California (CA) — 7.25%').last);
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$2,900.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_amount_financed_value')),
+          )
+          .data,
+      '\$37,900.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_monthly_payment_value')),
+          )
+          .data,
+      '\$732.71',
+    );
+
+    // 4. Switch to 72-month term chip -> monthly payment lowers cleanly
+    final chip72 = find.byKey(const ValueKey('calculator_term_chip_72'));
+    await tester.ensureVisible(chip72);
+    await tester.pumpAndSettle();
+    await tester.tap(chip72);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_monthly_payment_value')),
+          )
+          .data,
+      '\$628.11',
+    );
+
+    // 5. Switch to desktop layout (1280x900): side panel rail exposes Calculator and supports collapsible toggle
+    tester.view.physicalSize = const Size(1280, 900);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('tablet_desktop_side_rail')),
+        matching: find.text('Calculator'),
+      ),
+      findsOneWidget,
+    );
+    final collapseBtn =
+        find.byKey(const ValueKey('desktop_rail_collapse_button'));
+    expect(collapseBtn, findsOneWidget);
+    await tester.tap(collapseBtn);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<NavigationRail>(
+            find.byKey(const ValueKey('tablet_desktop_side_rail')),
+          )
+          .extended,
+      isFalse,
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
   });
 }
 
