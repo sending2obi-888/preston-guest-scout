@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
+import '../services/local_engine.dart';
 import '../services/payment_calculator_service.dart';
 import '../theme/app_theme.dart';
 
@@ -28,6 +30,8 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
   late final TextEditingController _downPaymentController;
   late final TextEditingController _aprController;
   late final TextEditingController _termController;
+  late final TextEditingController _stateTaxRateController;
+  final FocusNode _stateTaxRateFocusNode = FocusNode();
 
   late String _selectedStateCode;
 
@@ -35,23 +39,43 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
   void initState() {
     super.initState();
     final startPrice = widget.initialVehiclePrice ?? 38500.0;
-    _selectedStateCode =
-        PaymentCalculatorService.stateByCode(widget.initialStateCode).code;
+    final initialState =
+        PaymentCalculatorService.stateByCode(widget.initialStateCode);
+    _selectedStateCode = initialState.code;
     _priceController = TextEditingController(
       text: startPrice.toStringAsFixed(0),
     );
     _downPaymentController = TextEditingController(text: '3000');
     _aprController = TextEditingController(text: '5.99');
     _termController = TextEditingController(text: '60');
+    _stateTaxRateController = TextEditingController(
+      text: initialState.editableRateText,
+    );
 
     _priceController.addListener(_onInputChanged);
     _downPaymentController.addListener(_onInputChanged);
     _aprController.addListener(_onInputChanged);
     _termController.addListener(_onInputChanged);
+    _stateTaxRateFocusNode.addListener(_onTaxFocusChanged);
+    PaymentCalculatorService.taxRatesRevision
+        .addListener(_onExternalTaxRatesChanged);
+
+    unawaited(_ensureStoreHydrated());
+  }
+
+  Future<void> _ensureStoreHydrated() async {
+    await LocalScoutEngine.ensureInitialized();
+    if (!mounted) return;
+    _syncTaxControllerFromSelectedState(forceIfUnfocused: true);
+    setState(() {});
   }
 
   @override
   void dispose() {
+    PaymentCalculatorService.taxRatesRevision
+        .removeListener(_onExternalTaxRatesChanged);
+    _stateTaxRateFocusNode.removeListener(_onTaxFocusChanged);
+    _stateTaxRateFocusNode.dispose();
     _priceController.removeListener(_onInputChanged);
     _downPaymentController.removeListener(_onInputChanged);
     _aprController.removeListener(_onInputChanged);
@@ -60,11 +84,93 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
     _downPaymentController.dispose();
     _aprController.dispose();
     _termController.dispose();
+    _stateTaxRateController.dispose();
     super.dispose();
   }
 
   void _onInputChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onTaxFocusChanged() {
+    if (!_stateTaxRateFocusNode.hasFocus && mounted) {
+      // Normalize the inline input text cleanly once the user leaves the field
+      _syncTaxControllerFromSelectedState(forceIfUnfocused: true);
+      setState(() {});
+    }
+  }
+
+  void _onExternalTaxRatesChanged() {
+    if (!mounted) return;
+    if (!_stateTaxRateFocusNode.hasFocus) {
+      _syncTaxControllerFromSelectedState(forceIfUnfocused: true);
+    }
+    setState(() {});
+  }
+
+  void _syncTaxControllerFromSelectedState({bool forceIfUnfocused = false}) {
+    if (!forceIfUnfocused && _stateTaxRateFocusNode.hasFocus) return;
+    final st = PaymentCalculatorService.stateByCode(_selectedStateCode);
+    final desired = st.editableRateText;
+    if (_stateTaxRateController.text != desired) {
+      _setControllerText(_stateTaxRateController, desired);
+    }
+  }
+
+  void _selectState(String code) {
+    final st = PaymentCalculatorService.stateByCode(code);
+    setState(() {
+      _selectedStateCode = st.code;
+      _setControllerText(_stateTaxRateController, st.editableRateText);
+    });
+  }
+
+  void _onInlineTaxRateEdited(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      setState(() {});
+      return;
+    }
+    final parsed = double.tryParse(trimmed);
+    if (parsed == null || parsed.isNaN || parsed.isInfinite) return;
+    final clamped = PaymentCalculatorService.sanitizeTaxRatePercent(parsed);
+    PaymentCalculatorService.setStateTaxRate(_selectedStateCode, clamped);
+    unawaited(
+      LocalScoutEngine.saveStateTaxRateOverride(_selectedStateCode, clamped),
+    );
+    setState(() {});
+  }
+
+  Future<void> _resetSelectedStateTaxRate() async {
+    PaymentCalculatorService.resetStateTaxRate(_selectedStateCode);
+    final restored = PaymentCalculatorService.stateByCode(_selectedStateCode);
+    _setControllerText(_stateTaxRateController, restored.editableRateText);
+    setState(() {});
+    await LocalScoutEngine.resetStateTaxRateOverride(_selectedStateCode);
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(
+          'Restored ${restored.name} (${restored.code}) default vehicle tax rate (${restored.formattedDefaultRate}).',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openEditStateTaxDialog() async {
+    final current = PaymentCalculatorService.stateByCode(_selectedStateCode);
+    final savedCode = await showDialog<String>(
+      context: context,
+      builder: (_) => _EditStateTaxRateDialog(
+        initialStateCode: current.code,
+      ),
+    );
+    if (!mounted || savedCode == null) return;
+    final updated = PaymentCalculatorService.stateByCode(savedCode);
+    setState(() {
+      _selectedStateCode = updated.code;
+      _setControllerText(_stateTaxRateController, updated.editableRateText);
+    });
   }
 
   MonthlyPaymentCalculation get _currentCalculation {
@@ -84,12 +190,18 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
       _termController.text,
       fallback: 60,
     );
+    final rawInlineTax = _stateTaxRateController.text.trim();
+    final double? liveInlineOverride =
+        (_stateTaxRateFocusNode.hasFocus && rawInlineTax.isEmpty)
+            ? 0.0
+            : null;
     return PaymentCalculatorService.calculate(
       vehiclePrice: price,
       stateCode: _selectedStateCode,
       aprPercent: apr,
       termMonths: term,
       downPayment: down,
+      customTaxRateOverridePercent: liveInlineOverride,
     );
   }
 
@@ -101,20 +213,24 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
   }
 
   void _resetDefaults() {
+    final md = PaymentCalculatorService.stateByCode('MD');
     setState(() {
       _selectedStateCode = 'MD';
       _setControllerText(_priceController, '38500');
       _setControllerText(_downPaymentController, '3000');
       _setControllerText(_aprController, '5.99');
       _setControllerText(_termController, '60');
+      _setControllerText(_stateTaxRateController, md.editableRateText);
     });
   }
 
   Future<void> _copySummaryToClipboard(MonthlyPaymentCalculation calc) async {
+    final rateLabel =
+        UsStateVehicleTax.formatRatePercent(calc.effectiveTaxRatePercent);
     final summary = [
       'Preston Automotive Group — Monthly Payment Estimate',
       'Vehicle Price: ${_currencyExact.format(calc.vehiclePrice)}',
-      'State Vehicle Tax (${calc.stateTax.name} ${calc.stateTax.code} • ${calc.stateTax.formattedRate}): ${_currencyExact.format(calc.taxAmount)}',
+      'State Vehicle Tax (${calc.stateTax.name} ${calc.stateTax.code} • $rateLabel): ${_currencyExact.format(calc.taxAmount)}',
       'Down Payment: ${_currencyExact.format(calc.downPayment)}',
       'Amount Financed: ${_currencyExact.format(calc.amountFinanced)}',
       'APR & Term: ${calc.aprPercent.toStringAsFixed(2)}% APR for ${calc.termMonths} months',
@@ -244,7 +360,7 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Select a US state for automatic vehicle tax calculation, enter APR, term length, and down payment to estimate monthly payments.',
+                        'Select a US state (or edit any state\'s vehicle tax rate), enter APR, term length, and down payment to estimate monthly payments.',
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                               color: scheme.onSurfaceVariant,
                               height: 1.35,
@@ -291,6 +407,8 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final activeTerm = calc.termMonths;
+    final effectiveRateFormatted =
+        UsStateVehicleTax.formatRatePercent(calc.effectiveTaxRatePercent);
 
     return Card(
       child: Padding(
@@ -351,32 +469,62 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
             ),
             const SizedBox(height: 20),
 
-            // 2. US State for Vehicle Tax Amount
-            _buildFieldLabel(context, 'US State (Vehicle Sales / Excise Tax)'),
+            // 2. US State for Vehicle Tax Amount + Editable State Tax Rate
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _buildFieldLabel(
+                  context,
+                  'US State (Vehicle Sales / Excise Tax)',
+                ),
+                TextButton.icon(
+                  key: const ValueKey('calculator_edit_state_tax_button'),
+                  onPressed: _openEditStateTaxDialog,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                  ),
+                  icon: const Icon(Icons.edit_outlined, size: 16),
+                  label: const Text('Edit State Tax Rate'),
+                ),
+              ],
+            ),
             const SizedBox(height: 6),
-            DropdownButtonFormField<String>(
-              key: const ValueKey('calculator_state_dropdown'),
-              initialValue: _selectedStateCode,
-              isExpanded: true,
+            InputDecorator(
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.location_on_outlined),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               ),
-              items: PaymentCalculatorService.usStates
-                  .map(
-                    (st) => DropdownMenuItem<String>(
-                      key: ValueKey('calculator_state_item_${st.code}'),
-                      value: st.code,
-                      child: Text(
-                        st.dropdownLabel,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (nextCode) {
-                if (nextCode == null) return;
-                setState(() => _selectedStateCode = nextCode);
-              },
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  key: const ValueKey('calculator_state_dropdown'),
+                  value: _selectedStateCode,
+                  isExpanded: true,
+                  items: PaymentCalculatorService.usStates
+                      .map(
+                        (st) => DropdownMenuItem<String>(
+                          key: ValueKey('calculator_state_item_${st.code}'),
+                          value: st.code,
+                          child: Text(
+                            st.dropdownLabel,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (nextCode) {
+                    if (nextCode == null) return;
+                    _selectState(nextCode);
+                  },
+                ),
+              ),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -386,13 +534,57 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                   PaymentCalculatorService.midAtlanticQuickStateCodes.map((cd) {
                 final st = PaymentCalculatorService.stateByCode(cd);
                 final selected = _selectedStateCode == cd;
+                final suffix = st.isCustomRate ? '*' : '';
                 return ChoiceChip(
                   key: ValueKey('calculator_quick_state_$cd'),
-                  label: Text('${st.code} (${st.formattedRate})'),
+                  label: Text('${st.code} (${st.formattedRate}$suffix)'),
                   selected: selected,
-                  onSelected: (_) => setState(() => _selectedStateCode = cd),
+                  onSelected: (_) => _selectState(cd),
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 12),
+
+            // Direct inline editable State Tax Rate (%) field
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    key: const ValueKey('calculator_state_tax_rate_input'),
+                    controller: _stateTaxRateController,
+                    focusNode: _stateTaxRateFocusNode,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                    ],
+                    onChanged: _onInlineTaxRateEdited,
+                    decoration: InputDecoration(
+                      labelText: '${calc.stateTax.name} (${calc.stateTax.code}) Tax Rate (%)',
+                      prefixIcon: const Icon(Icons.percent_rounded),
+                      suffixText: '%',
+                      helperText: calc.stateTax.isCustomRate
+                          ? 'Custom rate saved for ${calc.stateTax.code} (Default: ${calc.stateTax.formattedDefaultRate})'
+                          : 'Edit to customize ${calc.stateTax.name}\'s vehicle tax rate',
+                    ),
+                  ),
+                ),
+                if (calc.stateTax.isCustomRate) ...[
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('calculator_reset_state_tax_button'),
+                      onPressed: _resetSelectedStateTaxRate,
+                      icon: const Icon(Icons.restore_rounded, size: 17),
+                      label: Text(
+                        'Default (${calc.stateTax.formattedDefaultRate})',
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
             const SizedBox(height: 10),
             Container(
@@ -415,7 +607,9 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '${calc.stateTax.taxDescription} (${calc.stateTax.formattedRate})',
+                      calc.stateTax.isCustomRate
+                          ? '${calc.stateTax.name} Custom Vehicle Tax ($effectiveRateFormatted)'
+                          : '${calc.stateTax.taxDescription} ($effectiveRateFormatted)',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -573,6 +767,8 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
     final taxFlex = ((calc.taxAmount / totalOut) * 1000).round().clamp(0, 1000);
     final interestFlex =
         ((calc.totalInterest / totalOut) * 1000).round().clamp(0, 1000);
+    final rateLabel =
+        UsStateVehicleTax.formatRatePercent(calc.effectiveTaxRatePercent);
 
     return Container(
       key: const ValueKey('calculator_payment_summary_card'),
@@ -592,7 +788,7 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    '${calc.stateTax.code} • ${calc.termMonths} MOS • ${calc.aprPercent.toStringAsFixed(2)}% APR',
+                    '${calc.stateTax.code} ($rateLabel) • ${calc.termMonths} MOS • ${calc.aprPercent.toStringAsFixed(2)}% APR',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -717,8 +913,7 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
           const SizedBox(height: 8),
           _buildSummaryRow(
             context,
-            label:
-                '${calc.stateTax.name} Vehicle Tax (${calc.stateTax.formattedRate})',
+            label: '${calc.stateTax.name} Vehicle Tax ($rateLabel)',
             value: '+${_currencyExact.format(calc.taxAmount)}',
             valueKey: const ValueKey('calculator_tax_amount_value'),
           ),
@@ -806,6 +1001,7 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                 aprPercent: current.aprPercent,
                 termMonths: term,
                 downPayment: current.downPayment,
+                customTaxRateOverridePercent: current.effectiveTaxRatePercent,
               );
               final isSelected = current.termMonths == term;
               return Padding(
@@ -946,6 +1142,183 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
             fontWeight: bold ? FontWeight.w900 : FontWeight.w700,
             color: valueColor ?? scheme.onSurface,
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditStateTaxRateDialog extends StatefulWidget {
+  final String initialStateCode;
+
+  const _EditStateTaxRateDialog({
+    required this.initialStateCode,
+  });
+
+  @override
+  State<_EditStateTaxRateDialog> createState() =>
+      _EditStateTaxRateDialogState();
+}
+
+class _EditStateTaxRateDialogState extends State<_EditStateTaxRateDialog> {
+  late String _stateCode;
+  late final TextEditingController _rateController;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    final st = PaymentCalculatorService.stateByCode(widget.initialStateCode);
+    _stateCode = st.code;
+    _rateController = TextEditingController(text: st.editableRateText);
+  }
+
+  @override
+  void dispose() {
+    _rateController.dispose();
+    super.dispose();
+  }
+
+  void _onStatePicked(String? code) {
+    if (code == null) return;
+    final st = PaymentCalculatorService.stateByCode(code);
+    setState(() {
+      _stateCode = st.code;
+      _errorText = null;
+      _rateController.value = TextEditingValue(
+        text: st.editableRateText,
+        selection: TextSelection.collapsed(offset: st.editableRateText.length),
+      );
+    });
+  }
+
+  Future<void> _handleSave() async {
+    final raw = _rateController.text.trim();
+    final parsed = double.tryParse(raw);
+    if (parsed == null || parsed.isNaN || parsed < 0 || parsed > 25) {
+      setState(() {
+        _errorText = 'Enter a valid tax rate between 0% and 25%.';
+      });
+      return;
+    }
+    await LocalScoutEngine.saveStateTaxRateOverride(_stateCode, parsed);
+    if (!mounted) return;
+    Navigator.of(context).pop(_stateCode);
+  }
+
+  Future<void> _handleRestoreDefault() async {
+    await LocalScoutEngine.resetStateTaxRateOverride(_stateCode);
+    if (!mounted) return;
+    Navigator.of(context).pop(_stateCode);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final current = PaymentCalculatorService.stateByCode(_stateCode);
+
+    return AlertDialog(
+      key: const ValueKey('edit_state_tax_dialog'),
+      title: Row(
+        children: [
+          Icon(Icons.edit_location_alt_outlined, color: scheme.primary),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Edit State Tax Rate',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Choose a US state and set the vehicle sales/excise tax percentage used by the Monthly Payment Calculator.',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  color: scheme.onSurfaceVariant,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 16),
+              InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: 'US State',
+                  prefixIcon: Icon(Icons.location_on_outlined),
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    key: const ValueKey('edit_state_tax_dialog_dropdown'),
+                    value: _stateCode,
+                    isExpanded: true,
+                    items: PaymentCalculatorService.usStates
+                        .map(
+                          (st) => DropdownMenuItem<String>(
+                            key: ValueKey('dialog_state_item_${st.code}'),
+                            value: st.code,
+                            child: Text(
+                              st.dropdownLabel,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: _onStatePicked,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                key: const ValueKey('edit_state_tax_rate_input'),
+                controller: _rateController,
+                autofocus: true,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                ],
+                onChanged: (_) {
+                  if (_errorText != null) setState(() => _errorText = null);
+                },
+                onFieldSubmitted: (_) => _handleSave(),
+                decoration: InputDecoration(
+                  labelText: '${current.name} (${current.code}) Vehicle Tax Rate',
+                  prefixIcon: const Icon(Icons.percent_rounded),
+                  suffixText: '%',
+                  errorText: _errorText,
+                  helperText:
+                      'Statutory default for ${current.code}: ${current.formattedDefaultRate}',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        if (current.isCustomRate)
+          TextButton.icon(
+            key: const ValueKey('restore_default_state_tax_button'),
+            onPressed: _handleRestoreDefault,
+            icon: const Icon(Icons.restore_rounded, size: 18),
+            label: Text('Reset Default (${current.formattedDefaultRate})'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton.icon(
+          key: const ValueKey('save_state_tax_rate_button'),
+          onPressed: _handleSave,
+          icon: const Icon(Icons.check_rounded, size: 18),
+          label: const Text('Save Tax Rate'),
         ),
       ],
     );

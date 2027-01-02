@@ -1,25 +1,54 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 
-/// Statutory state motor-vehicle sales / excise / highway-use tax configuration for a US jurisdiction.
+/// Statutory + user-editable motor-vehicle sales / excise / highway-use tax configuration for a US jurisdiction.
 class UsStateVehicleTax {
   final String code;
   final String name;
   final double vehicleTaxRatePercent;
+  final double defaultVehicleTaxRatePercent;
   final String taxDescription;
+  final bool isCustomRate;
 
   const UsStateVehicleTax({
     required this.code,
     required this.name,
     required this.vehicleTaxRatePercent,
+    double? defaultVehicleTaxRatePercent,
     required this.taxDescription,
-  });
+    this.isCustomRate = false,
+  }) : defaultVehicleTaxRatePercent =
+            defaultVehicleTaxRatePercent ?? vehicleTaxRatePercent;
 
-  String get formattedRate =>
-      vehicleTaxRatePercent == vehicleTaxRatePercent.roundToDouble()
-          ? '${vehicleTaxRatePercent.toStringAsFixed(2)}%'
-          : '${vehicleTaxRatePercent.toStringAsFixed(3).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '')}%';
+  static String formatRatePercent(double rate) {
+    final rounded2 = (rate * 100).roundToDouble() / 100.0;
+    if ((rate - rounded2).abs() < 0.0001) {
+      return '${rate.toStringAsFixed(2)}%';
+    }
+    return '${rate.toStringAsFixed(3).replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '')}%';
+  }
 
-  String get dropdownLabel => '$name ($code) — $formattedRate';
+  static String formatRateInputString(double rate) {
+    final rounded2 = (rate * 100).roundToDouble() / 100.0;
+    if ((rate - rounded2).abs() < 0.0001) {
+      return rate.toStringAsFixed(2);
+    }
+    return rate
+        .toStringAsFixed(3)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+  }
+
+  String get formattedRate => formatRatePercent(vehicleTaxRatePercent);
+
+  String get formattedDefaultRate =>
+      formatRatePercent(defaultVehicleTaxRatePercent);
+
+  String get editableRateText => formatRateInputString(vehicleTaxRatePercent);
+
+  String get dropdownLabel => isCustomRate
+      ? '$name ($code) — $formattedRate (Edited)'
+      : '$name ($code) — $formattedRate';
 }
 
 /// Complete monthly vehicle payment & state tax amortization result.
@@ -55,7 +84,7 @@ class MonthlyPaymentCalculation {
   });
 }
 
-/// Pure, deterministic US state vehicle tax directory & monthly auto loan calculator.
+/// US state vehicle tax directory (supporting user-edited per-state tax rates) & monthly auto loan calculator.
 class PaymentCalculatorService {
   static const List<int> commonTermsMonths = [24, 36, 48, 60, 72, 84];
 
@@ -68,9 +97,13 @@ class PaymentCalculatorService {
     'DC',
   ];
 
-  /// All 50 US states + Washington, D.C., sorted alphabetically by state name,
-  /// using state motor-vehicle sales / excise / highway-use / TAVT tax rates.
-  static const List<UsStateVehicleTax> usStates = [
+  /// Notifies UI listeners whenever one or more state tax rates are edited, reset, or hydrated.
+  static final ValueNotifier<int> taxRatesRevision = ValueNotifier<int>(0);
+
+  static final Map<String, double> _customStateTaxRates = <String, double>{};
+
+  /// Statutory default vehicle tax rates for all 50 US states + Washington, D.C.
+  static const List<UsStateVehicleTax> defaultUsStates = [
     UsStateVehicleTax(
       code: 'AL',
       name: 'Alabama',
@@ -379,12 +412,108 @@ class PaymentCalculatorService {
     ),
   ];
 
-  static UsStateVehicleTax stateByCode(String code) {
+  static UsStateVehicleTax _applyOverride(UsStateVehicleTax base) {
+    final override = _customStateTaxRates[base.code];
+    if (override == null ||
+        (override - base.defaultVehicleTaxRatePercent).abs() < 0.0001) {
+      return base;
+    }
+    return UsStateVehicleTax(
+      code: base.code,
+      name: base.name,
+      vehicleTaxRatePercent: override,
+      defaultVehicleTaxRatePercent: base.defaultVehicleTaxRatePercent,
+      taxDescription: base.taxDescription,
+      isCustomRate: true,
+    );
+  }
+
+  /// Returns all 50 US states + DC with any user-edited tax rates applied.
+  static List<UsStateVehicleTax> get usStates =>
+      defaultUsStates.map(_applyOverride).toList(growable: false);
+
+  static UsStateVehicleTax defaultStateByCode(String code) {
     final normalized = code.trim().toUpperCase();
-    for (final state in usStates) {
+    for (final state in defaultUsStates) {
       if (state.code == normalized) return state;
     }
-    return usStates.firstWhere((s) => s.code == 'MD');
+    return defaultUsStates.firstWhere((s) => s.code == 'MD');
+  }
+
+  static UsStateVehicleTax stateByCode(String code) =>
+      _applyOverride(defaultStateByCode(code));
+
+  static double sanitizeTaxRatePercent(double rate) {
+    if (rate.isNaN || rate.isInfinite || rate < 0) return 0.0;
+    final clamped = rate.clamp(0.0, 25.0);
+    return (clamped * 10000).roundToDouble() / 10000.0;
+  }
+
+  static void setStateTaxRate(String stateCode, double newRatePercent) {
+    final def = defaultStateByCode(stateCode);
+    final cleanRate = sanitizeTaxRatePercent(newRatePercent);
+    if ((cleanRate - def.defaultVehicleTaxRatePercent).abs() < 0.0001) {
+      if (_customStateTaxRates.remove(def.code) != null) {
+        taxRatesRevision.value++;
+      }
+      return;
+    }
+    final prev = _customStateTaxRates[def.code];
+    if (prev == null || (prev - cleanRate).abs() >= 0.0001) {
+      _customStateTaxRates[def.code] = cleanRate;
+      taxRatesRevision.value++;
+    }
+  }
+
+  static void resetStateTaxRate(String stateCode) {
+    final def = defaultStateByCode(stateCode);
+    if (_customStateTaxRates.remove(def.code) != null) {
+      taxRatesRevision.value++;
+    }
+  }
+
+  static void resetAllStateTaxRates() {
+    if (_customStateTaxRates.isNotEmpty) {
+      _customStateTaxRates.clear();
+      taxRatesRevision.value++;
+    }
+  }
+
+  static Map<String, double> exportCustomStateTaxRates() =>
+      Map<String, double>.from(_customStateTaxRates);
+
+  static void hydrateCustomStateTaxRates(Object? raw) {
+    final next = <String, double>{};
+    if (raw is Map) {
+      for (final entry in raw.entries) {
+        final code = entry.key.toString().trim().toUpperCase();
+        final validState = defaultUsStates.any((s) => s.code == code);
+        if (!validState) continue;
+        final def = defaultStateByCode(code);
+        double? parsed;
+        if (entry.value is num) {
+          parsed = (entry.value as num).toDouble();
+        } else if (entry.value != null) {
+          parsed = double.tryParse(entry.value.toString().trim());
+        }
+        if (parsed == null || parsed.isNaN || parsed.isInfinite) continue;
+        final clean = sanitizeTaxRatePercent(parsed);
+        if ((clean - def.defaultVehicleTaxRatePercent).abs() >= 0.0001) {
+          next[code] = clean;
+        }
+      }
+    }
+    if (!mapEquals(_customStateTaxRates, next)) {
+      _customStateTaxRates
+        ..clear()
+        ..addAll(next);
+      taxRatesRevision.value++;
+    }
+  }
+
+  static void resetForTest() {
+    _customStateTaxRates.clear();
+    taxRatesRevision.value = 0;
   }
 
   static double parseNumberInput(String raw, {double fallback = 0.0}) {
@@ -430,7 +559,7 @@ class PaymentCalculatorService {
     final effectiveRate = customTaxRateOverridePercent != null &&
             !customTaxRateOverridePercent.isNaN &&
             customTaxRateOverridePercent >= 0
-        ? customTaxRateOverridePercent
+        ? sanitizeTaxRatePercent(customTaxRateOverridePercent)
         : stateTax.vehicleTaxRatePercent;
 
     final taxAmount = safePrice * (effectiveRate / 100.0);

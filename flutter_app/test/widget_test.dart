@@ -12615,7 +12615,239 @@ endcmap
     tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(storeChannel, null);
   });
+
+  testWidgets(
+      'Calculator allows editing a US State tax rate inline or via dialog, persists across restarts, and supports restoring default rate',
+      (WidgetTester tester) async {
+    LocalScoutEngine.resetForTest();
+    CalendarService.instance.resetForTest();
+    GoogleDriveSyncService.instance.resetForTest();
+
+    const storeChannel = MethodChannel('com.prestonmotor.scout/launcher_widget');
+    String persistedStore = jsonEncode({
+      'guests': [],
+      'matches': [],
+      'settings': {'calendarPromptDismissed': true},
+    });
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storeChannel,
+      (call) async {
+        if (call.method == 'readLocalStore') return persistedStore;
+        if (call.method == 'writeLocalStore') {
+          final args = call.arguments as Map?;
+          if (args != null && args['storeJson'] is String) {
+            persistedStore = args['storeJson'] as String;
+          }
+          return true;
+        }
+        return true;
+      },
+    );
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1280, 900);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(const PrestonGuestScoutApp());
+    await tester.pumpAndSettle();
+
+    // Open Page 7 (Calculator)
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('tablet_desktop_side_rail')),
+        matching: find.text('Calculator'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Set $40,000 price, $5,000 down, 6% APR, 60 months in Maryland (default 6.00% -> $2,400.00 tax)
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_vehicle_price_input')),
+      '40000',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_down_payment_input')),
+      '5000',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_apr_input')),
+      '6',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('calculator_term_input')),
+      '60',
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$2,400.00',
+    );
+    expect(
+      find.byKey(const ValueKey('calculator_reset_state_tax_button')),
+      findsNothing,
+    );
+
+    // 1. Edit Maryland's tax rate inline from 6.00% to 6.50% -> tax becomes +$2,600.00 and persists
+    final inlineTaxInput =
+        find.byKey(const ValueKey('calculator_state_tax_rate_input'));
+    expect(inlineTaxInput, findsOneWidget);
+    await tester.enterText(inlineTaxInput, '6.5');
+    await tester.pumpAndSettle();
+
+    expect(
+      PaymentCalculatorService.stateByCode('MD').vehicleTaxRatePercent,
+      6.5,
+    );
+    expect(PaymentCalculatorService.stateByCode('MD').isCustomRate, isTrue);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$2,600.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_amount_financed_value')),
+          )
+          .data,
+      '\$37,600.00',
+    );
+    expect(
+      find.byKey(const ValueKey('calculator_reset_state_tax_button')),
+      findsOneWidget,
+    );
+
+    // 2. Switch to Delaware (4.25% -> +$1,700.00) and back to Maryland -> MD remembers its edited 6.50% rate
+    await tester.tap(find.byKey(const ValueKey('calculator_quick_state_DE')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$1,700.00',
+    );
+
+    await tester.tap(find.byKey(const ValueKey('calculator_quick_state_MD')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$2,600.00',
+    );
+
+    // 3. Open "Edit State Tax Rate" dialog, pick Pennsylvania (PA), edit rate to 8.00%, and save
+    await tester.tap(
+      find.byKey(const ValueKey('calculator_edit_state_tax_button')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('edit_state_tax_dialog')),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('edit_state_tax_dialog_dropdown')),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Pennsylvania (PA) — 6.00%'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pennsylvania (PA) — 6.00%').last);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const ValueKey('edit_state_tax_rate_input')),
+      '8.0',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('save_state_tax_rate_button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      PaymentCalculatorService.stateByCode('PA').vehicleTaxRatePercent,
+      8.0,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$3,200.00',
+    );
+
+    // Verify persisted store recorded both MD (6.5) and PA (8.0), and survives full app/engine restart
+    final savedDecoded = jsonDecode(persistedStore) as Map<String, dynamic>;
+    final savedOverrides =
+        (savedDecoded['settings'] as Map)['stateTaxRateOverrides'] as Map;
+    expect((savedOverrides['MD'] as num).toDouble(), 6.5);
+    expect((savedOverrides['PA'] as num).toDouble(), 8.0);
+
+    LocalScoutEngine.resetForTest();
+    expect(
+      PaymentCalculatorService.stateByCode('PA').vehicleTaxRatePercent,
+      6.0,
+    );
+    await LocalScoutEngine.ensureInitialized();
+    expect(
+      PaymentCalculatorService.stateByCode('PA').vehicleTaxRatePercent,
+      8.0,
+    );
+    expect(
+      PaymentCalculatorService.stateByCode('MD').vehicleTaxRatePercent,
+      6.5,
+    );
+
+    // 4. Tap "Default (6.00%)" button to restore Pennsylvania's statutory default 6.00% rate
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('calculator_reset_state_tax_button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      PaymentCalculatorService.stateByCode('PA').vehicleTaxRatePercent,
+      6.0,
+    );
+    expect(PaymentCalculatorService.stateByCode('PA').isCustomRate, isFalse);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tax_amount_value')),
+          )
+          .data,
+      '+\$2,400.00',
+    );
+
+    await tester.pump(const Duration(seconds: 1));
+    GoogleDriveSyncService.instance.resetForTest();
+    LocalScoutEngine.cancelSchedulerForTest();
+    LocalScoutEngine.resetForTest();
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(storeChannel, null);
+  });
 }
+
 
 
 

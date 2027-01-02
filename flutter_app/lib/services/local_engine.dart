@@ -11,6 +11,7 @@ import 'document_picker_service.dart';
 import 'match_notification_service.dart';
 import 'natural_language_parser.dart';
 import 'nhtsa_recall_service.dart';
+import 'payment_calculator_service.dart';
 import 'read_only_share_service.dart';
 import 'third_party_dealer_service.dart';
 import 'web_local_store.dart';
@@ -238,6 +239,9 @@ class LocalScoutEngine {
               _settings['calendarPromptDismissed'] == true || calPerm,
           keepActivePermanently: calPerm,
         );
+        PaymentCalculatorService.hydrateCustomStateTaxRates(
+          _settings['stateTaxRateOverrides'],
+        );
       } else {
         await _seedInitialGuests();
       }
@@ -402,6 +406,9 @@ class LocalScoutEngine {
         keepActivePermanently:
             _settings['keepCalendarPermissionPermanently'] == true ||
                 _settings['calendarPermissionGranted'] == true,
+      );
+      PaymentCalculatorService.hydrateCustomStateTaxRates(
+        _settings['stateTaxRateOverrides'],
       );
     } catch (_) {}
   }
@@ -5827,6 +5834,32 @@ class LocalScoutEngine {
     await _persist();
   }
 
+  static Future<void> saveStateTaxRateOverride(
+    String stateCode,
+    double ratePercent,
+  ) async {
+    await ensureInitialized();
+    PaymentCalculatorService.setStateTaxRate(stateCode, ratePercent);
+    _settings['stateTaxRateOverrides'] =
+        PaymentCalculatorService.exportCustomStateTaxRates();
+    await _persist();
+  }
+
+  static Future<void> resetStateTaxRateOverride(String stateCode) async {
+    await ensureInitialized();
+    PaymentCalculatorService.resetStateTaxRate(stateCode);
+    _settings['stateTaxRateOverrides'] =
+        PaymentCalculatorService.exportCustomStateTaxRates();
+    await _persist();
+  }
+
+  static Future<void> resetAllStateTaxRateOverrides() async {
+    await ensureInitialized();
+    PaymentCalculatorService.resetAllStateTaxRates();
+    _settings.remove('stateTaxRateOverrides');
+    await _persist();
+  }
+
   static Future<Map<String, dynamic>> exportCloudSnapshot({
     String deviceLabel = 'Preston Guest Scout Device',
   }) async {
@@ -5875,6 +5908,8 @@ class LocalScoutEngine {
             _settings['calendarPromptDismissed'] == true ||
                 CalendarService.instance.promptDismissed ||
                 CalendarService.instance.permissionGranted,
+        'stateTaxRateOverrides':
+            PaymentCalculatorService.exportCustomStateTaxRates(),
       },
     };
   }
@@ -6550,6 +6585,20 @@ class LocalScoutEngine {
             _settings['keepCalendarPermissionPermanently'] == true ||
                 _settings['calendarPermissionGranted'] == true,
       );
+      final remTaxOverrides = remoteSettings['stateTaxRateOverrides'];
+      if (remTaxOverrides is Map && remTaxOverrides.isNotEmpty) {
+        final mergedOverrides = <String, dynamic>{
+          ...remTaxOverrides.map((k, v) => MapEntry(k.toString(), v)),
+          ...PaymentCalculatorService.exportCustomStateTaxRates(),
+        };
+        final before = PaymentCalculatorService.exportCustomStateTaxRates();
+        PaymentCalculatorService.hydrateCustomStateTaxRates(mergedOverrides);
+        final after = PaymentCalculatorService.exportCustomStateTaxRates();
+        if (!mapEquals(before, after)) {
+          _settings['stateTaxRateOverrides'] = after;
+          localChanged = true;
+        }
+      }
     }
 
     // 5. Merge remote rolling backups (strictly keep last 5 newest)
@@ -8351,6 +8400,7 @@ class LocalScoutEngine {
     _settings['completedRecallWatchSlots'] = <String>[];
     _settings.remove('lastRecallWatchCheckSlot');
     _settings.remove('lastRecallWatchCheckedAt');
+    _settings.remove('stateTaxRateOverrides');
     WindowStickerService.resetMocksAndCacheForTest();
     AutoCheckService.resetMocksAndCacheForTest();
     ThirdPartyDealerService.resetMocksForTest();
@@ -8358,6 +8408,7 @@ class LocalScoutEngine {
     ReadOnlyShareService.resetForTest();
     MatchNotificationService.instance.resetForTest();
     CalendarService.instance.resetForTest();
+    PaymentCalculatorService.resetForTest();
   }
 
   @visibleForTesting
