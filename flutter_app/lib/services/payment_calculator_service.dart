@@ -51,12 +51,15 @@ class UsStateVehicleTax {
       : '$name ($code) — $formattedRate';
 }
 
-/// Complete monthly vehicle payment & state tax amortization result.
+/// Complete monthly vehicle payment, fees, & state tax amortization result.
 class MonthlyPaymentCalculation {
   final double vehiclePrice;
+  final double dealerProcessingFee;
+  final double taxablePurchasePrice;
   final UsStateVehicleTax stateTax;
   final double effectiveTaxRatePercent;
   final double taxAmount;
+  final double tagAndTitleFee;
   final double totalVehicleWithTax;
   final double downPayment;
   final double amountFinanced;
@@ -69,9 +72,12 @@ class MonthlyPaymentCalculation {
 
   const MonthlyPaymentCalculation({
     required this.vehiclePrice,
+    required this.dealerProcessingFee,
+    required this.taxablePurchasePrice,
     required this.stateTax,
     required this.effectiveTaxRatePercent,
     required this.taxAmount,
+    required this.tagAndTitleFee,
     required this.totalVehicleWithTax,
     required this.downPayment,
     required this.amountFinanced,
@@ -86,6 +92,12 @@ class MonthlyPaymentCalculation {
 
 /// US state vehicle tax directory (supporting user-edited per-state tax rates) & monthly auto loan calculator.
 class PaymentCalculatorService {
+  /// Standard $800.00 dealer processing fee included in all calculations (taxable).
+  static const double defaultDealerProcessingFee = 800.0;
+
+  /// Standard $750.00 tag & title fee included in all calculations (non-taxable government fee).
+  static const double defaultTagAndTitleFee = 750.0;
+
   static const List<int> commonTermsMonths = [24, 36, 48, 60, 72, 84];
 
   static const List<String> midAtlanticQuickStateCodes = [
@@ -532,7 +544,8 @@ class PaymentCalculatorService {
     return parsed.clamp(1, 180);
   }
 
-  /// Calculates state vehicle tax, amount financed, and monthly amortized payment.
+  /// Calculates state vehicle tax (on vehicle price + $800 dealer processing fee),
+  /// adds $750 tag & title fee, subtracts down payment, and computes monthly amortized payment.
   static MonthlyPaymentCalculation calculate({
     required double vehiclePrice,
     required String stateCode,
@@ -540,11 +553,23 @@ class PaymentCalculatorService {
     required int termMonths,
     required double downPayment,
     double? customTaxRateOverridePercent,
+    double dealerProcessingFee = defaultDealerProcessingFee,
+    double tagAndTitleFee = defaultTagAndTitleFee,
   }) {
     final safePrice =
         vehiclePrice.isNaN || vehiclePrice.isInfinite || vehiclePrice < 0
             ? 0.0
             : vehiclePrice;
+    final safeProcFee = dealerProcessingFee.isNaN ||
+            dealerProcessingFee.isInfinite ||
+            dealerProcessingFee < 0
+        ? 0.0
+        : dealerProcessingFee;
+    final safeTagTitleFee = tagAndTitleFee.isNaN ||
+            tagAndTitleFee.isInfinite ||
+            tagAndTitleFee < 0
+        ? 0.0
+        : tagAndTitleFee;
     final safeDown =
         downPayment.isNaN || downPayment.isInfinite || downPayment < 0
             ? 0.0
@@ -562,8 +587,10 @@ class PaymentCalculatorService {
         ? sanitizeTaxRatePercent(customTaxRateOverridePercent)
         : stateTax.vehicleTaxRatePercent;
 
-    final taxAmount = safePrice * (effectiveRate / 100.0);
-    final totalVehicleWithTax = safePrice + taxAmount;
+    final taxablePurchasePrice = safePrice + safeProcFee;
+    final taxAmount = taxablePurchasePrice * (effectiveRate / 100.0);
+    final totalVehicleWithTax =
+        taxablePurchasePrice + taxAmount + safeTagTitleFee;
     final amountFinanced = math.max(0.0, totalVehicleWithTax - safeDown);
 
     double monthlyPayment = 0.0;
@@ -590,9 +617,12 @@ class PaymentCalculatorService {
 
     return MonthlyPaymentCalculation(
       vehiclePrice: safePrice,
+      dealerProcessingFee: safeProcFee,
+      taxablePurchasePrice: taxablePurchasePrice,
       stateTax: stateTax,
       effectiveTaxRatePercent: effectiveRate,
       taxAmount: taxAmount,
+      tagAndTitleFee: safeTagTitleFee,
       totalVehicleWithTax: totalVehicleWithTax,
       downPayment: safeDown,
       amountFinanced: amountFinanced,

@@ -12391,9 +12391,11 @@ endcmap
       0.00,
     );
 
-    // 2. Standard amortized monthly payment with Maryland 6.00% excise tax:
-    //    Price $40,000 + MD 6% tax ($2,400) = $42,400 - $5,000 down = $37,400 financed
-    //    6.00% APR (r = 0.005) over 60 months -> M = 37400 * (0.005 * 1.005^60) / (1.005^60 - 1) = $723.0468 -> $723.05
+    // 2. Standard amortized monthly payment with Maryland 6.00% excise tax, $800 dealer processing fee, and $750 tag & title fee:
+    //    Taxable purchase price = $40,000 + $800 processing fee = $40,800
+    //    MD 6% tax = $40,800 * 0.06 = $2,448
+    //    Total before down = $40,800 + $2,448 + $750 tag/title = $43,998 - $5,000 down = $38,998 financed
+    //    6.00% APR (r = 0.005) over 60 months -> M = $753.94
     final mdCalc = PaymentCalculatorService.calculate(
       vehiclePrice: 40000,
       stateCode: 'MD',
@@ -12401,12 +12403,15 @@ endcmap
       termMonths: 60,
       downPayment: 5000,
     );
-    expect(mdCalc.taxAmount, closeTo(2400.0, 0.01));
-    expect(mdCalc.amountFinanced, closeTo(37400.0, 0.01));
-    expect(mdCalc.monthlyPayment, closeTo(723.05, 0.01));
-    expect(mdCalc.totalInterest, closeTo(5982.81, 0.02));
+    expect(mdCalc.dealerProcessingFee, 800.0);
+    expect(mdCalc.tagAndTitleFee, 750.0);
+    expect(mdCalc.taxablePurchasePrice, 40800.0);
+    expect(mdCalc.taxAmount, closeTo(2448.0, 0.01));
+    expect(mdCalc.amountFinanced, closeTo(38998.0, 0.01));
+    expect(mdCalc.monthlyPayment, closeTo(753.94, 0.01));
+    expect(mdCalc.totalInterest, closeTo(6238.44, 0.02));
 
-    // 3. Same vehicle in Delaware (4.25% document fee) lowers tax to $1,700 and monthly payment to $709.51
+    // 3. Same vehicle in Delaware (4.25% document fee on $40,800 = $1,734) + $750 tag/title -> $38,284 financed -> $740.14/mo
     final deCalc = PaymentCalculatorService.calculate(
       vehiclePrice: 40000,
       stateCode: 'DE',
@@ -12414,11 +12419,13 @@ endcmap
       termMonths: 60,
       downPayment: 5000,
     );
-    expect(deCalc.taxAmount, closeTo(1700.0, 0.01));
-    expect(deCalc.amountFinanced, closeTo(36700.0, 0.01));
-    expect(deCalc.monthlyPayment, closeTo(709.51, 0.02));
+    expect(deCalc.dealerProcessingFee, 800.0);
+    expect(deCalc.tagAndTitleFee, 750.0);
+    expect(deCalc.taxAmount, closeTo(1734.0, 0.01));
+    expect(deCalc.amountFinanced, closeTo(38284.0, 0.01));
+    expect(deCalc.monthlyPayment, closeTo(740.14, 0.02));
 
-    // 4. 0% Promotional APR divides amount financed evenly with $0 interest
+    // 4. 0% Promotional APR divides amount financed ($36,000 + $800 + $750 - $3,600 = $33,950) evenly with $0 interest
     final zeroApr = PaymentCalculatorService.calculate(
       vehiclePrice: 36000,
       stateCode: 'MT', // 0% tax
@@ -12426,12 +12433,14 @@ endcmap
       termMonths: 72,
       downPayment: 3600,
     );
+    expect(zeroApr.dealerProcessingFee, 800.0);
+    expect(zeroApr.tagAndTitleFee, 750.0);
     expect(zeroApr.taxAmount, 0.0);
-    expect(zeroApr.amountFinanced, 32400.0);
-    expect(zeroApr.monthlyPayment, closeTo(450.0, 0.001));
+    expect(zeroApr.amountFinanced, 33950.0);
+    expect(zeroApr.monthlyPayment, closeTo(471.53, 0.01));
     expect(zeroApr.totalInterest, 0.0);
 
-    // 5. Down payment exceeding vehicle + tax clamps amount financed and monthly payment to $0
+    // 5. Down payment exceeding vehicle + fees + tax clamps amount financed and monthly payment to $0
     final paidInFull = PaymentCalculatorService.calculate(
       vehiclePrice: 20000,
       stateCode: 'MD',
@@ -12439,13 +12448,15 @@ endcmap
       termMonths: 48,
       downPayment: 25000,
     );
+    expect(paidInFull.dealerProcessingFee, 800.0);
+    expect(paidInFull.tagAndTitleFee, 750.0);
     expect(paidInFull.amountFinanced, 0.0);
     expect(paidInFull.monthlyPayment, 0.0);
     expect(paidInFull.totalInterest, 0.0);
   });
 
   testWidgets(
-      'MainShellScreen exposes Page 7 (Calculator) via desktop side rail and collapsible mobile hamburger menu, updating tax and monthly payment live',
+      'MainShellScreen exposes Page 7 (Calculator) via desktop side rail and collapsible mobile hamburger menu, including \$800 processing fee and \$750 tag & title fee live',
       (WidgetTester tester) async {
     LocalScoutEngine.resetForTest();
     CalendarService.instance.resetForTest();
@@ -12483,6 +12494,26 @@ endcmap
 
     expect(find.byType(CalculatorScreen), findsOneWidget);
     expect(find.text('Monthly Payment Calculator'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('calculator_included_fees_banner')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_processing_fee_value')),
+          )
+          .data,
+      '+\$800.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tag_title_fee_value')),
+          )
+          .data,
+      '+\$750.00',
+    );
 
     // 2. Enter $40,000 vehicle price, $5,000 down payment, 6.0% APR, 60 months in Maryland (6.00% default)
     await tester.enterText(
@@ -12509,7 +12540,7 @@ endcmap
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$2,400.00',
+      '+\$2,448.00',
     );
     expect(
       tester
@@ -12517,7 +12548,7 @@ endcmap
             find.byKey(const ValueKey('calculator_amount_financed_value')),
           )
           .data,
-      '\$37,400.00',
+      '\$38,998.00',
     );
     expect(
       tester
@@ -12525,10 +12556,10 @@ endcmap
             find.byKey(const ValueKey('calculator_monthly_payment_value')),
           )
           .data,
-      '\$723.05',
+      '\$753.94',
     );
 
-    // 3. Switch US state to California (CA — 7.25%) via US State dropdown -> tax becomes $2,900.00 and monthly payment updates
+    // 3. Switch US state to California (CA — 7.25%) via US State dropdown -> tax becomes $2,958.00 and monthly payment updates
     final stateDropdown =
         find.byKey(const ValueKey('calculator_state_dropdown'));
     await tester.ensureVisible(stateDropdown);
@@ -12550,7 +12581,7 @@ endcmap
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$2,900.00',
+      '+\$2,958.00',
     );
     expect(
       tester
@@ -12558,7 +12589,7 @@ endcmap
             find.byKey(const ValueKey('calculator_amount_financed_value')),
           )
           .data,
-      '\$37,900.00',
+      '\$39,508.00',
     );
     expect(
       tester
@@ -12566,7 +12597,7 @@ endcmap
             find.byKey(const ValueKey('calculator_monthly_payment_value')),
           )
           .data,
-      '\$732.71',
+      '\$763.80',
     );
 
     // 4. Switch to 72-month term chip -> monthly payment lowers cleanly
@@ -12581,7 +12612,7 @@ endcmap
             find.byKey(const ValueKey('calculator_monthly_payment_value')),
           )
           .data,
-      '\$628.11',
+      '\$654.76',
     );
 
     // 5. Switch to desktop layout (1280x900): side panel rail exposes Calculator and supports collapsible toggle
@@ -12663,7 +12694,7 @@ endcmap
     );
     await tester.pumpAndSettle();
 
-    // Set $40,000 price, $5,000 down, 6% APR, 60 months in Maryland (default 6.00% -> $2,400.00 tax)
+    // Set $40,000 price, $5,000 down, 6% APR, 60 months in Maryland (default 6.00% on $40,800 -> $2,448.00 tax)
     await tester.enterText(
       find.byKey(const ValueKey('calculator_vehicle_price_input')),
       '40000',
@@ -12685,17 +12716,33 @@ endcmap
     expect(
       tester
           .widget<Text>(
+            find.byKey(const ValueKey('calculator_processing_fee_value')),
+          )
+          .data,
+      '+\$800.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('calculator_tag_title_fee_value')),
+          )
+          .data,
+      '+\$750.00',
+    );
+    expect(
+      tester
+          .widget<Text>(
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$2,400.00',
+      '+\$2,448.00',
     );
     expect(
       find.byKey(const ValueKey('calculator_reset_state_tax_button')),
       findsNothing,
     );
 
-    // 1. Edit Maryland's tax rate inline from 6.00% to 6.50% -> tax becomes +$2,600.00 and persists
+    // 1. Edit Maryland's tax rate inline from 6.00% to 6.50% -> tax on $40,800 becomes +$2,652.00 (+$750 tag/title = $39,202 financed) and persists
     final inlineTaxInput =
         find.byKey(const ValueKey('calculator_state_tax_rate_input'));
     expect(inlineTaxInput, findsOneWidget);
@@ -12713,7 +12760,7 @@ endcmap
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$2,600.00',
+      '+\$2,652.00',
     );
     expect(
       tester
@@ -12721,14 +12768,14 @@ endcmap
             find.byKey(const ValueKey('calculator_amount_financed_value')),
           )
           .data,
-      '\$37,600.00',
+      '\$39,202.00',
     );
     expect(
       find.byKey(const ValueKey('calculator_reset_state_tax_button')),
       findsOneWidget,
     );
 
-    // 2. Switch to Delaware (4.25% -> +$1,700.00) and back to Maryland -> MD remembers its edited 6.50% rate
+    // 2. Switch to Delaware (4.25% on $40,800 -> +$1,734.00) and back to Maryland -> MD remembers its edited 6.50% rate
     await tester.tap(find.byKey(const ValueKey('calculator_quick_state_DE')));
     await tester.pumpAndSettle();
     expect(
@@ -12737,7 +12784,7 @@ endcmap
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$1,700.00',
+      '+\$1,734.00',
     );
 
     await tester.tap(find.byKey(const ValueKey('calculator_quick_state_MD')));
@@ -12748,7 +12795,7 @@ endcmap
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$2,600.00',
+      '+\$2,652.00',
     );
 
     // 3. Open "Edit State Tax Rate" dialog, pick Pennsylvania (PA), edit rate to 8.00%, and save
@@ -12793,7 +12840,7 @@ endcmap
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$3,200.00',
+      '+\$3,264.00',
     );
 
     // Verify persisted store recorded both MD (6.5) and PA (8.0), and survives full app/engine restart
@@ -12820,6 +12867,10 @@ endcmap
 
     // 4. Tap "Default (6.00%)" button to restore Pennsylvania's statutory default 6.00% rate
     await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('calculator_reset_state_tax_button')),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(
       find.byKey(const ValueKey('calculator_reset_state_tax_button')),
     );
@@ -12836,7 +12887,7 @@ endcmap
             find.byKey(const ValueKey('calculator_tax_amount_value')),
           )
           .data,
-      '+\$2,400.00',
+      '+\$2,448.00',
     );
 
     await tester.pump(const Duration(seconds: 1));

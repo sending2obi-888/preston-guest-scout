@@ -230,7 +230,9 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
     final summary = [
       'Preston Automotive Group — Monthly Payment Estimate',
       'Vehicle Price: ${_currencyExact.format(calc.vehiclePrice)}',
+      'Dealer Processing Fee: ${_currencyExact.format(calc.dealerProcessingFee)}',
       'State Vehicle Tax (${calc.stateTax.name} ${calc.stateTax.code} • $rateLabel): ${_currencyExact.format(calc.taxAmount)}',
+      'Tag & Title Fee: ${_currencyExact.format(calc.tagAndTitleFee)}',
       'Down Payment: ${_currencyExact.format(calc.downPayment)}',
       'Amount Financed: ${_currencyExact.format(calc.amountFinanced)}',
       'APR & Term: ${calc.aprPercent.toStringAsFixed(2)}% APR for ${calc.termMonths} months',
@@ -360,7 +362,7 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Select a US state (or edit any state\'s vehicle tax rate), enter APR, term length, and down payment to estimate monthly payments.',
+                        'Includes \$800 dealer processing fee and \$750 tag & title fee automatically. Select or edit a US state tax rate, APR, term length, and down payment.',
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                               color: scheme.onSurfaceVariant,
                               height: 1.35,
@@ -466,6 +468,97 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                       _setControllerText(_priceController, '$preset'),
                 );
               }).toList(),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey('calculator_included_fees_banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? scheme.surfaceContainerLow
+                    : AppTheme.porcelainField,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.receipt_long_outlined,
+                              size: 17,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Dealer Processing Fee (Included)',
+                                style: TextStyle(
+                                  fontSize: 12.75,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '+${_currencyExact.format(calc.dealerProcessingFee)}',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.badge_outlined,
+                              size: 17,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Tag & Title Fee (Included)',
+                                style: TextStyle(
+                                  fontSize: 12.75,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '+${_currencyExact.format(calc.tagAndTitleFee)}',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 20),
 
@@ -755,15 +848,18 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
     MonthlyPaymentCalculation calc,
   ) {
     final totalOut = calc.totalOutOfPocket > 0 ? calc.totalOutOfPocket : 1.0;
-    final principalNetOfTax =
-        (calc.amountFinanced - calc.taxAmount).clamp(0.0, double.infinity);
+    final totalFees = calc.dealerProcessingFee + calc.tagAndTitleFee;
+    final principalNetOfTaxAndFees =
+        (calc.amountFinanced - calc.taxAmount - totalFees)
+            .clamp(0.0, double.infinity);
     final downFlex = ((calc.downPayment.clamp(0.0, calc.totalVehicleWithTax) /
                 totalOut) *
             1000)
         .round()
         .clamp(0, 1000);
     final principalFlex =
-        ((principalNetOfTax / totalOut) * 1000).round().clamp(0, 1000);
+        ((principalNetOfTaxAndFees / totalOut) * 1000).round().clamp(0, 1000);
+    final feesFlex = ((totalFees / totalOut) * 1000).round().clamp(0, 1000);
     final taxFlex = ((calc.taxAmount / totalOut) * 1000).round().clamp(0, 1000);
     final interestFlex =
         ((calc.totalInterest / totalOut) * 1000).round().clamp(0, 1000);
@@ -856,6 +952,11 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                         flex: principalFlex,
                         child: Container(color: scheme.primary),
                       ),
+                    if (feesFlex > 0)
+                      Expanded(
+                        flex: feesFlex,
+                        child: Container(color: const Color(0xFF8B5CF6)),
+                      ),
                     if (taxFlex > 0)
                       Expanded(
                         flex: taxFlex,
@@ -880,7 +981,12 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
               spacing: 12,
               runSpacing: 6,
               children: [
-                _buildLegendDot(context, scheme.primary, 'Principal'),
+                _buildLegendDot(context, scheme.primary, 'Vehicle'),
+                _buildLegendDot(
+                  context,
+                  const Color(0xFF8B5CF6),
+                  'Fees',
+                ),
                 _buildLegendDot(
                   context,
                   const Color(0xFF3B82F6),
@@ -913,9 +1019,23 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
           const SizedBox(height: 8),
           _buildSummaryRow(
             context,
+            label: 'Dealer Processing Fee',
+            value: '+${_currencyExact.format(calc.dealerProcessingFee)}',
+            valueKey: const ValueKey('calculator_processing_fee_value'),
+          ),
+          const SizedBox(height: 8),
+          _buildSummaryRow(
+            context,
             label: '${calc.stateTax.name} Vehicle Tax ($rateLabel)',
             value: '+${_currencyExact.format(calc.taxAmount)}',
             valueKey: const ValueKey('calculator_tax_amount_value'),
+          ),
+          const SizedBox(height: 8),
+          _buildSummaryRow(
+            context,
+            label: 'Tag & Title Fee',
+            value: '+${_currencyExact.format(calc.tagAndTitleFee)}',
+            valueKey: const ValueKey('calculator_tag_title_fee_value'),
           ),
           const SizedBox(height: 8),
           _buildSummaryRow(
@@ -1099,12 +1219,15 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 5),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+        Flexible(
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
         ),
       ],
